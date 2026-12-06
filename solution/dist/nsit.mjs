@@ -1902,7 +1902,7 @@ import { join as join10 } from "node:path";
 // src/enforce/match.ts
 var EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 var FORBID = /\b(?:not|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
-var CLAUSE = /^(?:`[^`]*`|[^.;,\n`]|\.(?=\S))*/;
+var CLAUSE = /^(?:`[^`]*`|(?! [-–—] |[—–]|: |\()[^.;,\n`]|\.(?=\S))*/;
 var regex = (p) => {
   try {
     return new RegExp(p);

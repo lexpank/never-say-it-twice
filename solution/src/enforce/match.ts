@@ -11,8 +11,8 @@ type Match = NonNullable<NonNullable<Rule["enforce"]>["match"]>;
 const EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 export const FORBID = /\b(?:not|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
 
-/** A forbid clause runs to the next , ; or sentence end: a "." inside a name (deploy.sh) or a backtick span does not end it. */
-export const CLAUSE = /^(?:`[^`]*`|[^.;,\n`]|\.(?=\S))*/;
+/** A forbid clause runs to the next , ; dash, ": ", "(" or sentence end: a "." inside a name (deploy.sh) or a backtick span does not end it. */
+export const CLAUSE = /^(?:`[^`]*`|(?! [-–—] |[—–]|: |\()[^.;,\n`]|\.(?=\S))*/;
 
 const regex = (p: string) => {
   try {
