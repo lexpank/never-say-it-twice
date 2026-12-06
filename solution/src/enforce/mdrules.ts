@@ -12,8 +12,10 @@ import { CLAUSE, FORBID, forbiddenCommands, inverted } from "./match.ts";
 const PROGRAMS = "npm yarn pnpm bun npx pip pip3 pipenv poetry uv conda jest vitest mocha pytest docker podman docker-compose make cargo go gradle mvn".split(" ").filter((w) => w !== "go" && w !== "make");
 const KNOWN = new Set([...PROGRAMS, ..."git make go rm sudo kubectl terraform helm node python python3 ruby deno bash sh".split(" ")]);
 /** A backticked span that looks like a command: a known program first, a ./ or / path, a bare script name (deploy.sh), or several words. Paths and code words are not. */
-const isCommand = (t: string) => KNOWN.has(t.split(/\s/)[0]!) || /^\.{0,2}\//.test(t) || /\s/.test(t) || /^[\w-]+\.(?:sh|py|rb|pl|js|mjs)$/.test(t);
+const isCommand = (t: string) => KNOWN.has(t.split(/\s/)[0]!) || /^\.{0,2}\//.test(t) || /\s/.test(t) || /^[\w-]+\.(?:sh|bash)$/.test(t);
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** A backticked form must end where a word ends: `npm i` is not npm init, `rm -rf /` is not rm -rf /tmp. */
+const bound = (e: string) => (e.endsWith("/") ? e + "(?=[\\s`]|$)" : /\w$/.test(e) ? e + "(?![\\w-])" : e);
 
 /** Folders and files an "edit/commit/…" clause after a forbid word names. vcs: only commit/add verbs, so the Edit tools may still touch them. */
 function forbiddenPaths(text: string): { paths: string[]; vcs: boolean } {
@@ -49,7 +51,10 @@ function programForms(text: string): string[] {
       const at = new RegExp(`(?<![\\w-])${esc(w)}(?![\\w-])((?:\\s+[a-z][\\w:-]*)*)`).exec(clause);
       if (!at) continue;
       const rest: string[] = [];
-      for (const x of at[1]!.trim().split(/\s+/)) if (x && !STOP.has(x) && rest.length < 3) rest.push(x); else break;
+      const plain = at[1]!.trim().split(/\s+/).filter(Boolean);
+      for (const x of plain) if (!STOP.has(x) && rest.length < 3) rest.push(x); else break;
+      // "npm install -g": a flag right after the words narrows the form to something we can't match: no rule
+      if (rest.length === plain.length && /^\s+-/.test(clause.slice(at.index + at[0].length))) continue;
       out.add(`(?<![\\w-])${[w, ...rest].map(esc).join("\\s+")}(?![\\w-])`);
     }
   }
@@ -82,7 +87,7 @@ function forbidden(text: string): { commands: string[]; paths: string[]; vcs: bo
     const paths = t.flatMap((x) => x.paths ?? []);
     return { commands: t.flatMap((x) => x.commands ?? []), paths, vcs: paths.length > 0, tpl: true };
   }
-  const ticked = [...text.matchAll(/`([^`]+)`/g)].filter((m) => isCommand(m[1]!)).map((m) => esc(m[1]!));
+  const ticked = [...text.matchAll(/`([^`]+)`/g)].filter((m) => isCommand(m[1]!)).map((m) => bound(esc(m[1]!)));
   const candidates = [...programForms(text), ...ticked];
   const { paths, vcs } = forbiddenPaths(text); // an edit clause naming a path is a path rule, not a command
   const found = paths.length ? [] : forbiddenCommands(text, candidates);
@@ -92,7 +97,7 @@ function forbidden(text: string): { commands: string[]; paths: string[]; vcs: bo
   let rest = text;
   for (const m of [...text.matchAll(FORBID)].reverse()) rest = rest.slice(0, m.index + m[0].length) + rest.slice(m.index + m[0].length + CLAUSE.exec(text.slice(m.index + m[0].length))![0].length);
   const use = [...rest.matchAll(/\b(?:use|run|prefer|with|via)\s+`?([\w.-]+)/gi)].map((m) => m[1]!);
-  return { commands: commands.filter((c) => !use.some((w) => c === `(?<![\\w-])${esc(w)}(?![\\w-])` || c === esc(w))), paths, vcs };
+  return { commands: commands.filter((c) => !use.some((w) => c === `(?<![\\w-])${esc(w)}(?![\\w-])` || c === bound(esc(w)))), paths, vcs };
 }
 
 function derive(root: string): Rule[] {

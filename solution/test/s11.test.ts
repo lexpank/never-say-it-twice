@@ -22,7 +22,7 @@ test("S11 U1 a clause ends at a dash, a colon or a bracket", () => {
   assert.deepEqual(scope("Don't use yarn — we use pnpm"), [{ commands: [nre("yarn")] }]);
   assert.deepEqual(scope("Never use npm - we use pnpm"), [{ commands: [nre("npm")] }]);
   assert.deepEqual(scope("Avoid npm: use pnpm"), [{ commands: [nre("npm")] }]);
-  assert.deepEqual(scope("Never `./deploy.sh` (it skips migrations)"), [{ commands: ["\\./deploy\\.sh"] }]);
+  assert.deepEqual(scope("Never `./deploy.sh` (it skips migrations)"), [{ commands: ["\\./deploy\\.sh(?![\\w-])"] }]);
 });
 
 test("S11 U2 a program word keeps its subcommand", () => {
@@ -50,7 +50,7 @@ test("S11 U3 a backticked span is a command, a path or nothing", () => {
   const [e] = derive("Don't edit `config/prod.yaml`");
   assert.deepEqual(e!.scope, { paths: ["config/prod.yaml"] });
   assert.ok(hits(e!, { tool: "Edit", path: "config/prod.yaml" }));
-  assert.deepEqual(scope("Never run `rm -rf`"), [{ commands: ["rm -rf"] }]);
+  assert.deepEqual(scope("Never run `rm -rf`"), [{ commands: ["rm -rf(?![\\w-])"] }]);
 });
 
 test("S11 U4 templates for well-known rules", () => {

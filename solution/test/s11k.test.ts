@@ -68,3 +68,24 @@ test("S11.1 K6 a template is skipped when the clause is inverted", () => {
   assert.equal(derive(l).length, 0);
   assert.ok(!bash(l, "git push origin main"));
 });
+
+test("S11.1 K7 a flag after the subcommand ends the rule: no wider rule", () => {
+  assert.ok(!bash("Don't use npm install -g", "npm install"));
+  assert.ok(!bash("Never run npm audit fix --force", "npm audit fix"));
+  assert.ok(bash("Don't run jest with --watch", "jest"));
+  assert.ok(bash("Don't use npm install", "npm install"));
+});
+
+test("S11.1 K8 a backticked form ends at a word boundary", () => {
+  assert.ok(bash("Never run `npm i`", "npm i"));
+  assert.ok(!bash("Never run `npm i`", "npm init"));
+  assert.ok(bash("Never run `rm -rf /`", "rm -rf /"));
+  assert.ok(!bash("Never run `rm -rf /`", "rm -rf /tmp/x"));
+  assert.ok(bash("Never run `rm -rf /tmp`", "rm -rf /tmp"));
+});
+
+test("S11.1 K12 only .sh/.bash bare names are commands", () => {
+  assert.ok(!bash("Don't import from `utils.js`", "node utils.js"));
+  assert.equal(derive("Don't import from `utils.js`").length, 0);
+  assert.ok(bash("Never run `deploy.sh`", "deploy.sh"));
+});

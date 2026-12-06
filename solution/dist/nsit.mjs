@@ -2079,8 +2079,9 @@ import { statSync as statSync7 } from "node:fs";
 import { join as join10 } from "node:path";
 var PROGRAMS = "npm yarn pnpm bun npx pip pip3 pipenv poetry uv conda jest vitest mocha pytest docker podman docker-compose make cargo go gradle mvn".split(" ").filter((w) => w !== "go" && w !== "make");
 var KNOWN = /* @__PURE__ */ new Set([...PROGRAMS, ..."git make go rm sudo kubectl terraform helm node python python3 ruby deno bash sh".split(" ")]);
-var isCommand = (t) => KNOWN.has(t.split(/\s/)[0]) || /^\.{0,2}\//.test(t) || /\s/.test(t) || /^[\w-]+\.(?:sh|py|rb|pl|js|mjs)$/.test(t);
+var isCommand = (t) => KNOWN.has(t.split(/\s/)[0]) || /^\.{0,2}\//.test(t) || /\s/.test(t) || /^[\w-]+\.(?:sh|bash)$/.test(t);
 var esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+var bound = (e) => e.endsWith("/") ? e + "(?=[\\s`]|$)" : /\w$/.test(e) ? e + "(?![\\w-])" : e;
 function forbiddenPaths(text3) {
   const out = [];
   let vcs = true;
@@ -2110,8 +2111,10 @@ function programForms(text3) {
       const at2 = new RegExp(`(?<![\\w-])${esc(w)}(?![\\w-])((?:\\s+[a-z][\\w:-]*)*)`).exec(clause);
       if (!at2) continue;
       const rest = [];
-      for (const x of at2[1].trim().split(/\s+/)) if (x && !STOP2.has(x) && rest.length < 3) rest.push(x);
+      const plain = at2[1].trim().split(/\s+/).filter(Boolean);
+      for (const x of plain) if (!STOP2.has(x) && rest.length < 3) rest.push(x);
       else break;
+      if (rest.length === plain.length && /^\s+-/.test(clause.slice(at2.index + at2[0].length))) continue;
       out.add(`(?<![\\w-])${[w, ...rest].map(esc).join("\\s+")}(?![\\w-])`);
     }
   }
@@ -2137,7 +2140,7 @@ function forbidden(text3) {
     const paths2 = t.flatMap((x) => x.paths ?? []);
     return { commands: t.flatMap((x) => x.commands ?? []), paths: paths2, vcs: paths2.length > 0, tpl: true };
   }
-  const ticked = [...text3.matchAll(/`([^`]+)`/g)].filter((m2) => isCommand(m2[1])).map((m2) => esc(m2[1]));
+  const ticked = [...text3.matchAll(/`([^`]+)`/g)].filter((m2) => isCommand(m2[1])).map((m2) => bound(esc(m2[1])));
   const candidates = [...programForms(text3), ...ticked];
   const { paths, vcs } = forbiddenPaths(text3);
   const found = paths.length ? [] : forbiddenCommands(text3, candidates);
@@ -2145,7 +2148,7 @@ function forbidden(text3) {
   let rest = text3;
   for (const m2 of [...text3.matchAll(FORBID)].reverse()) rest = rest.slice(0, m2.index + m2[0].length) + rest.slice(m2.index + m2[0].length + CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0].length);
   const use = [...rest.matchAll(/\b(?:use|run|prefer|with|via)\s+`?([\w.-]+)/gi)].map((m2) => m2[1]);
-  return { commands: commands.filter((c) => !use.some((w) => c === `(?<![\\w-])${esc(w)}(?![\\w-])` || c === esc(w))), paths, vcs };
+  return { commands: commands.filter((c) => !use.some((w) => c === `(?<![\\w-])${esc(w)}(?![\\w-])` || c === bound(esc(w)))), paths, vcs };
 }
 function derive(root) {
   const rules = [];

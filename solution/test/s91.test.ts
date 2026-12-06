@@ -43,7 +43,7 @@ test("S9.1 F1/F4 'do X' lines do not ban X", () => {
 });
 
 test("S9.1 F1 a bare program word loses to a backticked form in the same clause", () => {
-  assert.deepEqual(derived("- Never run `npm ci` in CI\n"), [{ commands: ["npm ci"] }]);
+  assert.deepEqual(derived("- Never run `npm ci` in CI\n"), [{ commands: ["npm ci(?![\\w-])"] }]);
 });
 
 test("S9.1 F5 docker-compose is not docker", () => {
@@ -113,7 +113,7 @@ test("S9.3 G1 a dotted name or backtick span stays inside the forbid clause", ()
   assert.deepEqual(forbiddenCommands("Never run deploy.sh", ["deploy\\.sh"]), ["deploy\\.sh"]);
   assert.deepEqual(forbiddenCommands("Never touch yarn.lock with npm", ["\\bnpm\\b"]), ["\\bnpm\\b"]);
   assert.deepEqual(forbiddenCommands("Use pnpm. Never npm.", ["\\bpnpm\\b", "\\bnpm\\b"]), ["\\bnpm\\b"]);
-  assert.deepEqual(derived("- Never run `./deploy.sh`\n"), [{ commands: ["\\./deploy\\.sh"] }]);
+  assert.deepEqual(derived("- Never run `./deploy.sh`\n"), [{ commands: ["\\./deploy\\.sh(?![\\w-])"] }]);
 });
 
 /** A session against a CLAUDE.md "never use npm" rule: ask(prompt), then bash(cmd) runs the hooks and returns the violation count. */
