@@ -61,6 +61,8 @@ export type SessionState = {
   injected: { chars: number; events: number; /** Claude was told once that reminders are paused */ capped?: true };
   /** The last 30 Bash commands of the session, scrubbed: for a dry run of a new rule. */
   bash: string[];
+  /** Rules for which a block already offered propose_check this session (once is enough). */
+  offered?: string[];
   turn: Turn;
 };
 

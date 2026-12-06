@@ -761,6 +761,9 @@ async function runHook(handler, budgetMs = 1500) {
   process.exit(0);
 }
 
+// src/hooks/session-start.ts
+import { existsSync as existsSync9 } from "node:fs";
+
 // src/recall/glob.ts
 var cache2 = /* @__PURE__ */ new Map();
 function normPath(p) {
@@ -2256,6 +2259,11 @@ var sessionStart = (payload, root) => {
       `never-say-it-twice: project memory is paused: ${store.readOnly}. Nothing will be remembered until .claude/memory/rules.json is fixed. Tell the user once.`
     );
   }
+  try {
+    const md = memoryPaths(root).rulesmd;
+    if (store.rules.some((r) => r.status === "active") && !existsSync9(md)) atomicWrite(md, render(store.rules));
+  } catch {
+  }
   const live2 = store.rules.filter((r) => isLive(r));
   const rep = report(changes);
   const staleRules = store.rules.filter((r) => r.status === "stale").map((r) => ({ id: r.id, text: r.text, why: r.ended?.why ?? "something it points at is gone" }));
@@ -2383,7 +2391,7 @@ function snippet(prompt, max = 200) {
 
 // src/learn/failure.ts
 import { createHash as createHash5 } from "node:crypto";
-import { existsSync as existsSync9, mkdirSync as mkdirSync6, readFileSync as readFileSync11 } from "node:fs";
+import { existsSync as existsSync10, mkdirSync as mkdirSync6, readFileSync as readFileSync11 } from "node:fs";
 import { join as join12 } from "node:path";
 
 // src/config.ts
@@ -2568,10 +2576,10 @@ function updateLog(root, fn) {
       for (const [sig, e] of Object.entries(log)) (share && (e.count >= 2 || e.lessonId) ? team : mine)[sig] = e;
       const write = (file3, part) => {
         const text3 = JSON.stringify(scrubDeep(part, contextFor(root)), null, 2) + "\n";
-        if ((existsSync9(file3) ? readFileSync11(file3, "utf8") : void 0) !== text3) atomicWrite(file3, text3);
+        if ((existsSync10(file3) ? readFileSync11(file3, "utf8") : void 0) !== text3) atomicWrite(file3, text3);
       };
       write(files.local, mine);
-      if (share && (Object.keys(team).length || existsSync9(files.shared))) write(files.shared, team);
+      if (share && (Object.keys(team).length || existsSync10(files.shared))) write(files.shared, team);
       return value;
     },
     800
@@ -2587,7 +2595,7 @@ function recordFailure(root, sig, command, error) {
 }
 
 // src/enforce/checks.ts
-import { existsSync as existsSync10, readFileSync as readFileSync12 } from "node:fs";
+import { existsSync as existsSync11, readFileSync as readFileSync12 } from "node:fs";
 import { join as join13 } from "node:path";
 var PMS = ["npm", "yarn", "pnpm", "bun"];
 var bash = (r, command) => hits(r, { tool: "Bash", command });
@@ -2597,7 +2605,7 @@ function packageManager(root, r) {
   if (!banned.length || !use) return [];
   const file3 = "package.json";
   const manual = (explain) => [{ file: file3, kind: "manual", explain }];
-  if (!existsSync10(join13(root, file3))) return manual(`There is no package.json, so there is nowhere to put a preinstall check for ${use}.`);
+  if (!existsSync11(join13(root, file3))) return manual(`There is no package.json, so there is nowhere to put a preinstall check for ${use}.`);
   const src = readFileSync12(join13(root, file3), "utf8");
   const script = `node -e "if(!/^${use}\\//.test(process.env.npm_config_user_agent||'')){console.error('Use ${use} in this project (never-say-it-twice rule ${r.id})');process.exit(1)}"`;
   if (/"preinstall"\s*:/.test(src)) return manual(`package.json already has a preinstall script. Add this check to it by hand: ${script}`);
@@ -2621,12 +2629,12 @@ var pushKinds = (r) => ({
   forceMain: !bash(r, "git push --force origin feature-x") && bash(r, "git push --force origin main")
 });
 function hasOwnHooks(root) {
-  if (existsSync10(join13(root, ".husky"))) return ".husky/ (husky)";
+  if (existsSync11(join13(root, ".husky"))) return ".husky/ (husky)";
   try {
     if (/hooksPath/i.test(readFileSync12(join13(root, ".git", "config"), "utf8"))) return "core.hooksPath (a hooks folder is already set)";
   } catch {
   }
-  if (existsSync10(join13(root, ".git", "hooks", "pre-push"))) return ".git/hooks/pre-push";
+  if (existsSync11(join13(root, ".git", "hooks", "pre-push"))) return ".git/hooks/pre-push";
   return void 0;
 }
 function pushHook(root, r, all) {
@@ -2650,7 +2658,7 @@ function pushHook(root, r, all) {
   ];
   const content = ["#!/bin/sh", `# never-say-it-twice rules ${ids}: ${group.map((x) => x.text.replace(/\s+/g, " ")).join(" | ")}`, ...body, "exit 0", ""].join("\n");
   const file3 = ".githooks/pre-push";
-  const own = hasOwnHooks(root) ?? (existsSync10(join13(root, file3)) ? `${file3}` : void 0);
+  const own = hasOwnHooks(root) ?? (existsSync11(join13(root, file3)) ? `${file3}` : void 0);
   if (own) return [{ file: file3, kind: "manual", explain: `This project already has its own git hooks (${own}), so nothing is written over them. Add this check to your pre-push hook by hand (it reads the push list from stdin):
 ${body.join("\n")}` }];
   return [{ file: file3, kind: "create", content, explain: `refuses the push before it leaves the machine${group.length > 1 ? `; one hook for ${group.length} rules (${ids}): set backed_by on each` : ""}`, run: "chmod +x .githooks/pre-push && git config core.hooksPath .githooks" }];
@@ -2661,7 +2669,7 @@ function envIgnore(root, r) {
   const add = ".env\n.env.local\n.env.*.local";
   const file3 = ".gitignore";
   const explain = "keeps env files (with secrets) out of every commit, for everyone; .env.example stays committable";
-  const src = existsSync10(join13(root, file3)) ? readFileSync12(join13(root, file3), "utf8") : void 0;
+  const src = existsSync11(join13(root, file3)) ? readFileSync12(join13(root, file3), "utf8") : void 0;
   if (src === void 0 || !src.trim()) return [{ file: file3, kind: "create", content: add + "\n", explain }];
   if (src.split("\n").some((l) => /^\/?\.env\*?$/.test(l.trim()))) return [{ file: file3, kind: "manual", explain: ".gitignore already ignores .env: nothing to add." }];
   const last = src.trimEnd().split("\n").pop();
@@ -2719,11 +2727,20 @@ function denyReason(root, payload, rules, a) {
     return { passed: blocked.map((r) => r.id) };
   }
   const stats = readStats(root);
+  const offered = readSession(root, sid).offered ?? [];
+  const offer = (r) => !r.backedBy && !offered.includes(r.id) && usable(proposals(root, r)).length > 0;
+  const newOffers = denied.filter(offer).map((r) => r.id);
   const reason = denied.map((r) => {
     const n = violationCount(stats[r.id]);
     const works = r.kind === "lesson" ? worksAs(r) : void 0;
-    return `Blocked by a project rule${n ? ` (broken ${n}\xD7 before)` : ""}: ${r.text.replace(/[.\s]+$/, "")}.${r.why ? ` why: ${r.why}` : ""}${works ? ` works: \`${works}\`` : ""} (${r.who}, ${r.when.slice(0, 10)}). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id ${r.id} and their reason.${origin(r) ? ` (from ${origin(r)})` : ""}${!r.backedBy && usable(proposals(root, r)).length ? ` A check could enforce this outside Claude: propose_check rule_id ${r.id}` : ""}`;
+    return `Blocked by a project rule${n ? ` (broken ${n}\xD7 before)` : ""}: ${r.text.replace(/[.\s]+$/, "")}.${r.why ? ` why: ${r.why}` : ""}${works ? ` works: \`${works}\`` : ""} (${r.who}, ${r.when.slice(0, 10)}). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id ${r.id} and their reason.${origin(r) ? ` (from ${origin(r)})` : ""}${newOffers.includes(r.id) ? ` A check could enforce this outside Claude: propose_check rule_id ${r.id}` : ""}`;
   }).join("\n");
+  if (newOffers.length) {
+    try {
+      updateSession(root, sid, (x) => void (x.offered = [...x.offered ?? [], ...newOffers].slice(-20)));
+    } catch {
+    }
+  }
   return { reason, passed: [], denied: denied.map((r) => r.id) };
 }
 function stickyRules(root, rules, a) {
@@ -3310,7 +3327,7 @@ var stop = (payload, root) => {
 import { createInterface } from "node:readline";
 
 // src/mcp/tools.ts
-import { existsSync as existsSync11 } from "node:fs";
+import { existsSync as existsSync12 } from "node:fs";
 import { isAbsolute as isAbsolute2, join as join14 } from "node:path";
 
 // src/enforce/dryrun.ts
@@ -3329,12 +3346,11 @@ function dryRun(root, r) {
   const rec = recommended(r.text);
   const family = /* @__PURE__ */ new Set([...hit.map(prog), ...rec]);
   const lines = [];
-  if (hit.length) lines.push(`would have matched: ${some(hit)} (this session)`);
+  if (hit.length) lines.push(`would have matched: ${some(hit)} (recent commands)`);
   const miss = seen.filter((c) => !bash2(c) && family.has(prog(c)));
   if (miss.length) lines.push(`would not match: ${some(miss)}`);
   const bad = rec.find((w) => bash2(`${w} install`) || hit.some((c) => prog(c) === w));
   if (bad) lines.push(`\u26A0 this rule would also block ${bad}, which its text recommends. Narrow it: update_rule id ${r.id} with enforce.match.commands (or commands) for just the forbidden form.`);
-  else if (!hit.length && session.length >= 5) lines.push(`\u26A0 matches no command seen yet (checked ${session.length}). If that is wrong, fix the pattern: update_rule id ${r.id} with commands.`);
   return lines;
 }
 
@@ -3689,7 +3705,7 @@ var updateRule = {
     const enf = parseEnforce(args.enforce, root);
     const status = args.status;
     const backedBy = str(args.backed_by, "backed_by") && cleanPaths([str(args.backed_by, "backed_by")], root)[0];
-    if (backedBy && !existsSync11(join14(root, backedBy))) throw new InputError(`${backedBy} does not exist yet: apply the proposed check first, then call update_rule again.`);
+    if (backedBy && !existsSync12(join14(root, backedBy))) throw new InputError(`${backedBy} does not exist yet: apply the proposed check first, then call update_rule again.`);
     if (status !== void 0 && status !== "active" && status !== "retired") throw new InputError("status must be active or retired");
     const anchorsIn = cleanAnchors(strList(args.anchors, "anchors"), root);
     const wasStale = !!readLife(root).stale[id];
@@ -3775,6 +3791,10 @@ var updateRule = {
 };
 var kchars = (n) => `${(n / 1e3).toFixed(1)}K`;
 var day = (iso) => iso ? iso.slice(0, 10) : "not yet";
+function checkable(root, stored) {
+  const stats = readStats(root);
+  return [...stored.filter((r) => r.status === "active"), ...mdRules(root, stored)].filter((r) => !r.backedBy && (violationCount(stats[r.id]) >= 2 || r.enforce?.mode === "block") && usable(proposals(root, r)).length).map((r) => r.id);
+}
 function scorecard(root, stored) {
   const stats = readStats(root);
   const md = mdRules(root, stored).filter((r) => stats[r.id]);
@@ -3783,7 +3803,7 @@ function scorecard(root, stored) {
   rows.sort((a, b) => b.breaks - a.breaks || a.saves - b.saves || b.shown - a.shown);
   const lines = rows.map(({ r, x, breaks, saves, shown }) => {
     const age = Math.floor((Date.now() - Date.parse(r.when)) / 864e5);
-    const hint2 = breaks >= 2 && !r.backedBy && usable(proposals(root, r)).length ? ` \u2192 check it? broken ${breaks}\xD7: propose_check rule_id ${r.id}` : shown >= 10 && !saves && !breaks ? ` \u2192 retire? shown ${shown}\xD7, never saved or broken: /forget ${r.id}` : !shown && !breaks && age >= RETIRE_AFTER_DAYS && (r.scope.paths?.length || r.scope.commands?.length) ? ` \u2192 retire? never shown in ${age} days: /forget ${r.id}` : r.probation ? ` \u2192 confirm? learned, not confirmed: update_rule id ${r.id} confirm true` : "";
+    const hint2 = breaks >= 2 && !r.backedBy && usable(proposals(root, r)).length ? ` \u2192 check it? broken ${breaks}\xD7: propose_check rule_id ${r.id}` : shown >= 10 && !saves && !breaks && matchOf(r) ? ` \u2192 retire? shown ${shown}\xD7, never saved or broken: /forget ${r.id}` : !shown && !breaks && age >= RETIRE_AFTER_DAYS && (r.scope.paths?.length || r.scope.commands?.length) ? ` \u2192 retire? never shown in ${age} days: /forget ${r.id}` : r.probation ? ` \u2192 confirm? learned, not confirmed: update_rule id ${r.id} confirm true` : "";
     const from = r.id.startsWith("md_") ? /written in (\S+:\d+)/.exec(r.why ?? "")?.[1] : void 0;
     return `${r.id}  shown ${shown} \xB7 saves ${saves} \xB7 broken ${breaks} \xB7 ${r.enforce?.mode === "block" ? "block" : "remind"} \xB7 last ${day(x?.lastSurfaced)}  ${r.text}${from ? ` (${from})` : ""}${r.backedBy ? ` \u2714 ${r.backedBy}` : ""}${hint2}`;
   });
@@ -3791,7 +3811,7 @@ function scorecard(root, stored) {
   const blocking = rows.filter((v) => v.r.enforce?.mode === "block").length;
   lines.push(`Totals: ${sum((v) => v.shown)} shown, ${sum((v) => v.saves)} saves, ${sum((v) => v.breaks)} breaks, ${blocking} blocking`);
   const inj = injectedStats(root);
-  if (inj) lines.push(`Context used: this session ~${kchars(inj.latest.chars)} (${inj.latest.events} reminder${inj.latest.events === 1 ? "" : "s"}) \xB7 avg ~${kchars(inj.avg)}/session (cap ${kchars(MAX_SESSION_CHARS)})`);
+  if (inj) lines.push(`Context used: this session ~${kchars(inj.latest.chars)} (${inj.latest.events} message${inj.latest.events === 1 ? "" : "s"} added) \xB7 avg ~${kchars(inj.avg)}/session (cap ${kchars(MAX_SESSION_CHARS)})`);
   return lines.join("\n");
 }
 var listRules = {
@@ -3854,7 +3874,12 @@ var curate2 = {
   name: "curate",
   description: "Check the project's CLAUDE.md files and memory for duplicate lines, contradictions, stale paths, lines that belong in scoped memory, temporary lines and rules that never come up. Returns numbered, exact proposed edits. Apply them one at a time so the user accepts each.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
-  handler: (_args, root) => text2(curate(root))
+  handler(_args, root) {
+    const report2 = curate(root);
+    const ids = checkable(root, load(root).rules);
+    return text2(ids.length ? `${report2}
+Rules a check could enforce outside Claude (offer each one; the user decides): ${ids.join(", ")}. propose_check rule_id <id>.` : report2);
+  }
 };
 var allowOnce2 = {
   name: "allow_once",

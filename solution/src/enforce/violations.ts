@@ -70,13 +70,23 @@ export function denyReason(root: string, payload: HookPayload, rules: Rule[], a:
     return { passed: blocked.map((r) => r.id) };
   }
   const stats = readStats(root);
+  const offered = readSession(root, sid).offered ?? [];
+  const offer = (r: Rule) => !r.backedBy && !offered.includes(r.id) && usable(proposals(root, r)).length > 0;
+  const newOffers = denied.filter(offer).map((r) => r.id);
   const reason = denied
     .map((r) => {
       const n = violationCount(stats[r.id]);
       const works = r.kind === "lesson" ? worksAs(r) : undefined;
-      return `Blocked by a project rule${n ? ` (broken ${n}× before)` : ""}: ${r.text.replace(/[.\s]+$/, "")}.${r.why ? ` why: ${r.why}` : ""}${works ? ` works: \`${works}\`` : ""} (${r.who}, ${r.when.slice(0, 10)}). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id ${r.id} and their reason.${origin(r) ? ` (from ${origin(r)})` : ""}${!r.backedBy && usable(proposals(root, r)).length ? ` A check could enforce this outside Claude: propose_check rule_id ${r.id}` : ""}`;
+      return `Blocked by a project rule${n ? ` (broken ${n}× before)` : ""}: ${r.text.replace(/[.\s]+$/, "")}.${r.why ? ` why: ${r.why}` : ""}${works ? ` works: \`${works}\`` : ""} (${r.who}, ${r.when.slice(0, 10)}). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id ${r.id} and their reason.${origin(r) ? ` (from ${origin(r)})` : ""}${newOffers.includes(r.id) ? ` A check could enforce this outside Claude: propose_check rule_id ${r.id}` : ""}`;
     })
     .join("\n");
+  if (newOffers.length) {
+    try {
+      updateSession(root, sid, (x) => void (x.offered = [...(x.offered ?? []), ...newOffers].slice(-20)));
+    } catch {
+      /* offered again next time */
+    }
+  }
   return { reason, passed: [], denied: denied.map((r) => r.id) };
 }
 

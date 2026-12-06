@@ -99,7 +99,7 @@ test("S13 T2 scorecard: worst first, hints, an md rule row, totals", () => {
   const { root, turn, cmd } = session();
   claudeMd(root, "Use pnpm, never npm");
   mutate(root, (rules) => ({
-    rules: [...rules, rule({ id: "r_a", text: "Always write tests", scope: { commands: ["\\bjest\\b"] } }), rule({ id: "r_b", text: "Use make build", enforce: { mode: "block" }, scope: {} }), rule({ id: "r_old", text: "Old thing", scope: { paths: ["x/**"] }, when: "2026-01-01T00:00:00Z" })],
+    rules: [...rules, rule({ id: "r_a", text: "Never run jest", scope: { commands: ["\\bjest\\b"] } }), rule({ id: "r_b", text: "Use make build", enforce: { mode: "block" }, scope: {} }), rule({ id: "r_old", text: "Old thing", scope: { paths: ["x/**"] }, when: "2026-01-01T00:00:00Z" })],
     value: 0,
   }));
   updateStats(root, (st) => {
@@ -130,7 +130,7 @@ test("S13 T3 budget: injected chars are counted; over the cap ordinary reminders
   const used = readSession(root, "s1").injected;
   assert.equal(used.events, 1);
   assert.equal(used.chars, first.pre.json.hookSpecificOutput.additionalContext.length);
-  assert.match(call("list_rules", { view: "score" }, root).text, /Context used: this session ~\d\.\dK \(1 reminder\) · avg ~/);
+  assert.match(call("list_rules", { view: "score" }, root).text, /Context used: this session ~\d\.\dK \(1 message added\) · avg ~/);
   // fill the budget, then a rule not shown yet stays quiet
   updateSession(root, "s1", (s) => void (s.injected.chars = 6000));
   updateSession(root, "s1", (s) => void (s.surfaced = {}, s.acted = {}, s.delivered = {}));
@@ -191,7 +191,7 @@ test("S13 T5 dry run: what the new rule would and would not match; the recommend
   turn();
   for (const c of ["npm i", "npm ci", "npm i", "pnpm install", "ls", "git status"]) cmd(c);
   const r = call("remember", { text: "Use pnpm, not npm", commands: ["\\bnpm\\b"] }, root).text;
-  assert.match(r, /\nwould have matched: npm i, npm ci \(this session\)\nwould not match: pnpm install\n/);
+  assert.match(r, /\nwould have matched: npm i, npm ci \(recent commands\)\nwould not match: pnpm install\n/);
   assert.doesNotMatch(r, /⚠/);
   assert.match(call("update_rule", { id: /\[(r_\w+)\]/.exec(r)![1]!, commands: ["\\bnpm\\b"] }, root).text, /would have matched: npm i/);
   // a pattern that bans the recommended tool
@@ -199,7 +199,7 @@ test("S13 T5 dry run: what the new rule would and would not match; the recommend
   assert.match(bad, /⚠ this rule would also block pnpm, which its text recommends\. Narrow it: update_rule id r_[a-z2-9]+/);
   // a rule that matches nothing, after enough commands
   const none = call("remember", { text: "Never run yarn", commands: ["\\byarn\\b"] }, root).text;
-  assert.match(none, /⚠ matches no command seen yet \(checked 6\)/);
+  assert.doesNotMatch(none, /⚠|matches no command/, "no noise for a pattern that has not matched yet");
   // a path rule gets no dry run
   assert.doesNotMatch(call("remember", { text: "Never edit src/gen/", paths: ["src/gen/**"] }, root).text, /would|⚠/);
   // a fresh session: silence

@@ -74,7 +74,7 @@ Commands: `/remember <rule>`, `/forget <id or words>`, `/rules [score | filter]`
 | Path | Committed? | Contents |
 |---|---|---|
 | `.claude/memory/rules.json` | Yes, meant to be shared | The rules. Changes only when knowledge changes (counters live in `state/`). |
-| `.claude/memory/RULES.md` | Yes, for reviews | A readable copy of `rules.json`, regenerated on every change: active rules grouped by where they apply, plus the last 10 ended. No counters, so a diff shows only changed rules. |
+| `.claude/memory/RULES.md` | Yes, for reviews | A readable copy of `rules.json`, regenerated on every change (and at session start if it is missing): active rules grouped by where they apply, plus the last 10 ended. No counters, so a diff shows only changed rules. |
 | `.claude/memory/.gitignore` | Yes | Written by the plugin; ignores `log.jsonl`, `state/`, `*.lock`, `*.tmp`. |
 | `.claude/memory/failures.json` | Only with `share_failures` | Scrubbed failed commands and error lines. Otherwise this log is `state/failures.json`, ignored. |
 | `.claude/memory/state/` | No | `stats.json` (times surfaced, violations, saves), `lifecycle.json` (stale overlay and last-seen branch tips, per checkout), `failures.json`, `curate.json` (CLAUDE.md scan cache, hint and retire-candidate clock). |
@@ -105,20 +105,20 @@ Example rule:
 A **save** is a moment a rule demonstrably steered Claude, counted at most once per rule per turn:
 - Claude used the tool the rule recommends (`pnpm install` under "Use pnpm, never npm");
 - a block turned Claude away and its next call avoided the rule;
-- Claude was reminded of a folder rule while reading and then left the folder alone.
+- Claude was reminded of a folder rule while reading and then left the folder alone (recorded for the scorecard only: no 🛡 line, and it does not confirm a learned rule).
 
 You see `🛡 rule kept: use pnpm, never npm (used the recommended tool)` the first time per rule per session, and `🛡 last session: 3 saves, 1 break` when a session starts.
 
-`/rules score` lists every rule with how often it was shown, saved and broken, worst first, and says what to do about it:
+`/rules score` (counts for this project only, even though projects share the plugin's data folder) lists every rule with how often it was shown, saved and broken, worst first, and says what to do about it:
 
 ```
 r_ab12cd34  shown 14 · saves 6 · broken 2 · block · last 2026-12-05  Use pnpm, never npm ✔ package.json
 r_cd34ef56  shown 12 · saves 0 · broken 0 · remind · last 2026-12-03  Run lint before commit → retire? shown 12×, never saved or broken: /forget r_cd34ef56
 Totals: 26 shown, 6 saves, 2 breaks, 1 blocking
-Context used: this session ~1.2K (9 reminders) · avg ~1.4K/session (cap 6.0K)
+Context used: this session ~1.2K (9 messages added) · avg ~1.4K/session (cap 6.0K)
 ```
 
-When a rule with a forbidden command is saved, the reply also shows a dry run against this session's commands: `would have matched: npm i, npm ci`, `would not match: pnpm install`, and a warning if the rule would block the tool it recommends or matches nothing.
+When a rule with a forbidden command is saved, the reply also shows a dry run against this session's commands: `would have matched: npm i, npm ci`, `would not match: pnpm install` (from this session's recent commands and the failure log), and a warning if the rule would block the tool it recommends.
 
 ## Back a rule with a check
 
@@ -126,19 +126,19 @@ A rule only Claude follows is weak. For four kinds of rule the plugin can propos
 
 | Rule | Check |
 |---|---|
-| use one package manager, not another | a `preinstall` script in `package.json` that fails the install under any other |
-| no push to main, no force push | `.githooks/pre-push` (you run `git config core.hooksPath .githooks` once per clone) |
-| never commit `.env` | `.env`, `.env.*` in `.gitignore` |
+| use one package manager, not another | a `preinstall` script in `package.json` that fails the install under any other (only if the package is `"private": true`: a published package would run it for everyone who installs it) |
+| no push to main, no force push | one `.githooks/pre-push` for all your push rules (you run `git config core.hooksPath .githooks` once per clone) |
+| never commit `.env` | `.env`, `.env.local`, `.env.*.local` in `.gitignore` (`.env.example` stays committable) |
 
-Ask for it with `propose_check` (a blocking rule offers it by itself). Afterwards Claude records `backed_by`; the rule is then no longer repeated in the briefing, but still reminds and blocks at action time.
+Existing files are never overwritten: if you already have a pre-push hook, husky or a `core.hooksPath`, the plugin only shows the lines to add by hand. Ask for a check with `propose_check`; a blocking rule offers it once per session, and `/tidy` lists the rules a check fits. Afterwards Claude records `backed_by`; the rule is then no longer repeated in the briefing, but still reminds and blocks at action time.
 
 ## Learned rules
 
-A rule Claude inferred (not one you stated) starts on probation: it reminds, and breaks are counted, but it never blocks, and it is briefed as `(learned)`. It becomes a normal rule when you confirm it ("yes, keep that"), when you state it yourself, or after 2 saves. After 30 days with no show, save or break it is retired (`🍂 retired 1 unused learned rule`). Rules that existed before are not affected.
+A rule Claude inferred (not one you stated) starts on probation: it reminds, and breaks are counted, but it never blocks (even if it was saved as blocking, until you confirm it), and it is briefed as `(learned)`. It becomes a normal rule when you confirm it ("yes, keep that"), when you state it yourself, or after 2 saves. After 30 days with no show, save or break it is retired (`🍂 retired 1 unused learned rule`). Rules that existed before are not affected.
 
 ## Cost
 
-No model calls, no network. What the plugin adds to Claude's context is counted per session (`/rules score` shows it) and capped at 6000 characters (about 1.5K tokens). Past the cap, ordinary reminders and topic recall stop; blocks, reminders for rules already broken, lessons and the capture nudge continue. A `/compact` or `/clear` starts the count again.
+No model calls, no network. What the plugin adds to Claude's context is counted per session (`/rules score` shows it) and capped at 6000 characters (about 1.5K tokens). Past the cap, plain reminders and topic recall stop (Claude is told once); every rule that forbids something keeps speaking, so a break can still be counted, and so do blocks, lessons and the capture nudge. A `/compact` or `/clear` starts the count again.
 
 ## Secrets
 

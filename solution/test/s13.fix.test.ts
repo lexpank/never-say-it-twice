@@ -1,11 +1,11 @@
 // S13.1: fixes for the S13 review findings (L1-L14).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { load, mutate } from "../src/store/store.ts";
 import { decayProbation } from "../src/enforce/saves.ts";
-import { readStats } from "../src/state/stats.ts";
+import { readStats, updateStats } from "../src/state/stats.ts";
 import { updateSession } from "../src/state/session.ts";
 import { TOOLS, runTool } from "../src/mcp/tools.ts";
 import { rule, tempProject } from "./helpers/project.ts";
@@ -79,7 +79,7 @@ test("L6 per project: the dry run and the budget footer ignore sessions of other
   assert.match(call("remember", { text: "Use pnpm, not npm", commands: ["\\bnpm\\b"] }, b).text, /would have matched: npm i/);
   assert.doesNotMatch(call("remember", { text: "Use pnpm, not npm", commands: ["\\bnpm\\b"] }, a).text, /would have matched/);
   runHook("pre-tool-use", { session_id: "sb", cwd: b, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "jest" } }, b, { CLAUDE_PLUGIN_DATA: data });
-  assert.match(call("list_rules", { view: "score" }, b).text, /Context used: this session ~0\.\dK \(1 reminder\)/);
+  assert.match(call("list_rules", { view: "score" }, b).text, /Context used: this session ~0\.\dK \(1 message added\)/);
   assert.doesNotMatch(call("list_rules", { view: "score" }, a).text, /Context used/);
   delete process.env.CLAUDE_PLUGIN_DATA;
 });
@@ -175,4 +175,35 @@ test("L10 + L11 .gitignore: empty file gets a Write; .env* counts as ignored; a 
   add(stored, rule({ id: "r_e", text: "Never edit .env", kind: "constraint", scope: { paths: [".env"] } }), rule({ id: "r_c", text: "Do not commit .env", kind: "constraint", scope: { paths: [".env"] } }));
   assert.match(call("propose_check", { rule_id: "r_e" }, stored).text, /^No ready-made check/, "editing is not what .gitignore stops");
   assert.match(call("propose_check", { rule_id: "r_c" }, stored).text, /create \.gitignore/);
+});
+
+test("L8 scorecard: a rule with no forbidden form is not told to retire for never scoring", () => {
+  const root = tempProject();
+  add(root, rule({ id: "r_f", text: "Always write tests", scope: { commands: ["\\bjest\\b"] } }), rule({ id: "r_n", text: "Never run jest", scope: { commands: ["\\bjest\\b"] } }));
+  updateStats(root, (st) => void ((st.r_f = { surfaced: 12 }), (st.r_n = { surfaced: 12 })));
+  const out = call("list_rules", { view: "score" }, root).text.split("\n");
+  assert.doesNotMatch(out.find((l) => l.startsWith("r_f"))!, /retire/);
+  assert.match(out.find((l) => l.startsWith("r_n"))!, /→ retire\?/);
+});
+
+const pushBlock = (root: string) => add(root, rule({ id: "r_pm", text: "Never push to main", kind: "constraint", scope: {}, enforce: { mode: "block", match: { commands: ["^git push .*\\bmain\\b"] } } }));
+
+test("L13 wording and noise: the check offer comes once per session; /tidy names the rules a check fits; dry run says what it looked at", () => {
+  const { root, turn, cmd } = session();
+  pushBlock(root);
+  turn();
+  const first = cmd("git push origin main").pre.json.hookSpecificOutput.permissionDecisionReason as string;
+  assert.match(first, /A check could enforce this outside Claude: propose_check rule_id r_pm/);
+  const again = cmd("git push origin main").pre.json.hookSpecificOutput.permissionDecisionReason as string;
+  assert.doesNotMatch(again, /propose_check/);
+  assert.match(call("curate", {}, root).text, /Rules a check could enforce outside Claude[^\n]*: r_pm\./);
+  assert.doesNotMatch(call("curate", {}, tempProject()).text, /check could enforce/);
+});
+
+test("L14 RULES.md: a project that has rules but no RULES.md gets it at session start", () => {
+  const { root, run } = session();
+  pushBlock(root);
+  rmSync(join(root, ".claude/memory/RULES.md"));
+  run("session-start", { source: "startup" });
+  assert.match(readFileSync(join(root, ".claude/memory/RULES.md"), "utf8"), /Never push to main/);
 });

@@ -23,11 +23,10 @@ export function dryRun(root: string, r: Rule): string[] {
   const rec = recommended(r.text);
   const family = new Set([...hit.map(prog), ...rec]);
   const lines: string[] = [];
-  if (hit.length) lines.push(`would have matched: ${some(hit)} (this session)`);
+  if (hit.length) lines.push(`would have matched: ${some(hit)} (recent commands)`);
   const miss = seen.filter((c) => !bash(c) && family.has(prog(c)));
   if (miss.length) lines.push(`would not match: ${some(miss)}`);
   const bad = rec.find((w) => bash(`${w} install`) || hit.some((c) => prog(c) === w));
   if (bad) lines.push(`⚠ this rule would also block ${bad}, which its text recommends. Narrow it: update_rule id ${r.id} with enforce.match.commands (or commands) for just the forbidden form.`);
-  else if (!hit.length && session.length >= 5) lines.push(`⚠ matches no command seen yet (checked ${session.length}). If that is wrong, fix the pattern: update_rule id ${r.id} with commands.`);
   return lines;
 }

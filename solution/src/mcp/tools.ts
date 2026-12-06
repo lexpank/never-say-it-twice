@@ -517,6 +517,14 @@ const updateRule: Tool = {
 const kchars = (n: number) => `${(n / 1000).toFixed(1)}K`;
 const day = (iso?: string) => (iso ? iso.slice(0, 10) : "not yet");
 
+/** Rules that keep being broken or already block, and for which a ready-made check exists. */
+function checkable(root: string, stored: Rule[]): string[] {
+  const stats = readStats(root);
+  return [...stored.filter((r) => r.status === "active"), ...mdRules(root, stored)]
+    .filter((r) => !r.backedBy && (violationCount(stats[r.id]) >= 2 || r.enforce?.mode === "block") && usable(proposals(root, r)).length)
+    .map((r) => r.id);
+}
+
 /** One line per rule that has a record: shown, saves, breaks, mode, last shown; worst first; with the next step where there is one. */
 export function scorecard(root: string, stored: Rule[]): string {
   const stats = readStats(root);
@@ -528,7 +536,7 @@ export function scorecard(root: string, stored: Rule[]): string {
     const age = Math.floor((Date.now() - Date.parse(r.when)) / 86_400_000);
     const hint =
       breaks >= 2 && !r.backedBy && usable(proposals(root, r)).length ? ` → check it? broken ${breaks}×: propose_check rule_id ${r.id}`
-      : shown >= 10 && !saves && !breaks ? ` → retire? shown ${shown}×, never saved or broken: /forget ${r.id}`
+      : shown >= 10 && !saves && !breaks && matchOf(r) ? ` → retire? shown ${shown}×, never saved or broken: /forget ${r.id}`
       : !shown && !breaks && age >= RETIRE_AFTER_DAYS && (r.scope.paths?.length || r.scope.commands?.length) ? ` → retire? never shown in ${age} days: /forget ${r.id}`
       : r.probation ? ` → confirm? learned, not confirmed: update_rule id ${r.id} confirm true`
       : "";
@@ -539,7 +547,7 @@ export function scorecard(root: string, stored: Rule[]): string {
   const blocking = rows.filter((v) => v.r.enforce?.mode === "block").length;
   lines.push(`Totals: ${sum((v) => v.shown)} shown, ${sum((v) => v.saves)} saves, ${sum((v) => v.breaks)} breaks, ${blocking} blocking`);
   const inj = injectedStats(root);
-  if (inj) lines.push(`Context used: this session ~${kchars(inj.latest.chars)} (${inj.latest.events} reminder${inj.latest.events === 1 ? "" : "s"}) · avg ~${kchars(inj.avg)}/session (cap ${kchars(MAX_SESSION_CHARS)})`);
+  if (inj) lines.push(`Context used: this session ~${kchars(inj.latest.chars)} (${inj.latest.events} message${inj.latest.events === 1 ? "" : "s"} added) · avg ~${kchars(inj.avg)}/session (cap ${kchars(MAX_SESSION_CHARS)})`);
   return lines.join("\n");
 }
 
@@ -604,7 +612,11 @@ const curate: Tool = {
   name: "curate",
   description: "Check the project's CLAUDE.md files and memory for duplicate lines, contradictions, stale paths, lines that belong in scoped memory, temporary lines and rules that never come up. Returns numbered, exact proposed edits. Apply them one at a time so the user accepts each.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
-  handler: (_args, root) => text(curateReport(root)),
+  handler(_args, root) {
+    const report = curateReport(root);
+    const ids = checkable(root, load(root).rules);
+    return text(ids.length ? `${report}\nRules a check could enforce outside Claude (offer each one; the user decides): ${ids.join(", ")}. propose_check rule_id <id>.` : report);
+  },
 };
 
 const allowOnce: Tool = {
