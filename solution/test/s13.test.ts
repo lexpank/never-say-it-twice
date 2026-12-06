@@ -76,7 +76,7 @@ test("S13 T1 saves: reminded on a Read and no edit hit the rule: counted at the 
   const r = act("Read", { file_path: join(root, "src/gen/a.ts") });
   assert.match(r.pre.json.hookSpecificOutput.additionalContext, /Never edit src\/gen/);
   const next = run("user-prompt-submit", { prompt: "thanks, next" });
-  assert.match(next.json.systemMessage, /🛡 rule kept: Never edit src\/gen\/ \(reminded, left it alone\)/);
+  assert.equal(next.json?.systemMessage, undefined, "a plain reminder is stats only: no 🛡 line");
   assert.equal(saves(root, "r_g")[0]!.how, "reminded");
   // an edit that hits the rule cancels it
   act("Read", { file_path: join(root, "src/gen/a.ts") });

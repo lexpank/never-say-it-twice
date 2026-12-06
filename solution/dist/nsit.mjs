@@ -1953,10 +1953,10 @@ function recordSaves(root, sid, saves, action) {
   updateStats(root, (st) => {
     for (const { rule, how } of saves) {
       const x = st[rule.id] ??= { surfaced: 0 };
-      if (!x.saves?.some((v) => v.session === sid)) lines.push(`\u{1F6E1} rule kept: ${rule.text} (${how === "recommended" ? "used the recommended tool" : how === "deny" ? "turned away by a block" : "reminded, left it alone"})`);
+      if (how !== "reminded" && !x.saves?.some((v) => v.session === sid && v.how !== "reminded")) lines.push(`\u{1F6E1} rule kept: ${rule.text} (${how === "recommended" ? "used the recommended tool" : how === "deny" ? "turned away by a block" : "reminded, left it alone"})`);
       x.saves = [...x.saves ?? [], { at: at2, session: sid, how, action }].slice(-10);
       x.savesTotal = (x.savesTotal ?? 0) + 1;
-      if (rule.probation && x.savesTotal >= 2) proven.push(rule.id);
+      if (rule.probation && x.saves.filter((v) => v.how !== "reminded").length >= 2) proven.push(rule.id);
     }
   });
   if (proven.length) {
@@ -1972,7 +1972,7 @@ function sinceLast(root) {
   const life = readLife(root);
   const from = life.summaryAt ?? "";
   const all = Object.values(readStats(root));
-  const saves = all.reduce((n2, x) => n2 + (x.saves ?? []).filter((v) => v.at > from).length, 0);
+  const saves = all.reduce((n2, x) => n2 + (x.saves ?? []).filter((v) => v.at > from && v.how !== "reminded").length, 0);
   const breaks = all.reduce((n2, x) => n2 + (x.violations ?? []).filter((v) => v.at > from).length, 0);
   if (!saves && !breaks) return [];
   writeLife2(root, { ...life, summaryAt: (/* @__PURE__ */ new Date()).toISOString() });
@@ -1982,8 +1982,8 @@ function sinceLast(root) {
 var PROBATION_DAYS = 30;
 function decayProbation(root, now = Date.now()) {
   const stats = readStats(root);
-  const last = (r) => Math.max(Date.parse(r.when), Date.parse(stats[r.id]?.lastSurfaced ?? ""), ...(stats[r.id]?.saves ?? []).map((v) => Date.parse(v.at)), ...(stats[r.id]?.violations ?? []).map((v) => Date.parse(v.at)));
-  const old = load(root).rules.filter((r) => r.probation && r.status === "active" && now - (last(r) || 0) >= PROBATION_DAYS * 864e5).map((r) => r.id);
+  const last = (r) => Math.max(0, ...[r.when, stats[r.id]?.lastSurfaced, ...(stats[r.id]?.saves ?? []).map((v) => v.at), ...(stats[r.id]?.violations ?? []).map((v) => v.at)].map((d) => Date.parse(d ?? "")).filter(Number.isFinite));
+  const old = load(root).rules.filter((r) => r.probation && r.status === "active" && now - last(r) >= PROBATION_DAYS * 864e5).map((r) => r.id);
   if (!old.length) return 0;
   const at2 = new Date(now).toISOString();
   mutate(root, (rules) => {
@@ -2661,7 +2661,7 @@ function allowOnce(root, payload) {
 var origin = (r) => r.id.startsWith("md_") ? /written in (\S+:\d+)/.exec(r.why ?? "")?.[1] : void 0;
 var worksAs = (r) => [...r.text.matchAll(/`([^`]+)`/g)].map((m2) => m2[1]).find((f) => !hits(r, { tool: "Bash", command: f }));
 function denyReason(root, payload, rules, a) {
-  const blocked = rules.filter((r) => r.enforce?.mode === "block" && isLive(r) && hits(r, a));
+  const blocked = rules.filter((r) => r.enforce?.mode === "block" && !r.probation && isLive(r) && hits(r, a));
   if (!blocked.length) return { passed: [] };
   const sid = payload.session_id ?? "unknown";
   const once = readSession(root, sid).once;
@@ -3535,7 +3535,7 @@ var remember = {
     if (clash) lines.push(clash);
     lines.push(...dryRun(root, saved));
     if (saved.probation) lines.push(`On probation: it reminds but will not block until the user confirms it (update_rule id ${saved.id} confirm true) or it proves useful twice.`);
-    if (absolute && !res.value.updated) lines.push("\u26D4 blocking from the start (worded as absolute)");
+    if (absolute && !res.value.updated && !saved.probation) lines.push("\u26D4 blocking from the start (worded as absolute)");
     lines.push("Tell the user in one short line what you remembered.");
     return text2(lines.join("\n"));
   }

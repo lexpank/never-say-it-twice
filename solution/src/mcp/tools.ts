@@ -314,7 +314,7 @@ const remember: Tool = {
     if (clash) lines.push(clash);
     lines.push(...dryRun(root, saved));
     if (saved.probation) lines.push(`On probation: it reminds but will not block until the user confirms it (update_rule id ${saved.id} confirm true) or it proves useful twice.`);
-    if (absolute && !res.value.updated) lines.push("⛔ blocking from the start (worded as absolute)");
+    if (absolute && !res.value.updated && !saved.probation) lines.push("⛔ blocking from the start (worded as absolute)");
     lines.push("Tell the user in one short line what you remembered.");
     return text(lines.join("\n"));
   },

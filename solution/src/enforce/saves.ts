@@ -27,10 +27,11 @@ export function recordSaves(root: string, sid: string, saves: { rule: Rule; how:
   updateStats(root, (st) => {
     for (const { rule, how } of saves) {
       const x = (st[rule.id] ??= { surfaced: 0 });
-      if (!x.saves?.some((v) => v.session === sid)) lines.push(`🛡 rule kept: ${rule.text} (${how === "recommended" ? "used the recommended tool" : how === "deny" ? "turned away by a block" : "reminded, left it alone"})`);
+      // a plain reminder is weak evidence: it is recorded for the scorecard, but it neither shows a line nor proves a learned rule
+      if (how !== "reminded" && !x.saves?.some((v) => v.session === sid && v.how !== "reminded")) lines.push(`🛡 rule kept: ${rule.text} (${how === "recommended" ? "used the recommended tool" : how === "deny" ? "turned away by a block" : "reminded, left it alone"})`);
       x.saves = [...(x.saves ?? []), { at, session: sid, how, action }].slice(-10);
       x.savesTotal = (x.savesTotal ?? 0) + 1;
-      if (rule.probation && x.savesTotal >= 2) proven.push(rule.id);
+      if (rule.probation && x.saves.filter((v) => v.how !== "reminded").length >= 2) proven.push(rule.id);
     }
   });
   if (proven.length) {
@@ -51,7 +52,7 @@ export function sinceLast(root: string): string[] {
   const life = readLife(root);
   const from = life.summaryAt ?? "";
   const all = Object.values(readStats(root));
-  const saves = all.reduce((n, x) => n + (x.saves ?? []).filter((v) => v.at > from).length, 0);
+  const saves = all.reduce((n, x) => n + (x.saves ?? []).filter((v) => v.at > from && v.how !== "reminded").length, 0);
   const breaks = all.reduce((n, x) => n + (x.violations ?? []).filter((v) => v.at > from).length, 0);
   if (!saves && !breaks) return [];
   writeLife(root, { ...life, summaryAt: new Date().toISOString() });
@@ -64,8 +65,8 @@ export const PROBATION_DAYS = 30;
 /** Learned rules that did nothing for 30 days (no show, save or break since they were saved) are retired. Returns how many. */
 export function decayProbation(root: string, now = Date.now()): number {
   const stats = readStats(root);
-  const last = (r: Rule) => Math.max(Date.parse(r.when), Date.parse(stats[r.id]?.lastSurfaced ?? ""), ...(stats[r.id]?.saves ?? []).map((v) => Date.parse(v.at)), ...(stats[r.id]?.violations ?? []).map((v) => Date.parse(v.at)));
-  const old = load(root).rules.filter((r) => r.probation && r.status === "active" && now - (last(r) || 0) >= PROBATION_DAYS * 86_400_000).map((r) => r.id);
+  const last = (r: Rule) => Math.max(0, ...[r.when, stats[r.id]?.lastSurfaced, ...(stats[r.id]?.saves ?? []).map((v) => v.at), ...(stats[r.id]?.violations ?? []).map((v) => v.at)].map((d) => Date.parse(d ?? "")).filter(Number.isFinite)); // a missing date is NaN: leave it out, or every new rule looks ancient
+  const old = load(root).rules.filter((r) => r.probation && r.status === "active" && now - last(r) >= PROBATION_DAYS * 86_400_000).map((r) => r.id);
   if (!old.length) return 0;
   const at = new Date(now).toISOString();
   mutate(root, (rules) => {

@@ -54,7 +54,7 @@ const worksAs = (r: Rule): string | undefined => [...r.text.matchAll(/`([^`]+)`/
 
 /** Rules this action may not do now, with the reason. When only a pass stands in the way, the pass is used up and its id returned. */
 export function denyReason(root: string, payload: HookPayload, rules: Rule[], a: Action): { reason?: string; passed: string[]; denied?: string[] } {
-  const blocked = rules.filter((r) => r.enforce?.mode === "block" && isLive(r) && hits(r, a));
+  const blocked = rules.filter((r) => r.enforce?.mode === "block" && !r.probation && isLive(r) && hits(r, a)); // a rule on probation only reminds until confirmed
   if (!blocked.length) return { passed: [] };
   const sid = payload.session_id ?? "unknown";
   const once = readSession(root, sid).once;
