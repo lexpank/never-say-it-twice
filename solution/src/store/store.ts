@@ -118,7 +118,7 @@ export function mutate<T>(root: string, fn: (rules: Rule[]) => { rules: Rule[]; 
 }
 
 // Fields in reading order, so rules.json reads well in a diff; unknown fields keep their place at the end.
-const ORDER = ["id", "text", "why", "who", "when", "kind", "scope", "expires", "anchors", "enforce", "status", "supersedes", "supersededBy", "session"];
+const ORDER = ["id", "text", "why", "who", "when", "kind", "scope", "expires", "anchors", "enforce", "status", "ended", "supersedes", "supersededBy", "session"];
 function ordered(r: Rule): Rule {
   const out: Record<string, unknown> = {};
   for (const k of ORDER) if ((r as Record<string, unknown>)[k] !== undefined) out[k] = (r as Record<string, unknown>)[k];

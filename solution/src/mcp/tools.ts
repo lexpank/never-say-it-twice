@@ -8,6 +8,7 @@ import { deriveTopics, words } from "../recall/topics.ts";
 import { contextFor, MARK, mostlySecret, scrub, scrubDeep } from "../secrets/scrub.ts";
 import { cleanCommand, updateLog, type FailureEntry } from "../learn/failure.ts";
 import { describeExpiry, describeScope } from "../recall/format.ts";
+import { deriveAnchors } from "../lifecycle/anchors.ts";
 
 export type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 export type Tool = {
@@ -152,7 +153,8 @@ const remember: Tool = {
     if (topics.length) scope.topics = topics;
     const expires = parseExpiry(args.expires, root);
     const replaces = strList(args.replaces, "replaces") ?? [];
-    const anchors = strList(args.anchors, "anchors");
+    // Only what exists now is recorded: a typo or a planned file must not make the rule "stale" later.
+    const anchors = deriveAnchors(root, textIn, paths, strList(args.anchors, "anchors"));
 
     const res = mutate(root, (rules) => {
       const now = new Date().toISOString();
@@ -165,7 +167,7 @@ const remember: Tool = {
         if (commands) same.scope.commands = commands;
         if (givenTopics) same.scope.topics = givenTopics;
         if (expires) same.expires = expires;
-        if (anchors) same.anchors = anchors;
+        if (anchors.length) same.anchors = anchors;
         return { rules, value: { id: same.id, updated: true, replaced: [] as string[], unknown: [] as string[] } };
       }
       const id = newId();
@@ -186,7 +188,7 @@ const remember: Tool = {
         when: now,
         kind,
         scope,
-        ...(anchors ? { anchors } : {}),
+        ...(anchors.length ? { anchors } : {}),
         ...(expires ? { expires } : {}),
         status: "active",
         ...(replaced.length ? { supersedes: replaced } : {}),

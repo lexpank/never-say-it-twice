@@ -359,6 +359,7 @@ function ruleProblem(r) {
   if (!optStrArr(s.paths) || !optStrArr(s.tools) || !optStrArr(s.commands) || !optStrArr(s.topics)) return "bad scope";
   if (r.expires !== void 0 && (!isObj(r.expires) || !isStr(r.expires.type) || !EXPIRY.includes(r.expires.type)))
     return "bad expires";
+  if (r.ended !== void 0 && (!isObj(r.ended) || !isStr(r.ended.at) || !isStr(r.ended.why))) return "bad ended";
   if (!optStrArr(r.anchors) || !optStrArr(r.supersedes)) return "bad anchors/supersedes";
   if (r.enforce !== void 0) {
     const e = r.enforce;
@@ -534,7 +535,7 @@ function mutate(root, fn) {
     return { value, rules: clean, rejected, redactions };
   });
 }
-var ORDER = ["id", "text", "why", "who", "when", "kind", "scope", "expires", "anchors", "enforce", "status", "supersedes", "supersededBy", "session"];
+var ORDER = ["id", "text", "why", "who", "when", "kind", "scope", "expires", "anchors", "enforce", "status", "ended", "supersedes", "supersededBy", "session"];
 function ordered(r) {
   const out = {};
   for (const k of ORDER) if (r[k] !== void 0) out[k] = r[k];
@@ -1480,6 +1481,39 @@ import { createInterface } from "node:readline";
 
 // src/mcp/tools.ts
 import { isAbsolute as isAbsolute2 } from "node:path";
+
+// src/lifecycle/anchors.ts
+import { existsSync as existsSync6, readFileSync as readFileSync8 } from "node:fs";
+import { join as join7 } from "node:path";
+function fixedPrefix(glob) {
+  const g = normPath(glob);
+  const i = g.search(/[*?{[]/);
+  if (i < 0) return g.replace(/\/+$/, "");
+  return g.slice(0, Math.max(0, g.lastIndexOf("/", i))).replace(/\/+$/, "");
+}
+function anchorMissing(root, anchor) {
+  const [file2, frag] = [anchor.split("#")[0], anchor.includes("#") ? anchor.slice(anchor.indexOf("#") + 1) : void 0];
+  const rel = relInside(root, fixedPrefix(file2) || file2);
+  if (rel === void 0 || !rel) return void 0;
+  if (!existsSync6(join7(root, rel))) return true;
+  if (frag === void 0) return false;
+  try {
+    const obj = JSON.parse(readFileSync8(join7(root, rel), "utf8"));
+    const [key, ...rest] = frag.split(".");
+    return obj?.[key]?.[rest.join(".")] === void 0;
+  } catch {
+    return void 0;
+  }
+}
+function existingAnchors(root, list) {
+  return [...new Set(list)].filter((a) => anchorMissing(root, a) === false);
+}
+function deriveAnchors(root, text2, paths, extra = []) {
+  const words2 = pathsIn(text2).filter((p) => !/[*?{[]/.test(p));
+  return existingAnchors(root, [...extra, ...(paths ?? []).map(fixedPrefix).filter(Boolean), ...words2]);
+}
+
+// src/mcp/tools.ts
 var text = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...isError ? { isError } : {} });
 var InputError = class extends Error {
 };
@@ -1600,7 +1634,7 @@ var remember = {
     if (topics.length) scope.topics = topics;
     const expires = parseExpiry(args.expires, root);
     const replaces = strList(args.replaces, "replaces") ?? [];
-    const anchors = strList(args.anchors, "anchors");
+    const anchors = deriveAnchors(root, textIn, paths, strList(args.anchors, "anchors"));
     const res = mutate(root, (rules) => {
       const now = (/* @__PURE__ */ new Date()).toISOString();
       const same = rules.find((r) => r.status === "active" && norm(r.text) === norm(textIn));
@@ -1611,7 +1645,7 @@ var remember = {
         if (commands) same.scope.commands = commands;
         if (givenTopics) same.scope.topics = givenTopics;
         if (expires) same.expires = expires;
-        if (anchors) same.anchors = anchors;
+        if (anchors.length) same.anchors = anchors;
         return { rules, value: { id: same.id, updated: true, replaced: [], unknown: [] } };
       }
       const id = newId();
@@ -1632,7 +1666,7 @@ var remember = {
         when: now,
         kind,
         scope,
-        ...anchors ? { anchors } : {},
+        ...anchors.length ? { anchors } : {},
         ...expires ? { expires } : {},
         status: "active",
         ...replaced.length ? { supersedes: replaced } : {}

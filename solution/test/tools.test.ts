@@ -214,3 +214,18 @@ test("list_rules path may be absolute inside the project", () => {
   assert.match(call("list_rules", { path: `${root}/src/pages/checkout/a.tsx` }, root).text, /Leave checkout alone/);
   assert.match(call("list_rules", { path: `${root}/src/lib/a.tsx` }, root).text, /No matching rules/);
 });
+
+test("remember records the anchors that exist: scope folder, paths in the text, a script; not typos", () => {
+  const root = tempProject();
+  mkdirSync(join(root, "src/legacy/api"), { recursive: true });
+  writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { "test:unit": "x" } }));
+  const r = call(
+    "remember",
+    { text: "Keep src/legacy/api stable; never touch src/typo/x.ts", paths: ["src/legacy/api/**"], anchors: ["package.json#scripts.test:unit", "package.json#scripts.nope"] },
+    root,
+  );
+  assert.equal(r.isError, false, r.text);
+  assert.deepEqual(load(root).rules[0]!.anchors, ["package.json#scripts.test:unit", "src/legacy/api"]);
+  call("remember", { text: "No anchors here" }, root);
+  assert.equal(load(root).rules.find((x) => x.text === "No anchors here")!.anchors, undefined);
+});

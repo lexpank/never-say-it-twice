@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TOOLS, runTool } from "../src/mcp/tools.ts";
@@ -247,7 +247,8 @@ test("only Bash calls count towards the 10-call window; the suggestion adds the 
   const out = s.ctx(s.ok("npm run test:unit"))!;
   assert.match(out, /earlier `npm test` failed/);
   assert.match(out, /anchors \["package.json#scripts.test:unit"\]/);
-  // and `remember` takes the anchors
+  // and `remember` takes the anchors, as long as the script exists
+  writeFileSync(join(s.p, "package.json"), JSON.stringify({ scripts: { "test:unit": "x" } }));
   const r = runTool(TOOLS.find((t) => t.name === "remember")!, { text: "Run `npm run test:unit`", anchors: ["package.json#scripts.test:unit"] }, s.p);
   assert.ok(!r.isError, r.content[0]!.text);
   assert.deepEqual(load(s.p).rules[0]!.anchors, ["package.json#scripts.test:unit"]);

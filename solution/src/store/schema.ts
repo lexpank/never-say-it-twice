@@ -39,6 +39,8 @@ export type Rule = {
   anchors?: string[];
   enforce?: Enforce;
   status: Status;
+  /** Set by the sweep (or a retire) when the rule stopped applying or went stale. */
+  ended?: { at: string; why: string };
   supersedes?: string[];
   supersededBy?: string;
 };
@@ -70,6 +72,7 @@ export function ruleProblem(r: unknown): string | null {
   if (!optStrArr(s.paths) || !optStrArr(s.tools) || !optStrArr(s.commands) || !optStrArr(s.topics)) return "bad scope";
   if (r.expires !== undefined && (!isObj(r.expires) || !isStr(r.expires.type) || !EXPIRY.includes(r.expires.type)))
     return "bad expires";
+  if (r.ended !== undefined && (!isObj(r.ended) || !isStr(r.ended.at) || !isStr(r.ended.why))) return "bad ended";
   if (!optStrArr(r.anchors) || !optStrArr(r.supersedes)) return "bad anchors/supersedes";
   if (r.enforce !== undefined) {
     const e = r.enforce;
