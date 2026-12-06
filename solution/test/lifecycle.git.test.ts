@@ -3,45 +3,56 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defaultBranch, git as runGit, isMerged, lsFiles, newG, renamedTo, renames } from "../src/lifecycle/git.ts";
+import { branchTips, defaultBranch, git as runGit, hasGit, holdsWork, isAncestor, lsFiles, mergedInto, newG, renamedTo, renames } from "../src/lifecycle/git.ts";
 import { anchorMissing, deriveAnchors, existingAnchors } from "../src/lifecycle/anchors.ts";
 import { branchWithCommit, git, tempRepo, write } from "./helpers/repo.ts";
 
-test("isMerged: merged, not merged, squash merged, missing branch", () => {
+test("branchTips, mergedInto, holdsWork: local, origin-only, merged, squash merged", () => {
   const d = tempRepo();
   branchWithCommit(d, "feature/open");
   branchWithCommit(d, "feature/done");
   branchWithCommit(d, "feature/squashed");
   git(d, "merge", "-q", "--no-ff", "-m", "Merge feature/done", "feature/done");
   git(d, "merge", "-q", "--squash", "feature/squashed");
-  git(d, "commit", "-q", "-m", "Add squashed work (#12) feature/squashed");
-  git(d, "branch", "-D", "feature/squashed");
+  git(d, "commit", "-q", "-m", "Add squashed work (#12)");
+  git(d, "update-ref", "refs/remotes/origin/feature/remote-only", "feature/done");
   const g = newG(d);
-  assert.equal(defaultBranch(g), "main");
-  assert.equal(isMerged(g, "feature/done"), "merged");
-  assert.equal(isMerged(g, "feature/open"), "not-merged");
-  assert.equal(isMerged(g, "feature/squashed"), "merged"); // branch deleted, message found
-  assert.equal(isMerged(g, "feature/nope"), "missing");
-  assert.equal(isMerged(g, "--output=x"), undefined);
+  const def = defaultBranch(g)!;
+  assert.equal(def.name, "main");
+  const tips = branchTips(g)!;
+  assert.equal(tips.get("feature/done")!.ref, "refs/heads/feature/done");
+  assert.equal(tips.get("feature/remote-only")!.ref, "refs/remotes/origin/feature/remote-only");
+  assert.equal(tips.has("HEAD"), false);
+  const merged = mergedInto(g, def.sha)!;
+  assert.ok(merged.has("refs/heads/feature/done") && merged.has("refs/remotes/origin/feature/remote-only"));
+  assert.ok(!merged.has("refs/heads/feature/open") && !merged.has("refs/heads/feature/squashed"));
+  assert.equal(holdsWork(g, def.sha, tips.get("feature/squashed")!.sha), true);
+  assert.equal(holdsWork(g, def.sha, tips.get("feature/open")!.sha), false);
+  assert.equal(isAncestor(g, tips.get("feature/done")!.sha, def.sha), true);
+  assert.equal(isAncestor(g, tips.get("feature/open")!.sha, def.sha), false);
 });
 
-test("isMerged finds the branch as origin/<branch> and uses origin/HEAD", () => {
+test("a root file named like a branch, or a branch named like an option, confuses nothing", () => {
   const d = tempRepo();
-  branchWithCommit(d, "feature/r");
-  git(d, "merge", "-q", "--ff-only", "feature/r");
-  git(d, "update-ref", "refs/remotes/origin/feature/remote-only", "feature/r");
-  git(d, "branch", "-D", "feature/r");
+  write(d, "main", "x");
+  git(d, "add", ".");
+  git(d, "commit", "-q", "-m", "a file called main");
+  const g = newG(d);
+  assert.equal(defaultBranch(g)!.name, "main");
+  assert.ok(mergedInto(g, defaultBranch(g)!.sha));
+});
+
+test("origin/HEAD names the default branch", () => {
+  const d = tempRepo();
   git(d, "update-ref", "refs/remotes/origin/trunk", "main");
   git(d, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
-  const g = newG(d);
-  assert.equal(defaultBranch(g), "origin/trunk");
-  assert.equal(isMerged(g, "feature/remote-only"), "merged");
+  assert.equal(defaultBranch(newG(d))!.name, "origin/trunk");
 });
 
 test("default branch falls back to master", () => {
   const d = tempRepo();
   git(d, "branch", "-m", "main", "master");
-  assert.equal(defaultBranch(newG(d)), "master");
+  assert.equal(defaultBranch(newG(d))!.name, "master");
 });
 
 test("renames: committed and staged, folder and file", () => {
@@ -59,13 +70,22 @@ test("renames: committed and staged, folder and file", () => {
   assert.equal(renamedTo(all, "src/none"), undefined);
 });
 
+test("renamedTo follows a chain and tries every entry", () => {
+  const all: [string, string][] = [["x/b", "x/c"], ["y/q.ts", "z/q.ts"], ["a/f.ts", "b/f.ts"], ["a/g.ts", "a2/g.ts"], ["b", "c"], ["a", "b"]];
+  assert.equal(renamedTo(all, "a"), "c"); // a -> b -> c, and the first prefix entries do not end the search
+  assert.equal(renamedTo(all, "a/f.ts"), "c/f.ts"); // a file inside a moved folder
+  assert.equal(renamedTo([["a", "b"], ["b", "a"]], "a"), undefined, "moved back: nothing to point at");
+});
+
 test("unknown on a timeout, a non-repo, or an exhausted budget", () => {
   const d = tempRepo();
   assert.equal(runGit({ root: d, deadline: Date.now() - 1 }, ["status"]), undefined);
-  assert.equal(isMerged({ root: d, deadline: Date.now() - 1 }, "main"), undefined);
+  assert.equal(branchTips({ root: d, deadline: Date.now() - 1 }), undefined);
   const none = mkdtempSync(join(tmpdir(), "nsit-nogit-"));
   assert.equal(lsFiles(newG(none)), undefined);
-  assert.equal(isMerged(newG(none), "x"), undefined);
+  assert.equal(hasGit(newG(none)), false);
+  assert.equal(hasGit(newG(d)), true);
+  assert.equal(hasGit(newG(join(d, "src"))), true, "a subfolder of a repository is inside it");
 });
 
 test("anchors: files, folders, package.json scripts; typos are not recorded", () => {
@@ -78,4 +98,12 @@ test("anchors: files, folders, package.json scripts; typos are not recorded", ()
   assert.equal(anchorMissing(d, "../outside"), undefined);
   assert.deepEqual(existingAnchors(d, ["src/a", "src/typo", "package.json#scripts.test:unit"]), ["src/a", "package.json#scripts.test:unit"]);
   assert.deepEqual(deriveAnchors(d, "Do not edit src/a/one.ts or src/typo/x.ts; see feature/x", ["src/a/**", "**/*.md"]), ["src/a", "src/a/one.ts"]);
+});
+
+test("anchors in a git repo: ignored paths are not recorded", () => {
+  const d = tempRepo();
+  write(d, ".gitignore", "dist/\n");
+  write(d, "dist/app.js");
+  write(d, "src/new/untracked.ts");
+  assert.deepEqual(existingAnchors(d, ["dist", "src/new", "src/a"]), ["src/new", "src/a"]);
 });

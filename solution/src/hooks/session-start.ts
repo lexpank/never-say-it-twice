@@ -1,6 +1,7 @@
 // SessionStart (C6): a short briefing of project-wide rules, and a count of the scoped ones.
 import { context, type Handler } from "./io.ts";
-import { load } from "../store/store.ts";
+import { load, writeLife } from "../store/store.ts";
+import { readLife } from "../store/lifestate.ts";
 import { isBriefed, isLive, KIND_RANK } from "../recall/select.ts";
 import type { Rule } from "../store/schema.ts";
 import { cleanupSessions, updateSession } from "../state/session.ts";
@@ -28,9 +29,10 @@ export const sessionStart: Handler = (payload, root) => {
 
   // Startup and resume re-check expiry and anchors (the work context of a compact or clear has not changed).
   let changes: Change[] = [];
+  let lost: string[] = [];
   if (payload.source !== "compact" && payload.source !== "clear") {
     try {
-      changes = sweep(root).changes;
+      ({ changes, notes: lost } = sweep(root));
     } catch {
       /* a failed sweep must not cost the briefing */
     }
@@ -44,8 +46,19 @@ export const sessionStart: Handler = (payload, root) => {
   }
   const live = store.rules.filter((r) => isLive(r));
   const rep = report(changes);
-  const stale = staleBlock(store.rules.filter((r) => r.status === "stale").map((r) => ({ id: r.id, text: r.text, why: r.ended?.why ?? "something it points at is gone" })));
-  const notes = [...rep.claude, stale].filter(Boolean);
+  const staleRules = store.rules.filter((r) => r.status === "stale").map((r) => ({ id: r.id, text: r.text, why: r.ended?.why ?? "something it points at is gone" }));
+  // The stale list is told to Claude when it changed, not at every start.
+  const key = staleRules.map((r) => r.id).sort().join(",");
+  const life = readLife(root);
+  const stale = key !== (life.staleShown ?? "") ? staleBlock(staleRules) : "";
+  if (key !== (life.staleShown ?? "")) {
+    try {
+      writeLife(root, { ...life, staleShown: key });
+    } catch {
+      /* told again next time */
+    }
+  }
+  const notes = [...rep.claude, ...lost, stale].filter(Boolean);
   const finish = (lines: string[]) => ({ ...context("SessionStart", [...lines, ...notes].join("\n")), ...(rep.user.length ? { systemMessage: rep.user.join("\n") } : {}) });
   if (live.length === 0) {
     // Nothing to brief, but Claude should know there is a memory to feed.

@@ -29,8 +29,9 @@ export function tempRepo(): string {
 /** A branch with one commit of its own, left checked out on main again. */
 export function branchWithCommit(dir: string, branch: string): void {
   git(dir, "checkout", "-q", "-b", branch);
-  write(dir, `${branch.replace(/\//g, "-")}.txt`);
-  git(dir, "add", ".");
+  const file = `${branch.replace(/\//g, "-")}.txt`;
+  write(dir, file);
+  git(dir, "add", file); // only its own file: rules.json may be lying around untracked
   git(dir, "commit", "-q", "-m", `work on ${branch}`);
   git(dir, "checkout", "-q", "main");
 }

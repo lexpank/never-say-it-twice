@@ -1,5 +1,6 @@
 // MCP tools: the structured way to write and read project memory. Each returns short plain text.
-import { load, mutate, newId } from "../store/store.ts";
+import { load, mutate, newId, writeLife } from "../store/store.ts";
+import { readLife } from "../store/lifestate.ts";
 import type { Expiry, Kind, Rule, Scope, Who } from "../store/schema.ts";
 import { isAbsolute } from "node:path";
 import { matchesAny, normPath } from "../recall/glob.ts";
@@ -8,7 +9,8 @@ import { deriveTopics, words } from "../recall/topics.ts";
 import { contextFor, MARK, mostlySecret, scrub, scrubDeep } from "../secrets/scrub.ts";
 import { cleanCommand, updateLog, type FailureEntry } from "../learn/failure.ts";
 import { describeExpiry, describeScope } from "../recall/format.ts";
-import { anchorMissing, deriveAnchors, existingAnchors } from "../lifecycle/anchors.ts";
+import { anchorMissing, deriveAnchors, existingAnchors, fixedPrefix } from "../lifecycle/anchors.ts";
+import { branchTips, defaultBranch, hasGit, newG } from "../lifecycle/git.ts";
 import { staleBlock, sweep } from "../lifecycle/sweep.ts";
 
 export type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
@@ -72,6 +74,29 @@ function checkRegexes(list: string[] | undefined): string[] | undefined {
   return list;
 }
 
+/** Anchors as project-relative paths (with their #fragment); one that holds a secret is dropped, never stored. */
+function cleanAnchors(list: string[] | undefined, root: string): string[] | undefined {
+  const ctx = contextFor(root);
+  return list
+    ?.map((a) => {
+      const [file, ...frag] = a.split("#");
+      return [cleanPaths([file!], root)![0]!.replace(/\/+$/, ""), ...frag].join("#");
+    })
+    .filter((a) => scrub(a, ctx).text === a);
+}
+
+/** The flag this checkout's sweep set on a rule (state/lifecycle.json) is cleared: the rule applies again. */
+function unstale(root: string, id: string): void {
+  const life = readLife(root);
+  if (!life.stale[id]) return;
+  delete life.stale[id];
+  try {
+    writeLife(root, life);
+  } catch {
+    /* the next sweep decides again */
+  }
+}
+
 function parseExpiry(v: unknown, root: string): Expiry | undefined {
   if (v === undefined || v === null) return undefined;
   if (typeof v !== "object") throw new InputError("expires must be an object");
@@ -82,8 +107,12 @@ function parseExpiry(v: unknown, root: string): Expiry | undefined {
       if (Number.isNaN(Date.parse(at))) throw new InputError("expires.at must be a date like 2026-12-20");
       return { type: "date", at };
     }
-    case "until-merged":
-      return { type: "until-merged", branch: str(e.branch, "expires.branch", true)! };
+    case "until-merged": {
+      // base: where the default branch is now. A branch with no commits beyond it has no work yet, so it is not "merged".
+      const g = newG(root);
+      const def = hasGit(g) ? defaultBranch(g) : undefined;
+      return { type: "until-merged", branch: str(e.branch, "expires.branch", true)!, ...(def ? { base: def.sha } : {}) };
+    }
     case "until-file-gone":
       return { type: "until-file-gone", path: cleanPaths([str(e.path, "expires.path", true)!], root)![0]! };
     case "manual":
@@ -155,12 +184,17 @@ const remember: Tool = {
     const expires = parseExpiry(args.expires, root);
     const replaces = strList(args.replaces, "replaces") ?? [];
     // Only what exists now is recorded: a typo or a planned file must not make the rule "stale" later.
-    const anchors = deriveAnchors(root, textIn, paths, strList(args.anchors, "anchors"));
+    const anchors = deriveAnchors(root, textIn, paths, cleanAnchors(strList(args.anchors, "anchors"), root));
+    const waits = expires?.type === "until-merged" && branchTips(newG(root))?.has(expires.branch) === false ? expires.branch : undefined;
 
     const res = mutate(root, (rules) => {
       const now = new Date().toISOString();
-      const same = rules.find((r) => r.status === "active" && norm(r.text) === norm(textIn));
+      const same = rules.find((r) => (r.status === "active" || r.status === "stale") && norm(r.text) === norm(textIn));
       if (same) {
+        if (same.status === "stale") {
+          same.status = "active";
+          delete same.ended;
+        }
         // Merge: only what this call names changes; the rest of the earlier scope, why and expiry stay.
         if (why) same.why = why;
         if (paths) same.scope.paths = paths;
@@ -177,6 +211,7 @@ const remember: Tool = {
         if (replaces.includes(r.id) && r.status === "active") {
           r.status = "superseded";
           r.supersededBy = id;
+          r.ended = { at: now, why: `replaced by ${id}` };
           replaced.push(r.id);
         }
       }
@@ -202,9 +237,11 @@ const remember: Tool = {
         true,
       );
     const saved = res.rules.find((r) => r.id === res.value.id)!;
+    if (res.value.updated) unstale(root, saved.id); // saying it again confirms it; the next sweep flags it again if still wrong
     if (who === "failure") linkFailure(root, saved, failureCommand);
     const lines = [`${res.value.updated ? "already remembered, updated" : "remembered"} ${ruleLine(saved)}`];
     if (saved.text.includes(MARK)) lines.push("Part of it looked like a secret and was removed before saving.");
+    if (waits) lines.push(`Branch ${waits} doesn't exist yet; the rule waits for it.`);
     if (!saved.why) lines.push(`No reason recorded. If the user gives one, call update_rule with id ${saved.id} and why.`);
     if (res.value.replaced.length) lines.push(`Replaced: ${res.value.replaced.join(", ")}.`);
     if (res.value.unknown.length) lines.push(`Unknown ids, not replaced: ${res.value.unknown.join(", ")}.`);
@@ -303,7 +340,11 @@ const updateRule: Tool = {
     const expires = parseExpiry(args.expires, root);
     const status = args.status;
     if (status !== undefined && status !== "active" && status !== "retired") throw new InputError("status must be active or retired");
-    const anchorsIn = strList(args.anchors, "anchors");
+    const anchorsIn = cleanAnchors(strList(args.anchors, "anchors"), root);
+    const wasStale = !!readLife(root).stale[id];
+    // What was named and does not exist: reported, never recorded.
+    const named = [...(anchorsIn ?? []), ...(paths ?? []).map(fixedPrefix).filter(Boolean)];
+    const missing = named.filter((x) => !existingAnchors(root, [x]).length);
     // A new text that is mostly secret would make the store drop the whole rule: check first, change nothing.
     if (textIn) {
       const scrubbed = scrubDeep({ text: textIn }, contextFor(root)).text;
@@ -311,6 +352,8 @@ const updateRule: Tool = {
         return text("Nothing was changed: the new text looked like a secret, so the rule is kept as it was. Store where the secret lives instead.", true);
     }
     let blocked = false;
+    let ended = "";
+    let cleared = status === "active" || status === "retired";
     const res = mutate(root, (rules) => {
       const r = rules.find((x) => x.id === id);
       if (!r) return { rules, value: null };
@@ -318,6 +361,11 @@ const updateRule: Tool = {
         blocked = true; // its replacement is the live rule
         return { rules, value: r.id };
       }
+      if (status === "active" && r.status === "expired" && !expires && args.expires !== null) {
+        ended = r.ended?.why ?? "its condition was met"; // it would be ended again by the next sweep
+        return { rules, value: r.id };
+      }
+      const prevAnchors = r.anchors;
       if (textIn) r.text = textIn;
       if (why) r.why = why;
       if (KINDS.includes(args.kind as Kind)) r.kind = args.kind as Kind;
@@ -337,6 +385,8 @@ const updateRule: Tool = {
       else if (clear(args.anchors)) delete r.anchors;
       else if (paths || clear(args.paths)) r.anchors = deriveAnchors(root, r.text, r.scope.paths, (r.anchors ?? []).filter((a) => a.includes("#")));
       if (r.anchors && !r.anchors.length) delete r.anchors;
+      // Nothing new that exists: a stale rule keeps what it was waiting for, so the next sweep does not clear it by accident.
+      if (wasStale && !r.anchors && prevAnchors && status !== "active" && !clear(args.anchors) && !clear(args.paths)) r.anchors = prevAnchors;
       if (status === "retired") {
         r.status = "retired";
         r.ended = { at: new Date().toISOString(), why: "retired with update_rule" };
@@ -345,16 +395,20 @@ const updateRule: Tool = {
         delete r.ended;
         r.anchors = r.anchors?.filter((a) => anchorMissing(root, a) === false);
         if (!r.anchors?.length) delete r.anchors;
-      } else if (r.status === "stale" && (reanchor || expires || args.expires === null) && (r.anchors ?? []).every((a) => anchorMissing(root, a) === false)) {
-        r.status = "active"; // new paths that exist clear the flag
-        delete r.ended;
+      } else if (wasStale && (clear(args.paths) || clear(args.anchors) || (reanchor && !!r.anchors?.length && r.anchors.every((a) => anchorMissing(root, a) === false)))) {
+        cleared = true; // new paths that exist (or none wanted) clear the flag
       }
       return { rules, value: r.id };
     });
     if (!res.value) return text(`No rule with id ${id}.`, true);
+    if (ended) return text(`Rule ${id} ended (${ended}); it would end again. To bring it back give a new expires (or expires null for none) with status active, or forget it.`, true);
     if (blocked) return text(`Rule ${id} was replaced by another; update that one.`, true);
     if (res.rejected.includes(id)) return text("Not stored: the new text looked like a secret, so the rule was removed. Store where the secret lives instead.", true);
-    return text(`updated ${ruleLine(res.rules.find((r) => r.id === id)!)}`);
+    if (cleared) unstale(root, id);
+    const lines = [`updated ${ruleLine(res.rules.find((r) => r.id === id)!)}`];
+    if (missing.length) lines.push(`Not found, so not recorded: ${missing.join(", ")}.`);
+    if (wasStale && !cleared) lines.push("Still flagged stale: none of the new paths exist. Give paths that exist, or status active to keep the rule as it is.");
+    return text(lines.join("\n"));
   },
 };
 
@@ -402,10 +456,10 @@ const checkRules: Tool = {
   description: "Re-check now whether rules have expired (a branch was merged, a file is gone, a date passed) or gone stale (a file or folder they point at no longer exists). Use it after a merge or a big move of files in the middle of a session.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   handler(_args, root) {
-    const { changes, checked } = sweep(root, { force: true });
+    const { changes, checked, notes } = sweep(root);
     const lines = changes.map((c) => `- [${c.id}] ${c.text}: ${c.from} -> ${c.to} (${c.why})`);
     const stale = load(root).rules.filter((r) => r.status === "stale").map((r) => ({ id: r.id, text: r.text, why: r.ended?.why ?? "something it points at is gone" }));
-    const out = [changes.length ? `Checked ${checked} rules, changed:\n${lines.join("\n")}` : `Checked ${checked} rules: nothing changed.`, staleBlock(stale)].filter(Boolean);
+    const out = [changes.length ? `Checked ${checked} rules, changed:\n${lines.join("\n")}` : `Checked ${checked} rules: nothing changed.`, ...notes, staleBlock(stale)].filter(Boolean);
     if (changes.length) out.push("Tell the user in one short line what changed.");
     return text(out.join("\n"));
   },

@@ -1,14 +1,18 @@
 // The lifecycle sweep: which rules have ended (expiry condition met) or gone stale (an anchor is gone), and
 // which stale ones are fine again. Git or file trouble means "unknown": the rule is left as it is.
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+// Expiries are knowledge and go into rules.json. Stale is a verdict about this checkout's files (it flips with every
+// branch switch), so it lives in the gitignored state/lifecycle.json and is laid over the rules when they are loaded.
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { load, mutate, atomicWrite } from "../store/store.ts";
-import { memoryPaths } from "../store/paths.ts";
-import type { Rule, Status } from "../store/schema.ts";
-import { matchesGlob, normPath } from "../recall/glob.ts";
+import { load, mutate, writeLife } from "../store/store.ts";
+import { readLife, type Life } from "../store/lifestate.ts";
+import { relInside } from "../store/paths.ts";
+import type { Expiry, Rule, Status } from "../store/schema.ts";
+import { matchesGlob } from "../recall/glob.ts";
+import { contextFor, scrub } from "../secrets/scrub.ts";
 import { audit } from "../util/log.ts";
 import { anchorMissing } from "./anchors.ts";
-import { defaultBranch, hasGit, headSha, isMerged, lsFiles, newG, renamedTo, renames, type G } from "./git.ts";
+import { branchTips, defaultBranch, hasGit, holdsWork, isAncestor, lsFiles, mergedInto, newG, renamedTo, renames, type G, type Tip } from "./git.ts";
 
 export type Change = { id: string; text: string; from: Status; to: "active" | "expired" | "stale"; why: string };
 type Verdict = { status: "active" | "expired" | "stale"; why: string };
@@ -18,32 +22,104 @@ type Ctx = {
   g: G;
   git: boolean;
   now: Date;
-  def?: string | undefined;
+  life: Life;
+  moves: [string, string][];
+  notes: string[];
+  def?: { name: string; sha: string } | undefined;
   defDone?: boolean;
   files?: string[] | undefined;
   filesDone?: boolean;
   ren?: [string, string][];
-  merged: Map<string, ReturnType<typeof isMerged>>;
+  tips?: Map<string, Tip> | undefined;
+  tipsDone?: boolean;
+  /** Refs merged into a commit, by that commit's sha: one git call serves every branch rule. */
+  sets: Map<string, Set<string> | undefined>;
+  squash: Record<string, boolean>;
 };
 
 const hasWild = (p: string) => /[*?{[]/.test(p);
 
+/** Files under root for glob checks without git: depth 6, no node_modules or .git. */
+function walk(root: string, dir = "", depth = 0, out: string[] = []): string[] {
+  if (depth > 6 || out.length > 20_000) return out;
+  try {
+    for (const e of readdirSync(join(root, dir), { withFileTypes: true })) {
+      if (e.name === "node_modules" || e.name === ".git") continue;
+      const rel = dir ? `${dir}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(root, rel, depth + 1, out);
+      else out.push(rel);
+    }
+  } catch {
+    /* unreadable folder: skip */
+  }
+  return out;
+}
+
 function filesOf(c: Ctx): string[] | undefined {
   if (!c.filesDone) {
     c.filesDone = true;
-    c.files = c.git ? lsFiles(c.g) : undefined;
+    c.files = c.git ? lsFiles(c.g) : walk(c.root);
   }
   return c.files;
 }
 
-/** "unknown" when it can't be told (no git, timeout). */
+/** "unknown" when it can't be told (no git for a glob, timeout). */
 function fileGone(c: Ctx, path: string): boolean | "unknown" {
   if (!hasWild(path)) return !existsSync(join(c.root, path));
   const files = filesOf(c);
   return files ? !files.some((f) => matchesGlob(f, path)) : "unknown";
 }
 
-/** The expiry condition: a verdict when it ended or can't be resolved, "ok" when it still holds, "unknown" when it can't be told. */
+const setOf = (c: Ctx, sha: string) => {
+  if (!c.sets.has(sha)) c.sets.set(sha, mergedInto(c.g, sha));
+  return c.sets.get(sha);
+};
+
+/** Does the default branch hold the branch's work (squash or rebase merge)? Cached by (tip, default sha). */
+function squashed(c: Ctx, def: string, tip: string, base: string): boolean | undefined {
+  if (def === base) return false; // the default branch has not moved since the rule was saved: nothing can be merged
+  const key = `${tip}|${def}`;
+  const hit = c.life.squash[key] ?? c.squash[key];
+  if (hit !== undefined) return (c.squash[key] = hit);
+  const v = holdsWork(c.g, def, tip);
+  if (v !== undefined) c.squash[key] = v;
+  return v;
+}
+
+/**
+ * merged = the branch has work of its own and the default branch has it; open = not (yet); waiting = the branch was
+ * never seen; lost = it was seen, is gone and was not merged. undefined = git can't say. Never "stale".
+ */
+function branchState(c: Ctx, e: Extract<Expiry, { type: "until-merged" }>): "merged" | "open" | "waiting" | "lost" | undefined {
+  if (!c.defDone) {
+    c.defDone = true;
+    c.def = defaultBranch(c.g);
+  }
+  if (!c.tipsDone) {
+    c.tipsDone = true;
+    c.tips = branchTips(c.g);
+  }
+  const def = c.def;
+  if (!def || !c.tips) return undefined;
+  // Rules saved before `base` existed take the default branch's sha when first seen.
+  const base = e.base ?? (c.life.bases[e.branch] ??= def.sha);
+  const t = c.tips.get(e.branch);
+  if (t) {
+    const nowork = setOf(c, base)?.has(t.ref); // at or behind where the rule was saved: a fresh branch
+    const inDef = setOf(c, def.sha)?.has(t.ref);
+    if (nowork === undefined || inDef === undefined) return undefined;
+    if (nowork) return "open";
+    c.life.tips[e.branch] = t.sha;
+    const done = inDef || squashed(c, def.sha, t.sha, base);
+    return done === undefined ? undefined : done ? "merged" : "open";
+  }
+  const seen = c.life.tips[e.branch];
+  if (!seen) return "waiting";
+  const done = isAncestor(c.g, seen, def.sha) || squashed(c, def.sha, seen, base);
+  return done === undefined ? undefined : done ? "merged" : "lost";
+}
+
+/** The expiry condition: a verdict when it ended, "ok" when it still holds, "unknown" when it can't be told. */
 function checkExpiry(r: Rule, c: Ctx): Verdict | "ok" | "unknown" {
   const e = r.expires;
   if (!e || e.type === "manual") return "ok";
@@ -53,21 +129,11 @@ function checkExpiry(r: Rule, c: Ctx): Verdict | "ok" | "unknown" {
     return gone === "unknown" ? "unknown" : gone ? { status: "expired", why: `${e.path} is gone` } : "ok";
   }
   if (!c.git) return "unknown";
-  if (!c.defDone) {
-    c.defDone = true;
-    c.def = defaultBranch(c.g);
-  }
-  if (!c.merged.has(e.branch)) c.merged.set(e.branch, isMerged(c.g, e.branch, c.def));
-  switch (c.merged.get(e.branch)) {
-    case "merged":
-      return { status: "expired", why: `${e.branch} merged into ${c.def}` };
-    case "missing":
-      return { status: "stale", why: `can't find branch ${e.branch}` };
-    case "not-merged":
-      return "ok";
-    default:
-      return "unknown";
-  }
+  const s = branchState(c, e);
+  if (s === "merged") return { status: "expired", why: `${e.branch} merged into ${c.def!.name}` };
+  if (s === "lost")
+    c.notes.push(`Branch ${e.branch} is gone and git can't show it merged, so "${short(r.text)}" [${r.id}] still applies. Ask the user whether it was merged; if so, retire it (update_rule status "retired").`);
+  return s === undefined ? "unknown" : "ok";
 }
 
 function checkAnchors(r: Rule, c: Ctx): Verdict | "ok" | "unknown" {
@@ -78,7 +144,7 @@ function checkAnchors(r: Rule, c: Ctx): Verdict | "ok" | "unknown" {
     if (m === undefined) unknown = true;
     else if (m) {
       const path = a.split("#")[0]!;
-      const to = a === path && c.git ? renamedTo((c.ren ??= renames(c.g)), path) : undefined;
+      const to = a === path ? renamedTo((c.ren ??= [...c.moves, ...(c.git ? renames(c.g) : [])]), path) : undefined;
       gone.push(`${a} is gone${to ? `; git shows it renamed to ${to}` : ""}`);
     }
   }
@@ -91,98 +157,99 @@ function evaluate(r: Rule, c: Ctx): Verdict | null {
   const e = checkExpiry(r, c);
   const ended = typeof e === "object" && e.status === "expired";
   const a = ended ? "ok" : checkAnchors(r, c);
-  const v = ended ? e : typeof a === "object" ? a : typeof e === "object" ? e : null;
+  const v = ended ? e : typeof a === "object" ? a : null;
   if (v) return v.status === r.status ? null : v;
-  // Nothing is wrong any more: a rule the plugin marked stale comes back; one that could not be checked stays.
-  return r.status === "stale" && e === "ok" && a === "ok" ? { status: "active", why: "its anchors are back" } : null;
-}
-
-const CACHE_MS = 10 * 60_000;
-
-/** Key of the last full sweep: HEAD, the rules file's mtime, and a 10-minute bucket. */
-function cacheKey(c: Ctx, rulesFile: string): string {
-  let mtime = 0;
-  try {
-    mtime = statSync(rulesFile).mtimeMs;
-  } catch {
-    /* no file */
-  }
-  return `${c.git ? (headSha(c.g) ?? "?") : "-"}|${mtime}|${Math.floor(c.now.getTime() / CACHE_MS)}`;
+  // Nothing is wrong any more: a rule this checkout saw as stale comes back; one that could not be checked stays.
+  return r.status === "stale" && e === "ok" && a === "ok" ? { status: "active", why: "what it points at is back" } : null;
 }
 
 export type SweepOpts = {
-  /** Only these rules (a targeted sweep); such a sweep ignores the cache. */
+  /** Only these rules (a targeted sweep). */
   only?: (r: Rule) => boolean;
-  /** A full sweep that ignores the cache (check_rules). */
-  force?: boolean;
+  /** Moves seen in the command (`mv a b`), as rename hints. */
+  moves?: [string, string][];
   budgetMs?: number;
 };
 
-export function sweep(root: string, opts: SweepOpts = {}): { changes: Change[]; checked: number } {
+export function sweep(root: string, opts: SweepOpts = {}): { changes: Change[]; checked: number; notes: string[] } {
   const store = load(root);
-  if (store.readOnly) return { changes: [], checked: 0 };
-  const rules = store.rules.filter((r) => (r.status === "active" || r.status === "stale") && (opts.only?.(r) ?? true));
-  if (!rules.length) return { changes: [], checked: 0 };
-  const p = memoryPaths(root);
+  const rules = store.readOnly ? [] : store.rules.filter((r) => (r.status === "active" || r.status === "stale") && (opts.only?.(r) ?? true));
+  if (!rules.length) return { changes: [], checked: 0, notes: [] };
   const g = newG(root, opts.budgetMs);
-  const c: Ctx = { root, g, git: hasGit(g), now: new Date(), merged: new Map() };
-  const useCache = !opts.only && !opts.force;
-  const cachePath = join(p.state, "sweep.json");
-  if (useCache) {
-    try {
-      if ((JSON.parse(readFileSync(cachePath, "utf8")) as { key?: string }).key === cacheKey(c, p.rules)) return { changes: [], checked: 0 };
-    } catch {
-      /* no cache yet */
-    }
-  }
-  const verdicts = new Map<string, Verdict>();
+  const life = readLife(root);
+  const before = JSON.stringify(life);
+  const c: Ctx = { root, g, git: hasGit(g), now: new Date(), life, moves: opts.moves ?? [], notes: [], sets: new Map(), squash: {} };
+  const clean = (t: string) => scrub(t, contextFor(root)).text;
+  const at = c.now.toISOString();
+  const changes: Change[] = [];
+  const expired = new Map<string, string>();
   for (const r of rules) {
     const v = evaluate(r, c);
-    if (v) verdicts.set(r.id, v);
+    if (!v) continue;
+    const why = clean(v.why);
+    if (v.status === "expired") {
+      expired.set(r.id, why);
+      continue;
+    }
+    if (v.status === "stale") life.stale[r.id] = { why, at };
+    else delete life.stale[r.id];
+    changes.push({ id: r.id, text: r.text, from: r.status, to: v.status, why });
   }
-  let changes: Change[] = [];
-  if (verdicts.size) {
-    const at = c.now.toISOString();
+  if (expired.size) {
     // Applied under the lock; a rule someone else changed meanwhile is left alone.
-    changes = mutate(root, (all) => {
-      const done: Change[] = [];
+    const done = mutate(root, (all) => {
+      const done: string[] = [];
       for (const r of all) {
-        const v = verdicts.get(r.id);
-        if (!v || (r.status !== "active" && r.status !== "stale")) continue;
-        if (!rules.some((x) => x.id === r.id && x.status === r.status)) continue;
-        done.push({ id: r.id, text: r.text, from: r.status, to: v.status, why: v.why });
-        r.status = v.status;
-        if (v.status === "active") delete r.ended;
-        else r.ended = { at, why: v.why };
+        const why = expired.get(r.id);
+        if (why === undefined || r.status !== "active") continue;
+        r.status = "expired";
+        r.ended = { at, why };
+        done.push(r.id);
       }
       return { rules: all, value: done };
     }).value;
-    audit(root, { event: "lifecycle", changes: changes.map((x) => ({ id: x.id, to: x.to, why: x.why })) });
-  }
-  if (useCache) {
-    try {
-      mkdirSync(p.state, { recursive: true });
-      atomicWrite(cachePath, JSON.stringify({ key: cacheKey(c, p.rules), at: c.now.toISOString() }) + "\n");
-    } catch {
-      /* a cache is a nicety */
+    for (const id of done) {
+      const r = rules.find((x) => x.id === id)!;
+      delete life.stale[id];
+      changes.push({ id, text: r.text, from: r.status, to: "expired", why: expired.get(id)! });
     }
   }
-  return { changes, checked: rules.length };
+  if (!opts.only) life.squash = c.squash; // only what was used now: old tips drop out
+  else Object.assign(life.squash, c.squash);
+  if (JSON.stringify(life) !== before) {
+    try {
+      writeLife(root, life);
+    } catch {
+      /* the state is a nicety: the next sweep works it out again */
+    }
+  }
+  if (changes.length) audit(root, { event: "lifecycle", changes: changes.map((x) => ({ id: x.id, to: x.to, why: x.why })) });
+  return { changes, checked: rules.length, notes: c.notes };
 }
 
-const MOVES = /\b(rm|mv|git (mv|rm|merge|pull|checkout|switch|rebase))\b/;
-const MERGES = /\bgit (merge|pull)\b/;
+const SWITCHES = /\bgit (checkout|switch|pull|merge|rebase|reset|restore|stash)\b/;
+const MOVES = /\b(rm|mv|git (mv|rm|commit))\b/;
 
-/** For a Bash command that moves files or changes branches: the rules worth re-checking. undefined = not such a command. */
-export function commandFilter(command: string): ((r: Rule) => boolean) | undefined {
-  if (!MOVES.test(command)) return undefined;
-  const words = command.split(/[\s|<>&;()"'`=,]+/).map((t) => normPath(t).replace(/\/+$/, "")).filter((t) => t && t !== ".");
-  const merges = MERGES.test(command);
-  return (r) => {
-    if (merges && r.expires?.type === "until-merged") return true;
+/**
+ * For a Bash command that moves files or changes branches: the rules worth re-checking, and the moves it shows.
+ * undefined = not such a command. A branch change or pull can touch anything, so it re-checks every rule. A commit
+ * re-checks only branch rules: it is how the sweep sees a branch's work before the branch is merged and deleted.
+ */
+export function commandFilter(command: string, root: string): { only: (r: Rule) => boolean; moves: [string, string][] } | undefined {
+  const switches = SWITCHES.test(command);
+  if (!switches && !MOVES.test(command)) return undefined;
+  const rel = (w: string) => relInside(root, w.replace(/^["']|["']$/g, "")) || undefined;
+  const words = command.split(/[\s|<>&;()"'`=,]+/).map(rel).filter((t): t is string => !!t);
+  const m = /\b(?:git )?mv\s+([^;&|\n]*)/.exec(command);
+  const ops = (m?.[1] ?? "").split(/\s+/).filter((t) => t && !t.startsWith("-")).map(rel);
+  const moves: [string, string][] = ops.length === 2 && ops[0] && ops[1] ? [[ops[0], ops[1]]] : [];
+  const only = (r: Rule) => {
+    if (switches) return true;
+    if (/\bgit commit\b/.test(command) && r.expires?.type === "until-merged") return true;
     const points = [...(r.anchors ?? []).map((a) => a.split("#")[0]!), ...(r.expires?.type === "until-file-gone" ? [r.expires.path] : [])];
     return points.some((a) => words.some((w) => a === w || a.startsWith(w + "/") || w.startsWith(a + "/")));
   };
+  return { only, moves };
 }
 
 const short = (t: string) => (t.length > 90 ? t.slice(0, 87) + "..." : t);
@@ -204,7 +271,11 @@ export function report(changes: Change[]): { user: string[]; claude: string[] } 
     claude.push(`No longer applies, the restriction is lifted: ${short(x.text)} (${x.why})`);
   }
   const stale = changes.filter((c) => c.to === "stale");
-  if (stale.length) user.push(`⚠ ${stale.length} rule${stale.length === 1 ? "" : "s"} may be stale: ${stale.map((x) => `${short(x.text)} (${x.why})`).join("; ")}`);
+  if (stale.length) {
+    const shown = stale.slice(0, 3).map((x) => `${short(x.text)} (${x.why})`);
+    if (stale.length > 3) shown.push(`and ${stale.length - 3} more`);
+    user.push(`⚠ ${stale.length} rule${stale.length === 1 ? "" : "s"} may be stale: ${shown.join("; ")}`);
+  }
   const back = changes.filter((c) => c.to === "active");
   if (back.length) user.push(`✓ active again: ${back.map((x) => short(x.text)).join("; ")}`);
   return { user, claude };

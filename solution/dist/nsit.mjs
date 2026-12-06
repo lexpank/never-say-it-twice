@@ -130,10 +130,10 @@ function readEnvValues(projectRoot2, env = process.env) {
     if (v && SECRET_ENV_NAME.test(name) && !NOT_SECRET_ENV_NAME.test(name) && usefulValue(v)) values.add(v);
   }
   if (projectRoot2) {
-    for (const file2 of envFiles(projectRoot2)) {
+    for (const file3 of envFiles(projectRoot2)) {
       let body;
       try {
-        body = readFileSync(file2, "utf8");
+        body = readFileSync(file3, "utf8");
       } catch {
         continue;
       }
@@ -257,8 +257,8 @@ function memoryPaths(root) {
 }
 var MEMORY_GITIGNORE = "# never-say-it-twice: rules.json is shared; these are per-machine\nlog.jsonl\nstate/\n*.lock\n*.tmp\n";
 var inside = (rel) => !isAbsolute(rel) && rel.split(sep)[0] !== "..";
-function relInside(root, file2) {
-  const abs = resolve(root, file2);
+function relInside(root, file3) {
+  const abs = resolve(root, file3);
   const roots = [resolve(root)];
   const files = [abs];
   try {
@@ -277,8 +277,8 @@ function relInside(root, file2) {
   }
   return void 0;
 }
-function relativeTo(root, file2) {
-  return relInside(root, file2) || void 0;
+function relativeTo(root, file3) {
+  return relInside(root, file3) || void 0;
 }
 
 // src/util/log.ts
@@ -332,7 +332,7 @@ async function runHook(handler, budgetMs = 1500) {
 }
 
 // src/store/store.ts
-import { closeSync as closeSync2, existsSync as existsSync3, fsyncSync, mkdirSync, openSync as openSync2, readFileSync as readFileSync3, renameSync as renameSync2, statSync as statSync3, writeFileSync, writeSync as writeSync2 } from "node:fs";
+import { closeSync as closeSync2, existsSync as existsSync3, fsyncSync, mkdirSync as mkdirSync2, openSync as openSync2, readFileSync as readFileSync4, renameSync as renameSync2, statSync as statSync3, writeFileSync, writeSync as writeSync2 } from "node:fs";
 import { randomBytes as randomBytes2 } from "node:crypto";
 
 // src/store/schema.ts
@@ -451,25 +451,53 @@ function withLock(path, fn, timeoutMs = 2e3) {
   }
 }
 
+// src/store/lifestate.ts
+import { mkdirSync, readFileSync as readFileSync3 } from "node:fs";
+import { join as join3 } from "node:path";
+var file = (root) => join3(memoryPaths(root).state, "lifecycle.json");
+function readLife(root) {
+  let o = {};
+  try {
+    o = JSON.parse(readFileSync3(file(root), "utf8"));
+  } catch {
+  }
+  return { ...o, stale: o.stale ?? {}, tips: o.tips ?? {}, bases: o.bases ?? {}, squash: o.squash ?? {} };
+}
+function writeLife(root, life, atomicWrite2) {
+  mkdirSync(memoryPaths(root).state, { recursive: true });
+  atomicWrite2(file(root), JSON.stringify(life) + "\n");
+}
+function overlayStale(root, rules) {
+  const { stale } = readLife(root);
+  for (const r of rules) {
+    const s = stale[r.id];
+    if (s && r.status === "active") {
+      r.status = "stale";
+      r.ended = s;
+    }
+  }
+  return rules;
+}
+
 // src/store/store.ts
 function readStore(paths) {
   if (!existsSync3(paths.rules)) return { rules: [], invalid: [], readOnly: false };
   let raw;
   let mtime;
   try {
-    raw = JSON.parse(readFileSync3(paths.rules, "utf8"));
+    raw = JSON.parse(readFileSync4(paths.rules, "utf8"));
     mtime = statSync3(paths.rules).mtime.toISOString();
   } catch {
     return { rules: [], invalid: [], readOnly: "rules.json is not valid JSON (a merge conflict?)" };
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { rules: [], invalid: [], readOnly: "rules.json is not an object with a rules list" };
-  const file2 = raw;
-  if (typeof file2.version !== "number" || !Array.isArray(file2.rules))
+  const file3 = raw;
+  if (typeof file3.version !== "number" || !Array.isArray(file3.rules))
     return { rules: [], invalid: [], readOnly: "rules.json needs a numeric version and a rules list" };
-  if (file2.version > STORE_VERSION) return { rules: [], invalid: [], readOnly: `rules.json is format ${file2.version}, newer than this plugin` };
+  if (file3.version > STORE_VERSION) return { rules: [], invalid: [], readOnly: `rules.json is format ${file3.version}, newer than this plugin` };
   const rules = [];
   const invalid = [];
-  for (const rec of file2.rules) {
+  for (const rec of file3.rules) {
     const r = normalize(rec, mtime);
     const problem = ruleProblem(r);
     if (problem) invalid.push({ record: rec, problem });
@@ -478,10 +506,13 @@ function readStore(paths) {
   return { rules, invalid, readOnly: false };
 }
 function load(root) {
-  return readStore(memoryPaths(root));
+  const l = readStore(memoryPaths(root));
+  overlayStale(root, l.rules);
+  return l;
 }
+var writeLife2 = (root, life) => writeLife(root, life, atomicWrite);
 function ensureMemoryDir(paths) {
-  mkdirSync(paths.dir, { recursive: true });
+  mkdirSync2(paths.dir, { recursive: true });
   if (!existsSync3(paths.gitignore)) writeFileSync(paths.gitignore, MEMORY_GITIGNORE);
 }
 function atomicWrite(path, body) {
@@ -516,11 +547,11 @@ function mutate(root, fn) {
       if (problem) throw new Error(`refusing to write an invalid rule (${problem})`);
       clean.push(scrubbed);
     }
-    const file2 = {
+    const file3 = {
       version: STORE_VERSION,
       rules: [...sortRules(clean).map(ordered), ...current.invalid.map((i) => scrubDeep(i.record, ctx))]
     };
-    atomicWrite(paths.rules, JSON.stringify(file2, null, 2) + "\n");
+    atomicWrite(paths.rules, JSON.stringify(file3, null, 2) + "\n");
     const before = new Map(current.rules.map((r) => [r.id, JSON.stringify(r)]));
     const after = new Set(clean.map((r) => r.id));
     audit(root, {
@@ -625,8 +656,8 @@ function pathsIn(text2) {
     const w = word.replace(/[:.!?]+$/, "");
     if (!w || /^[a-z]\.[a-z]$/i.test(w)) continue;
     const pathy = /^[\w@.~*?{}[\]+-]*\/[\w@.~*?{}[\]/+-]*$/.test(w) && /[\w*?]/.test(w);
-    const file2 = /^[\w@.*?{}-]*[\w*?}-]\.[a-z]{1,5}$/i.test(w);
-    if (pathy || file2) out.add(normPath(w));
+    const file3 = /^[\w@.*?{}-]*[\w*?}-]\.[a-z]{1,5}$/i.test(w);
+    if (pathy || file3) out.add(normPath(w));
   }
   return [...out];
 }
@@ -732,36 +763,36 @@ function select(rules, s, opts = {}) {
 }
 
 // src/state/session.ts
-import { existsSync as existsSync4, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync4, statSync as statSync4, unlinkSync as unlinkSync2 } from "node:fs";
-import { join as join3 } from "node:path";
+import { existsSync as existsSync4, mkdirSync as mkdirSync3, readdirSync as readdirSync2, readFileSync as readFileSync5, statSync as statSync4, unlinkSync as unlinkSync2 } from "node:fs";
+import { join as join4 } from "node:path";
 var LOCK_WAIT_MS = 800;
 var MAX_AGE_MS = 14 * 24 * 3600 * 1e3;
 function sessionsDir(root) {
   const data = process.env.CLAUDE_PLUGIN_DATA;
-  return data ? join3(data, "sessions") : join3(memoryPaths(root).state, "sessions");
+  return data ? join4(data, "sessions") : join4(memoryPaths(root).state, "sessions");
 }
 function fileFor(root, sessionId) {
-  return join3(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
+  return join4(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
 }
 var empty = () => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], turn: { signal: null, captured: false } });
 function readSession(root, sessionId) {
   try {
-    const s = JSON.parse(readFileSync4(fileFor(root, sessionId), "utf8"));
+    const s = JSON.parse(readFileSync5(fileFor(root, sessionId), "utf8"));
     return { ...empty(), ...s, turn: { ...empty().turn, ...s.turn } };
   } catch {
     return empty();
   }
 }
 function updateSession(root, sessionId, fn) {
-  const file2 = fileFor(root, sessionId);
+  const file3 = fileFor(root, sessionId);
   if (!process.env.CLAUDE_PLUGIN_DATA) ensureMemoryDir(memoryPaths(root));
-  mkdirSync2(sessionsDir(root), { recursive: true });
+  mkdirSync3(sessionsDir(root), { recursive: true });
   return withLock(
-    `${file2}.lock`,
+    `${file3}.lock`,
     () => {
       const s = readSession(root, sessionId);
       const value = fn(s);
-      atomicWrite(file2, JSON.stringify(scrubDeep(s, contextFor(root))));
+      atomicWrite(file3, JSON.stringify(scrubDeep(s, contextFor(root))));
       return value;
     },
     LOCK_WAIT_MS
@@ -792,7 +823,7 @@ function cleanupSessions(root) {
   const now = Date.now();
   for (const name of readdirSync2(dir)) {
     try {
-      const p = join3(dir, name);
+      const p = join4(dir, name);
       if (now - statSync4(p).mtimeMs > MAX_AGE_MS) unlinkSync2(p);
     } catch {
     }
@@ -828,20 +859,20 @@ function contextLine(r) {
 }
 
 // src/state/stats.ts
-import { mkdirSync as mkdirSync3, readFileSync as readFileSync5 } from "node:fs";
-import { join as join4 } from "node:path";
-var file = (root) => join4(memoryPaths(root).state, "stats.json");
+import { mkdirSync as mkdirSync4, readFileSync as readFileSync6 } from "node:fs";
+import { join as join5 } from "node:path";
+var file2 = (root) => join5(memoryPaths(root).state, "stats.json");
 function readStats(root) {
   try {
-    return JSON.parse(readFileSync5(file(root), "utf8"));
+    return JSON.parse(readFileSync6(file2(root), "utf8"));
   } catch {
     return {};
   }
 }
 function updateStats(root, fn) {
-  const f = file(root);
+  const f = file2(root);
   ensureMemoryDir(memoryPaths(root));
-  mkdirSync3(memoryPaths(root).state, { recursive: true });
+  mkdirSync4(memoryPaths(root).state, { recursive: true });
   withLock(
     `${f}.lock`,
     () => {
@@ -902,46 +933,17 @@ var tool = (name) => `${TOOL_PREFIX}${name}`;
 var isOwnTool = (name) => typeof name === "string" && name.startsWith(TOOL_PREFIX);
 
 // src/lifecycle/sweep.ts
-import { existsSync as existsSync7, mkdirSync as mkdirSync4, readFileSync as readFileSync7, statSync as statSync5 } from "node:fs";
+import { existsSync as existsSync6, readdirSync as readdirSync3 } from "node:fs";
 import { join as join7 } from "node:path";
 
 // src/lifecycle/anchors.ts
-import { existsSync as existsSync5, readFileSync as readFileSync6 } from "node:fs";
-import { join as join5 } from "node:path";
-function fixedPrefix(glob) {
-  const g = normPath(glob);
-  const i = g.search(/[*?{[]/);
-  if (i < 0) return g.replace(/\/+$/, "");
-  return g.slice(0, Math.max(0, g.lastIndexOf("/", i))).replace(/\/+$/, "");
-}
-function anchorMissing(root, anchor) {
-  const [file2, frag] = [anchor.split("#")[0], anchor.includes("#") ? anchor.slice(anchor.indexOf("#") + 1) : void 0];
-  const rel = relInside(root, fixedPrefix(file2) || file2);
-  if (rel === void 0 || !rel) return void 0;
-  if (!existsSync5(join5(root, rel))) return true;
-  if (frag === void 0) return false;
-  try {
-    const obj = JSON.parse(readFileSync6(join5(root, rel), "utf8"));
-    const [key, ...rest] = frag.split(".");
-    return obj?.[key]?.[rest.join(".")] === void 0;
-  } catch {
-    return void 0;
-  }
-}
-function existingAnchors(root, list) {
-  return [...new Set(list)].filter((a) => anchorMissing(root, a) === false);
-}
-function deriveAnchors(root, text2, paths, extra = []) {
-  const words2 = pathsIn(text2).filter((p) => !/[*?{[]/.test(p));
-  return existingAnchors(root, [...extra, ...(paths ?? []).map(fixedPrefix).filter(Boolean), ...words2]);
-}
+import { existsSync as existsSync5, readFileSync as readFileSync7 } from "node:fs";
+import { join as join6 } from "node:path";
 
 // src/lifecycle/git.ts
 import { spawnSync } from "node:child_process";
-import { existsSync as existsSync6 } from "node:fs";
-import { join as join6 } from "node:path";
 var newG = (root, budgetMs = 1e3) => ({ root, deadline: Date.now() + budgetMs });
-var hasGit = (g) => existsSync6(join6(g.root, ".git"));
+var hasGit = (g) => git(g, ["rev-parse", "--is-inside-work-tree"])?.out === "true";
 function git(g, args) {
   const left = g.deadline - Date.now();
   if (left <= 0) return void 0;
@@ -959,30 +961,47 @@ var ok = (g, args) => {
   const r = git(g, args);
   return r && r.code === 0 ? r.out : void 0;
 };
-var refExists = (g, ref) => ok(g, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]) !== void 0;
+var commitSha = (g, ref) => ok(g, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
 function defaultBranch(g) {
   const head = ok(g, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
-  const candidates = [head?.replace(/^refs\/remotes\//, ""), "main", "master"].filter((x) => !!x);
-  return candidates.find((c) => refExists(g, c));
-}
-function isMerged(g, branch, def = defaultBranch(g)) {
-  if (branch.startsWith("-")) return void 0;
-  if (!def) return void 0;
-  const ref = [branch, `origin/${branch}`].find((r) => refExists(g, r));
-  if (ref) {
-    const r = git(g, ["merge-base", "--is-ancestor", ref, def]);
-    if (!r) return void 0;
-    if (r.code === 0) return "merged";
+  for (const name of [head?.replace(/^refs\/remotes\//, ""), "main", "master"]) {
+    const sha = name ? commitSha(g, `refs/${name.startsWith("origin/") ? "remotes/" : "heads/"}${name}`) : void 0;
+    if (name && sha) return { name, sha };
   }
-  const hit = git(g, ["log", def, "--grep", branch, "-F", "-n", "1", "--format=%H"]);
-  if (!hit) return void 0;
-  if (hit.code === 0 && hit.out) return "merged";
-  return ref ? "not-merged" : "missing";
+  return void 0;
+}
+function branchTips(g) {
+  const r = ok(g, ["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes/origin"]);
+  if (r === void 0) return void 0;
+  const tips = /* @__PURE__ */ new Map();
+  for (const line of r.split("\n").filter(Boolean)) {
+    const [ref, sha] = line.split(" ");
+    const local = ref.startsWith("refs/heads/");
+    const name = ref.replace(/^refs\/(heads|remotes\/origin)\//, "");
+    if (name !== "HEAD" && (local || !tips.has(name))) tips.set(name, { ref, sha });
+  }
+  return tips;
+}
+function mergedInto(g, sha) {
+  const r = ok(g, ["for-each-ref", `--merged=${sha}`, "--format=%(refname)", "refs/heads", "refs/remotes/origin"]);
+  return r === void 0 ? void 0 : new Set(r.split("\n").filter(Boolean));
+}
+function isAncestor(g, a, b) {
+  const r = git(g, ["merge-base", "--is-ancestor", a, b]);
+  return r && r.code <= 1 ? r.code === 0 : void 0;
+}
+function holdsWork(g, def, tip) {
+  const names = ok(g, ["-c", "core.quotepath=false", "diff", "--name-only", "-z", `${def}...${tip}`]);
+  if (names === void 0) return void 0;
+  const files = names.split("\0").filter(Boolean);
+  if (!files.length || files.length > 200) return false;
+  const r = git(g, ["diff", "--quiet", def, tip, "--", ...files]);
+  return r && r.code <= 1 ? r.code === 0 : void 0;
 }
 function renames(g) {
   const out = [];
-  const staged = ok(g, ["diff", "--cached", "-M", "--name-status", "--diff-filter=R"]) ?? "";
-  const past = ok(g, ["log", "--diff-filter=R", "--name-status", "-M", "-n", "50", "--format="]) ?? "";
+  const staged = ok(g, ["diff", "--relative", "--cached", "-M", "--name-status", "--diff-filter=R"]) ?? "";
+  const past = ok(g, ["log", "--relative", "--diff-filter=R", "--name-status", "-M", "-n", "50", "--format="]) ?? "";
   for (const line of `${staged}
 ${past}`.split("\n")) {
     const [s, from, to] = line.split("	");
@@ -990,35 +1009,133 @@ ${past}`.split("\n")) {
   }
   return out;
 }
-function renamedTo(all, path) {
+function renameStep(all, path) {
   for (const [from, to] of all) {
     if (from === path) return to;
+    if (path.startsWith(from + "/")) return to + path.slice(from.length);
     if (from.startsWith(path + "/")) {
       const tail = from.slice(path.length);
-      return to.endsWith(tail) ? to.slice(0, -tail.length) : void 0;
+      if (to.endsWith(tail)) return to.slice(0, -tail.length);
     }
   }
   return void 0;
+}
+function renamedTo(all, path) {
+  let cur = path;
+  for (let i = 0; i < 10; i++) {
+    const next = renameStep(all, cur);
+    if (next === path) return void 0;
+    if (!next) break;
+    cur = next;
+  }
+  return cur === path ? void 0 : cur;
 }
 function lsFiles(g) {
   const r = ok(g, ["ls-files", "-co", "--exclude-standard"]);
   return r === void 0 ? void 0 : r.split("\n").filter(Boolean);
 }
-var headSha = (g) => ok(g, ["rev-parse", "HEAD"]);
+
+// src/lifecycle/anchors.ts
+function fixedPrefix(glob) {
+  const g = normPath(glob);
+  const i = g.search(/[*?{[]/);
+  if (i < 0) return g.replace(/\/+$/, "");
+  return g.slice(0, Math.max(0, g.lastIndexOf("/", i))).replace(/\/+$/, "");
+}
+function anchorMissing(root, anchor) {
+  const [file3, frag] = [anchor.split("#")[0], anchor.includes("#") ? anchor.slice(anchor.indexOf("#") + 1) : void 0];
+  const rel = relInside(root, fixedPrefix(file3) || file3);
+  if (rel === void 0 || !rel) return void 0;
+  if (!existsSync5(join6(root, rel))) return true;
+  if (frag === void 0) return false;
+  try {
+    const obj = JSON.parse(readFileSync7(join6(root, rel), "utf8"));
+    const [key, ...rest] = frag.split(".");
+    return obj?.[key]?.[rest.join(".")] === void 0;
+  } catch {
+    return void 0;
+  }
+}
+function existingAnchors(root, list) {
+  const g = newG(root);
+  const files = hasGit(g) ? lsFiles(g) : void 0;
+  const kept = (a) => {
+    const p = fixedPrefix(a.split("#")[0]);
+    return !files || files.some((f) => f === p || f.startsWith(p + "/"));
+  };
+  return [...new Set(list)].filter((a) => anchorMissing(root, a) === false && kept(a));
+}
+function deriveAnchors(root, text2, paths, extra = []) {
+  const words2 = pathsIn(text2).filter((p) => !/[*?{[]/.test(p));
+  return existingAnchors(root, [...extra, ...(paths ?? []).map(fixedPrefix).filter(Boolean), ...words2]);
+}
 
 // src/lifecycle/sweep.ts
 var hasWild = (p) => /[*?{[]/.test(p);
+function walk(root, dir = "", depth = 0, out = []) {
+  if (depth > 6 || out.length > 2e4) return out;
+  try {
+    for (const e of readdirSync3(join7(root, dir), { withFileTypes: true })) {
+      if (e.name === "node_modules" || e.name === ".git") continue;
+      const rel = dir ? `${dir}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(root, rel, depth + 1, out);
+      else out.push(rel);
+    }
+  } catch {
+  }
+  return out;
+}
 function filesOf(c) {
   if (!c.filesDone) {
     c.filesDone = true;
-    c.files = c.git ? lsFiles(c.g) : void 0;
+    c.files = c.git ? lsFiles(c.g) : walk(c.root);
   }
   return c.files;
 }
 function fileGone(c, path) {
-  if (!hasWild(path)) return !existsSync7(join7(c.root, path));
+  if (!hasWild(path)) return !existsSync6(join7(c.root, path));
   const files = filesOf(c);
   return files ? !files.some((f) => matchesGlob(f, path)) : "unknown";
+}
+var setOf = (c, sha) => {
+  if (!c.sets.has(sha)) c.sets.set(sha, mergedInto(c.g, sha));
+  return c.sets.get(sha);
+};
+function squashed(c, def, tip, base) {
+  if (def === base) return false;
+  const key = `${tip}|${def}`;
+  const hit = c.life.squash[key] ?? c.squash[key];
+  if (hit !== void 0) return c.squash[key] = hit;
+  const v = holdsWork(c.g, def, tip);
+  if (v !== void 0) c.squash[key] = v;
+  return v;
+}
+function branchState(c, e) {
+  if (!c.defDone) {
+    c.defDone = true;
+    c.def = defaultBranch(c.g);
+  }
+  if (!c.tipsDone) {
+    c.tipsDone = true;
+    c.tips = branchTips(c.g);
+  }
+  const def = c.def;
+  if (!def || !c.tips) return void 0;
+  const base = e.base ?? (c.life.bases[e.branch] ??= def.sha);
+  const t = c.tips.get(e.branch);
+  if (t) {
+    const nowork = setOf(c, base)?.has(t.ref);
+    const inDef = setOf(c, def.sha)?.has(t.ref);
+    if (nowork === void 0 || inDef === void 0) return void 0;
+    if (nowork) return "open";
+    c.life.tips[e.branch] = t.sha;
+    const done2 = inDef || squashed(c, def.sha, t.sha, base);
+    return done2 === void 0 ? void 0 : done2 ? "merged" : "open";
+  }
+  const seen = c.life.tips[e.branch];
+  if (!seen) return "waiting";
+  const done = isAncestor(c.g, seen, def.sha) || squashed(c, def.sha, seen, base);
+  return done === void 0 ? void 0 : done ? "merged" : "lost";
 }
 function checkExpiry(r, c) {
   const e = r.expires;
@@ -1029,21 +1146,11 @@ function checkExpiry(r, c) {
     return gone === "unknown" ? "unknown" : gone ? { status: "expired", why: `${e.path} is gone` } : "ok";
   }
   if (!c.git) return "unknown";
-  if (!c.defDone) {
-    c.defDone = true;
-    c.def = defaultBranch(c.g);
-  }
-  if (!c.merged.has(e.branch)) c.merged.set(e.branch, isMerged(c.g, e.branch, c.def));
-  switch (c.merged.get(e.branch)) {
-    case "merged":
-      return { status: "expired", why: `${e.branch} merged into ${c.def}` };
-    case "missing":
-      return { status: "stale", why: `can't find branch ${e.branch}` };
-    case "not-merged":
-      return "ok";
-    default:
-      return "unknown";
-  }
+  const s = branchState(c, e);
+  if (s === "merged") return { status: "expired", why: `${e.branch} merged into ${c.def.name}` };
+  if (s === "lost")
+    c.notes.push(`Branch ${e.branch} is gone and git can't show it merged, so "${short(r.text)}" [${r.id}] still applies. Ask the user whether it was merged; if so, retire it (update_rule status "retired").`);
+  return s === void 0 ? "unknown" : "ok";
 }
 function checkAnchors(r, c) {
   const gone = [];
@@ -1053,7 +1160,7 @@ function checkAnchors(r, c) {
     if (m === void 0) unknown = true;
     else if (m) {
       const path = a.split("#")[0];
-      const to = a === path && c.git ? renamedTo(c.ren ??= renames(c.g), path) : void 0;
+      const to = a === path ? renamedTo(c.ren ??= [...c.moves, ...c.git ? renames(c.g) : []], path) : void 0;
       gone.push(`${a} is gone${to ? `; git shows it renamed to ${to}` : ""}`);
     }
   }
@@ -1064,78 +1171,80 @@ function evaluate(r, c) {
   const e = checkExpiry(r, c);
   const ended = typeof e === "object" && e.status === "expired";
   const a = ended ? "ok" : checkAnchors(r, c);
-  const v = ended ? e : typeof a === "object" ? a : typeof e === "object" ? e : null;
+  const v = ended ? e : typeof a === "object" ? a : null;
   if (v) return v.status === r.status ? null : v;
-  return r.status === "stale" && e === "ok" && a === "ok" ? { status: "active", why: "its anchors are back" } : null;
-}
-var CACHE_MS = 10 * 6e4;
-function cacheKey(c, rulesFile) {
-  let mtime = 0;
-  try {
-    mtime = statSync5(rulesFile).mtimeMs;
-  } catch {
-  }
-  return `${c.git ? headSha(c.g) ?? "?" : "-"}|${mtime}|${Math.floor(c.now.getTime() / CACHE_MS)}`;
+  return r.status === "stale" && e === "ok" && a === "ok" ? { status: "active", why: "what it points at is back" } : null;
 }
 function sweep(root, opts = {}) {
   const store = load(root);
-  if (store.readOnly) return { changes: [], checked: 0 };
-  const rules = store.rules.filter((r) => (r.status === "active" || r.status === "stale") && (opts.only?.(r) ?? true));
-  if (!rules.length) return { changes: [], checked: 0 };
-  const p = memoryPaths(root);
+  const rules = store.readOnly ? [] : store.rules.filter((r) => (r.status === "active" || r.status === "stale") && (opts.only?.(r) ?? true));
+  if (!rules.length) return { changes: [], checked: 0, notes: [] };
   const g = newG(root, opts.budgetMs);
-  const c = { root, g, git: hasGit(g), now: /* @__PURE__ */ new Date(), merged: /* @__PURE__ */ new Map() };
-  const useCache = !opts.only && !opts.force;
-  const cachePath = join7(p.state, "sweep.json");
-  if (useCache) {
-    try {
-      if (JSON.parse(readFileSync7(cachePath, "utf8")).key === cacheKey(c, p.rules)) return { changes: [], checked: 0 };
-    } catch {
-    }
-  }
-  const verdicts = /* @__PURE__ */ new Map();
+  const life = readLife(root);
+  const before = JSON.stringify(life);
+  const c = { root, g, git: hasGit(g), now: /* @__PURE__ */ new Date(), life, moves: opts.moves ?? [], notes: [], sets: /* @__PURE__ */ new Map(), squash: {} };
+  const clean = (t) => scrub(t, contextFor(root)).text;
+  const at = c.now.toISOString();
+  const changes = [];
+  const expired = /* @__PURE__ */ new Map();
   for (const r of rules) {
     const v = evaluate(r, c);
-    if (v) verdicts.set(r.id, v);
+    if (!v) continue;
+    const why = clean(v.why);
+    if (v.status === "expired") {
+      expired.set(r.id, why);
+      continue;
+    }
+    if (v.status === "stale") life.stale[r.id] = { why, at };
+    else delete life.stale[r.id];
+    changes.push({ id: r.id, text: r.text, from: r.status, to: v.status, why });
   }
-  let changes = [];
-  if (verdicts.size) {
-    const at = c.now.toISOString();
-    changes = mutate(root, (all) => {
-      const done = [];
+  if (expired.size) {
+    const done = mutate(root, (all) => {
+      const done2 = [];
       for (const r of all) {
-        const v = verdicts.get(r.id);
-        if (!v || r.status !== "active" && r.status !== "stale") continue;
-        if (!rules.some((x) => x.id === r.id && x.status === r.status)) continue;
-        done.push({ id: r.id, text: r.text, from: r.status, to: v.status, why: v.why });
-        r.status = v.status;
-        if (v.status === "active") delete r.ended;
-        else r.ended = { at, why: v.why };
+        const why = expired.get(r.id);
+        if (why === void 0 || r.status !== "active") continue;
+        r.status = "expired";
+        r.ended = { at, why };
+        done2.push(r.id);
       }
-      return { rules: all, value: done };
+      return { rules: all, value: done2 };
     }).value;
-    audit(root, { event: "lifecycle", changes: changes.map((x) => ({ id: x.id, to: x.to, why: x.why })) });
+    for (const id of done) {
+      const r = rules.find((x) => x.id === id);
+      delete life.stale[id];
+      changes.push({ id, text: r.text, from: r.status, to: "expired", why: expired.get(id) });
+    }
   }
-  if (useCache) {
+  if (!opts.only) life.squash = c.squash;
+  else Object.assign(life.squash, c.squash);
+  if (JSON.stringify(life) !== before) {
     try {
-      mkdirSync4(p.state, { recursive: true });
-      atomicWrite(cachePath, JSON.stringify({ key: cacheKey(c, p.rules), at: c.now.toISOString() }) + "\n");
+      writeLife2(root, life);
     } catch {
     }
   }
-  return { changes, checked: rules.length };
+  if (changes.length) audit(root, { event: "lifecycle", changes: changes.map((x) => ({ id: x.id, to: x.to, why: x.why })) });
+  return { changes, checked: rules.length, notes: c.notes };
 }
-var MOVES = /\b(rm|mv|git (mv|rm|merge|pull|checkout|switch|rebase))\b/;
-var MERGES = /\bgit (merge|pull)\b/;
-function commandFilter(command) {
-  if (!MOVES.test(command)) return void 0;
-  const words2 = command.split(/[\s|<>&;()"'`=,]+/).map((t) => normPath(t).replace(/\/+$/, "")).filter((t) => t && t !== ".");
-  const merges = MERGES.test(command);
-  return (r) => {
-    if (merges && r.expires?.type === "until-merged") return true;
+var SWITCHES = /\bgit (checkout|switch|pull|merge|rebase|reset|restore|stash)\b/;
+var MOVES = /\b(rm|mv|git (mv|rm|commit))\b/;
+function commandFilter(command, root) {
+  const switches = SWITCHES.test(command);
+  if (!switches && !MOVES.test(command)) return void 0;
+  const rel = (w) => relInside(root, w.replace(/^["']|["']$/g, "")) || void 0;
+  const words2 = command.split(/[\s|<>&;()"'`=,]+/).map(rel).filter((t) => !!t);
+  const m = /\b(?:git )?mv\s+([^;&|\n]*)/.exec(command);
+  const ops = (m?.[1] ?? "").split(/\s+/).filter((t) => t && !t.startsWith("-")).map(rel);
+  const moves = ops.length === 2 && ops[0] && ops[1] ? [[ops[0], ops[1]]] : [];
+  const only = (r) => {
+    if (switches) return true;
+    if (/\bgit commit\b/.test(command) && r.expires?.type === "until-merged") return true;
     const points = [...(r.anchors ?? []).map((a) => a.split("#")[0]), ...r.expires?.type === "until-file-gone" ? [r.expires.path] : []];
     return points.some((a) => words2.some((w) => a === w || a.startsWith(w + "/") || w.startsWith(a + "/")));
   };
+  return { only, moves };
 }
 var short = (t) => t.length > 90 ? t.slice(0, 87) + "..." : t;
 function staleBlock(items) {
@@ -1153,7 +1262,11 @@ function report(changes) {
     claude.push(`No longer applies, the restriction is lifted: ${short(x.text)} (${x.why})`);
   }
   const stale = changes.filter((c) => c.to === "stale");
-  if (stale.length) user.push(`\u26A0 ${stale.length} rule${stale.length === 1 ? "" : "s"} may be stale: ${stale.map((x) => `${short(x.text)} (${x.why})`).join("; ")}`);
+  if (stale.length) {
+    const shown = stale.slice(0, 3).map((x) => `${short(x.text)} (${x.why})`);
+    if (stale.length > 3) shown.push(`and ${stale.length - 3} more`);
+    user.push(`\u26A0 ${stale.length} rule${stale.length === 1 ? "" : "s"} may be stale: ${shown.join("; ")}`);
+  }
   const back = changes.filter((c) => c.to === "active");
   if (back.length) user.push(`\u2713 active again: ${back.map((x) => short(x.text)).join("; ")}`);
   return { user, claude };
@@ -1174,9 +1287,10 @@ var sessionStart = (payload, root) => {
     });
   } else cleanupSessions(root);
   let changes = [];
+  let lost = [];
   if (payload.source !== "compact" && payload.source !== "clear") {
     try {
-      changes = sweep(root).changes;
+      ({ changes, notes: lost } = sweep(root));
     } catch {
     }
   }
@@ -1189,8 +1303,17 @@ var sessionStart = (payload, root) => {
   }
   const live = store.rules.filter((r) => isLive(r));
   const rep = report(changes);
-  const stale = staleBlock(store.rules.filter((r) => r.status === "stale").map((r) => ({ id: r.id, text: r.text, why: r.ended?.why ?? "something it points at is gone" })));
-  const notes = [...rep.claude, stale].filter(Boolean);
+  const staleRules = store.rules.filter((r) => r.status === "stale").map((r) => ({ id: r.id, text: r.text, why: r.ended?.why ?? "something it points at is gone" }));
+  const key = staleRules.map((r) => r.id).sort().join(",");
+  const life = readLife(root);
+  const stale = key !== (life.staleShown ?? "") ? staleBlock(staleRules) : "";
+  if (key !== (life.staleShown ?? "")) {
+    try {
+      writeLife2(root, { ...life, staleShown: key });
+    } catch {
+    }
+  }
+  const notes = [...rep.claude, ...lost, stale].filter(Boolean);
   const finish = (lines2) => ({ ...context("SessionStart", [...lines2, ...notes].join("\n")), ...rep.user.length ? { systemMessage: rep.user.join("\n") } : {} });
   if (live.length === 0) {
     return finish(
@@ -1352,8 +1475,8 @@ var preToolUse = (payload, root) => {
   let label;
   let situation;
   if (typeof name === "string" && FILE_TOOLS.has(name)) {
-    const file2 = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : void 0;
-    const path = file2 ? relativeTo(root, file2) : void 0;
+    const file3 = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : void 0;
+    const path = file3 ? relativeTo(root, file3) : void 0;
     if (!path) return;
     situation = { tool: name, path };
     label = path;
@@ -1462,7 +1585,7 @@ var isHowTo = (text2) => /command not found|not recognized as|Missing script|No 
 
 // src/learn/failure.ts
 import { createHash } from "node:crypto";
-import { existsSync as existsSync8, mkdirSync as mkdirSync5, readFileSync as readFileSync9 } from "node:fs";
+import { existsSync as existsSync7, mkdirSync as mkdirSync5, readFileSync as readFileSync9 } from "node:fs";
 import { join as join9 } from "node:path";
 var BEST = /\S*Error\b|error[:\[]|npm ERR!|fatal:/;
 var KEY = /error|fail|not found|cannot|can't|unknown|missing|denied|refused|invalid|no such|unrecognized|requires?|must|not set|undefined/i;
@@ -1486,9 +1609,9 @@ function logFiles(root) {
   const p = memoryPaths(root);
   return { local: join9(p.state, "failures.json"), shared: join9(p.dir, "failures.json") };
 }
-function readFile(file2) {
+function readFile(file3) {
   try {
-    const v = JSON.parse(readFileSync9(file2, "utf8"));
+    const v = JSON.parse(readFileSync9(file3, "utf8"));
     return v && typeof v === "object" && !Array.isArray(v) ? v : {};
   } catch {
     return {};
@@ -1528,12 +1651,12 @@ function updateLog(root, fn) {
       const mine = {};
       const team = {};
       for (const [sig, e] of Object.entries(log)) (share && (e.count >= 2 || e.lessonId) ? team : mine)[sig] = e;
-      const write = (file2, part) => {
+      const write = (file3, part) => {
         const text2 = JSON.stringify(scrubDeep(part, contextFor(root)), null, 2) + "\n";
-        if ((existsSync8(file2) ? readFileSync9(file2, "utf8") : void 0) !== text2) atomicWrite(file2, text2);
+        if ((existsSync7(file3) ? readFileSync9(file3, "utf8") : void 0) !== text2) atomicWrite(file3, text2);
       };
       write(files.local, mine);
-      if (share && (Object.keys(team).length || existsSync8(files.shared))) write(files.shared, team);
+      if (share && (Object.keys(team).length || existsSync7(files.shared))) write(files.shared, team);
       return value;
     },
     800
@@ -1692,10 +1815,10 @@ function markCaptured(root, sid) {
 }
 function afterMove(payload, root) {
   const cmd2 = payload.tool_input?.command;
-  const only = typeof cmd2 === "string" ? commandFilter(cmd2) : void 0;
-  if (!only) return;
+  const f = typeof cmd2 === "string" ? commandFilter(cmd2, root) : void 0;
+  if (!f) return;
   try {
-    const { changes } = sweep(root, { only });
+    const { changes } = sweep(root, f);
     if (!changes.length) return;
     const rep = report(changes);
     const stale = staleBlock(changes.filter((c) => c.to === "stale"));
@@ -1704,13 +1827,15 @@ function afterMove(payload, root) {
     return;
   }
 }
+function withSweep(done, payload, root, event) {
+  const moved = afterMove(payload, root);
+  if (!moved) return done;
+  const ctx = [done?.hookSpecificOutput?.additionalContext, moved.context].filter(Boolean).join("\n");
+  return { ...done, ...ctx ? context(event, ctx) : {}, ...moved.user ? { systemMessage: moved.user } : {} };
+}
 var postToolUse = (payload, root) => {
   if (payload.tool_name === "Bash") {
-    const done = bashDone(payload, root);
-    const moved = afterMove(payload, root);
-    if (!moved) return done;
-    const ctx = [done?.hookSpecificOutput?.additionalContext, moved.context].filter(Boolean).join("\n");
-    return { ...done, ...ctx ? context("PostToolUse", ctx) : {}, ...moved.user ? { systemMessage: moved.user } : {} };
+    return withSweep(bashDone(payload, root), payload, root, "PostToolUse");
   }
   if (!isOwnTool(payload.tool_name)) return;
   const toolName = payload.tool_name.slice(TOOL_PREFIX.length);
@@ -1743,7 +1868,7 @@ var postToolUse = (payload, root) => {
 };
 
 // src/hooks/post-failure.ts
-var postToolUseFailure = (payload, root) => payload.tool_name === "Bash" ? bashFailed(payload, root) : void 0;
+var postToolUseFailure = (payload, root) => payload.tool_name === "Bash" ? withSweep(bashFailed(payload, root), payload, root, "PostToolUseFailure") : void 0;
 
 // src/hooks/stop.ts
 var stop = (payload, root) => {
@@ -1813,6 +1938,22 @@ function checkRegexes(list) {
   }
   return list;
 }
+function cleanAnchors(list, root) {
+  const ctx = contextFor(root);
+  return list?.map((a) => {
+    const [file3, ...frag] = a.split("#");
+    return [cleanPaths([file3], root)[0].replace(/\/+$/, ""), ...frag].join("#");
+  }).filter((a) => scrub(a, ctx).text === a);
+}
+function unstale(root, id) {
+  const life = readLife(root);
+  if (!life.stale[id]) return;
+  delete life.stale[id];
+  try {
+    writeLife2(root, life);
+  } catch {
+  }
+}
 function parseExpiry(v, root) {
   if (v === void 0 || v === null) return void 0;
   if (typeof v !== "object") throw new InputError("expires must be an object");
@@ -1823,8 +1964,11 @@ function parseExpiry(v, root) {
       if (Number.isNaN(Date.parse(at))) throw new InputError("expires.at must be a date like 2026-12-20");
       return { type: "date", at };
     }
-    case "until-merged":
-      return { type: "until-merged", branch: str(e.branch, "expires.branch", true) };
+    case "until-merged": {
+      const g = newG(root);
+      const def = hasGit(g) ? defaultBranch(g) : void 0;
+      return { type: "until-merged", branch: str(e.branch, "expires.branch", true), ...def ? { base: def.sha } : {} };
+    }
     case "until-file-gone":
       return { type: "until-file-gone", path: cleanPaths([str(e.path, "expires.path", true)], root)[0] };
     case "manual":
@@ -1889,11 +2033,16 @@ var remember = {
     if (topics.length) scope.topics = topics;
     const expires = parseExpiry(args.expires, root);
     const replaces = strList(args.replaces, "replaces") ?? [];
-    const anchors = deriveAnchors(root, textIn, paths, strList(args.anchors, "anchors"));
+    const anchors = deriveAnchors(root, textIn, paths, cleanAnchors(strList(args.anchors, "anchors"), root));
+    const waits = expires?.type === "until-merged" && branchTips(newG(root))?.has(expires.branch) === false ? expires.branch : void 0;
     const res = mutate(root, (rules) => {
       const now = (/* @__PURE__ */ new Date()).toISOString();
-      const same = rules.find((r) => r.status === "active" && norm(r.text) === norm(textIn));
+      const same = rules.find((r) => (r.status === "active" || r.status === "stale") && norm(r.text) === norm(textIn));
       if (same) {
+        if (same.status === "stale") {
+          same.status = "active";
+          delete same.ended;
+        }
         if (why) same.why = why;
         if (paths) same.scope.paths = paths;
         if (tools) same.scope.tools = tools;
@@ -1909,6 +2058,7 @@ var remember = {
         if (replaces.includes(r.id) && r.status === "active") {
           r.status = "superseded";
           r.supersededBy = id;
+          r.ended = { at: now, why: `replaced by ${id}` };
           replaced.push(r.id);
         }
       }
@@ -1934,9 +2084,11 @@ var remember = {
         true
       );
     const saved = res.rules.find((r) => r.id === res.value.id);
+    if (res.value.updated) unstale(root, saved.id);
     if (who === "failure") linkFailure(root, saved, failureCommand);
     const lines = [`${res.value.updated ? "already remembered, updated" : "remembered"} ${ruleLine(saved)}`];
     if (saved.text.includes(MARK)) lines.push("Part of it looked like a secret and was removed before saving.");
+    if (waits) lines.push(`Branch ${waits} doesn't exist yet; the rule waits for it.`);
     if (!saved.why) lines.push(`No reason recorded. If the user gives one, call update_rule with id ${saved.id} and why.`);
     if (res.value.replaced.length) lines.push(`Replaced: ${res.value.replaced.join(", ")}.`);
     if (res.value.unknown.length) lines.push(`Unknown ids, not replaced: ${res.value.unknown.join(", ")}.`);
@@ -2028,13 +2180,18 @@ var updateRule = {
     const expires = parseExpiry(args.expires, root);
     const status = args.status;
     if (status !== void 0 && status !== "active" && status !== "retired") throw new InputError("status must be active or retired");
-    const anchorsIn = strList(args.anchors, "anchors");
+    const anchorsIn = cleanAnchors(strList(args.anchors, "anchors"), root);
+    const wasStale = !!readLife(root).stale[id];
+    const named = [...anchorsIn ?? [], ...(paths ?? []).map(fixedPrefix).filter(Boolean)];
+    const missing = named.filter((x) => !existingAnchors(root, [x]).length);
     if (textIn) {
       const scrubbed = scrubDeep({ text: textIn }, contextFor(root)).text;
       if (scrubbed !== textIn && mostlySecret(scrubbed))
         return text("Nothing was changed: the new text looked like a secret, so the rule is kept as it was. Store where the secret lives instead.", true);
     }
     let blocked = false;
+    let ended = "";
+    let cleared = status === "active" || status === "retired";
     const res = mutate(root, (rules) => {
       const r = rules.find((x) => x.id === id);
       if (!r) return { rules, value: null };
@@ -2042,6 +2199,11 @@ var updateRule = {
         blocked = true;
         return { rules, value: r.id };
       }
+      if (status === "active" && r.status === "expired" && !expires && args.expires !== null) {
+        ended = r.ended?.why ?? "its condition was met";
+        return { rules, value: r.id };
+      }
+      const prevAnchors = r.anchors;
       if (textIn) r.text = textIn;
       if (why) r.why = why;
       if (KINDS.includes(args.kind)) r.kind = args.kind;
@@ -2060,6 +2222,7 @@ var updateRule = {
       else if (clear(args.anchors)) delete r.anchors;
       else if (paths || clear(args.paths)) r.anchors = deriveAnchors(root, r.text, r.scope.paths, (r.anchors ?? []).filter((a) => a.includes("#")));
       if (r.anchors && !r.anchors.length) delete r.anchors;
+      if (wasStale && !r.anchors && prevAnchors && status !== "active" && !clear(args.anchors) && !clear(args.paths)) r.anchors = prevAnchors;
       if (status === "retired") {
         r.status = "retired";
         r.ended = { at: (/* @__PURE__ */ new Date()).toISOString(), why: "retired with update_rule" };
@@ -2068,16 +2231,20 @@ var updateRule = {
         delete r.ended;
         r.anchors = r.anchors?.filter((a) => anchorMissing(root, a) === false);
         if (!r.anchors?.length) delete r.anchors;
-      } else if (r.status === "stale" && (reanchor || expires || args.expires === null) && (r.anchors ?? []).every((a) => anchorMissing(root, a) === false)) {
-        r.status = "active";
-        delete r.ended;
+      } else if (wasStale && (clear(args.paths) || clear(args.anchors) || reanchor && !!r.anchors?.length && r.anchors.every((a) => anchorMissing(root, a) === false))) {
+        cleared = true;
       }
       return { rules, value: r.id };
     });
     if (!res.value) return text(`No rule with id ${id}.`, true);
+    if (ended) return text(`Rule ${id} ended (${ended}); it would end again. To bring it back give a new expires (or expires null for none) with status active, or forget it.`, true);
     if (blocked) return text(`Rule ${id} was replaced by another; update that one.`, true);
     if (res.rejected.includes(id)) return text("Not stored: the new text looked like a secret, so the rule was removed. Store where the secret lives instead.", true);
-    return text(`updated ${ruleLine(res.rules.find((r) => r.id === id))}`);
+    if (cleared) unstale(root, id);
+    const lines = [`updated ${ruleLine(res.rules.find((r) => r.id === id))}`];
+    if (missing.length) lines.push(`Not found, so not recorded: ${missing.join(", ")}.`);
+    if (wasStale && !cleared) lines.push("Still flagged stale: none of the new paths exist. Give paths that exist, or status active to keep the rule as it is.");
+    return text(lines.join("\n"));
   }
 };
 var listRules = {
@@ -2123,11 +2290,11 @@ var checkRules = {
   description: "Re-check now whether rules have expired (a branch was merged, a file is gone, a date passed) or gone stale (a file or folder they point at no longer exists). Use it after a merge or a big move of files in the middle of a session.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   handler(_args, root) {
-    const { changes, checked } = sweep(root, { force: true });
+    const { changes, checked, notes } = sweep(root);
     const lines = changes.map((c) => `- [${c.id}] ${c.text}: ${c.from} -> ${c.to} (${c.why})`);
     const stale = load(root).rules.filter((r) => r.status === "stale").map((r) => ({ id: r.id, text: r.text, why: r.ended?.why ?? "something it points at is gone" }));
     const out = [changes.length ? `Checked ${checked} rules, changed:
-${lines.join("\n")}` : `Checked ${checked} rules: nothing changed.`, staleBlock(stale)].filter(Boolean);
+${lines.join("\n")}` : `Checked ${checked} rules: nothing changed.`, ...notes, staleBlock(stale)].filter(Boolean);
     if (changes.length) out.push("Tell the user in one short line what changed.");
     return text(out.join("\n"));
   }

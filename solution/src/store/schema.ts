@@ -15,7 +15,7 @@ export type Scope = {
 
 export type Expiry =
   | { type: "date"; at: string }
-  | { type: "until-merged"; branch: string }
+  | { type: "until-merged"; branch: string; /** default-branch sha when saved: a branch with no commits beyond it has no work yet */ base?: string }
   | { type: "until-file-gone"; path: string }
   | { type: "manual" };
 

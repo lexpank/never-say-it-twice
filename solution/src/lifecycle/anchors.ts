@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { normPath, pathsIn } from "../recall/glob.ts";
 import { relInside } from "../store/paths.ts";
+import { hasGit, lsFiles, newG } from "./git.ts";
 
 /** The fixed folder or file of a glob: "src/pages/checkout/**" -> "src/pages/checkout"; "" when there is none. */
 export function fixedPrefix(glob: string): string {
@@ -29,9 +30,18 @@ export function anchorMissing(root: string, anchor: string): boolean | undefined
   }
 }
 
-/** Anchors that are there now, so a path that never existed (a typo, a planned file) is never recorded. */
+/**
+ * Anchors that are there now, so a path that never existed (a typo, a planned file) is never recorded. In a git repo
+ * the path must also be tracked or new (not ignored): a build folder is gone after a clean or a fresh clone.
+ */
 export function existingAnchors(root: string, list: string[]): string[] {
-  return [...new Set(list)].filter((a) => anchorMissing(root, a) === false);
+  const g = newG(root);
+  const files = hasGit(g) ? lsFiles(g) : undefined;
+  const kept = (a: string) => {
+    const p = fixedPrefix(a.split("#")[0]!);
+    return !files || files.some((f) => f === p || f.startsWith(p + "/"));
+  };
+  return [...new Set(list)].filter((a) => anchorMissing(root, a) === false && kept(a));
 }
 
 /** What a new rule points at: its scope folders, and file paths written in its text, if they exist now. */

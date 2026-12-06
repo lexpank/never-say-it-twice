@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { MEMORY_GITIGNORE, memoryPaths, type MemoryPaths } from "./paths.ts";
 import { normalize, ruleProblem, sortRules, STORE_VERSION, type Rule } from "./schema.ts";
 import { withLock } from "./lock.ts";
+import { overlayStale, writeLife as writeLifeFile, type Life } from "./lifestate.ts";
 import { contextFor, mostlySecret, scrubDeep, type Redaction } from "../secrets/scrub.ts";
 import { audit } from "../util/log.ts";
 
@@ -42,9 +43,14 @@ export function readStore(paths: MemoryPaths): Loaded {
   return { rules, invalid, readOnly: false };
 }
 
+/** Rules for reading (recall, briefing, lists): with this checkout's stale flags laid over them. mutate() never sees those. */
 export function load(root: string): Loaded {
-  return readStore(memoryPaths(root));
+  const l = readStore(memoryPaths(root));
+  overlayStale(root, l.rules);
+  return l;
 }
+
+export const writeLife = (root: string, life: Life) => writeLifeFile(root, life, atomicWrite);
 
 export function ensureMemoryDir(paths: MemoryPaths): void {
   mkdirSync(paths.dir, { recursive: true });

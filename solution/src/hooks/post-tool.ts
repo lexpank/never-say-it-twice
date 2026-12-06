@@ -33,10 +33,10 @@ function markCaptured(root: string, sid: string): void {
 /** A command that moves files or changes branches: re-check the rules that point at what it touched. */
 function afterMove(payload: Parameters<Handler>[0], root: string): { context: string; user: string } | undefined {
   const cmd = (payload.tool_input as Record<string, unknown> | undefined)?.command;
-  const only = typeof cmd === "string" ? commandFilter(cmd) : undefined;
-  if (!only) return;
+  const f = typeof cmd === "string" ? commandFilter(cmd, root) : undefined;
+  if (!f) return;
   try {
-    const { changes } = sweep(root, { only });
+    const { changes } = sweep(root, f);
     if (!changes.length) return;
     const rep = report(changes);
     const stale = staleBlock(changes.filter((c) => c.to === "stale"));
@@ -46,14 +46,18 @@ function afterMove(payload: Parameters<Handler>[0], root: string): { context: st
   }
 }
 
+/** The Bash hook's own answer plus the sweep's, under the one event (a failed command can have moved files too). */
+export function withSweep(done: HookOutput | void, payload: Parameters<Handler>[0], root: string, event: string): HookOutput | void {
+  const moved = afterMove(payload, root);
+  if (!moved) return done;
+  // Both may speak: the S3 hook's context and the sweep's.
+  const ctx = [(done?.hookSpecificOutput as { additionalContext?: string } | undefined)?.additionalContext, moved.context].filter(Boolean).join("\n");
+  return { ...done, ...(ctx ? context(event, ctx) : {}), ...(moved.user ? { systemMessage: moved.user } : {}) };
+}
+
 export const postToolUse: Handler = (payload, root) => {
   if (payload.tool_name === "Bash") {
-    const done = bashDone(payload, root) as HookOutput | void;
-    const moved = afterMove(payload, root);
-    if (!moved) return done;
-    // Both may speak: the S3 hook's context and the sweep's, under the one PostToolUse event.
-    const ctx = [(done?.hookSpecificOutput as { additionalContext?: string } | undefined)?.additionalContext, moved.context].filter(Boolean).join("\n");
-    return { ...done, ...(ctx ? context("PostToolUse", ctx) : {}), ...(moved.user ? { systemMessage: moved.user } : {}) };
+    return withSweep(bashDone(payload, root) as HookOutput | void, payload, root, "PostToolUse");
   }
   if (!isOwnTool(payload.tool_name)) return;
   const toolName = payload.tool_name.slice(TOOL_PREFIX.length);
