@@ -33,13 +33,31 @@ function forbiddenPaths(text: string): string[] {
   return out;
 }
 
+const STOP = new Set("with for in on to when unless because and or but use we it this that the a an".split(" "));
+
+/** Each known program a forbid clause names, with up to 3 plain words after it ("npm run build"): a bare program only when nothing follows. */
+function programForms(text: string): string[] {
+  const out = new Set<string>();
+  for (const m of text.matchAll(FORBID)) {
+    const clause = CLAUSE.exec(text.slice(m.index + m[0].length))![0];
+    for (const w of PROGRAMS) {
+      const at = new RegExp(`(?<![\\w-])${esc(w)}(?![\\w-])((?:\\s+[a-z][\\w:-]*)*)`).exec(clause);
+      if (!at) continue;
+      const rest: string[] = [];
+      for (const x of at[1]!.trim().split(/\s+/)) if (x && !STOP.has(x) && rest.length < 3) rest.push(x); else break;
+      out.add(`(?<![\\w-])${[w, ...rest].map(esc).join("\\s+")}(?![\\w-])`);
+    }
+  }
+  return [...out];
+}
+
 function derive(root: string): Rule[] {
   const rules: Rule[] = [];
   for (const l of scan(root).lines) {
     if (!loadedAtStart(root, l.file)) continue;
     const text = l.part ?? l.text;
     const ticked = [...text.matchAll(/`([^`]+)`/g)].map((m) => esc(m[1]!));
-    const candidates = [...PROGRAMS.filter((w) => text.includes(w)).map((w) => `(?<![\\w-])${esc(w)}(?![\\w-])`), ...ticked];
+    const candidates = [...programForms(text), ...ticked];
     const paths = forbiddenPaths(text); // an edit clause naming a path is a path rule, not a command
     const found = paths.length ? [] : forbiddenCommands(text, candidates);
     // a backticked form is the precise one: its bare program word ("npm" in `npm ci`) would ban more than the line says

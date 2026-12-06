@@ -21,3 +21,13 @@ test("S11 U1 a clause ends at a dash, a colon or a bracket", () => {
   assert.deepEqual(scope("Avoid npm: use pnpm"), [{ commands: [nre("npm")] }]);
   assert.deepEqual(scope("Never `./deploy.sh` (it skips migrations)"), [{ commands: ["\\./deploy\\.sh"] }]);
 });
+
+test("S11 U2 a program word keeps its subcommand", () => {
+  const line = "Don't use npm run build, use make build";
+  assert.deepEqual(scope(line), [{ commands: ["(?<![\\w-])npm\\s+run\\s+build(?![\\w-])"] }]);
+  assert.ok(bash(line, "npm run build"));
+  assert.ok(!bash(line, "npm install"));
+  assert.deepEqual(scope("Never npm install in packages/"), [{ commands: ["(?<![\\w-])npm\\s+install(?![\\w-])"] }]);
+  assert.deepEqual(scope("Never use npm"), [{ commands: [nre("npm")] }]);
+  assert.deepEqual(scope("Don't run jest with --watch"), [{ commands: [nre("jest")] }]);
+});

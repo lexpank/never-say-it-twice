@@ -2084,13 +2084,29 @@ function forbiddenPaths(text3) {
   }
   return out;
 }
+var STOP2 = new Set("with for in on to when unless because and or but use we it this that the a an".split(" "));
+function programForms(text3) {
+  const out = /* @__PURE__ */ new Set();
+  for (const m2 of text3.matchAll(FORBID)) {
+    const clause = CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0];
+    for (const w of PROGRAMS) {
+      const at2 = new RegExp(`(?<![\\w-])${esc(w)}(?![\\w-])((?:\\s+[a-z][\\w:-]*)*)`).exec(clause);
+      if (!at2) continue;
+      const rest = [];
+      for (const x of at2[1].trim().split(/\s+/)) if (x && !STOP2.has(x) && rest.length < 3) rest.push(x);
+      else break;
+      out.add(`(?<![\\w-])${[w, ...rest].map(esc).join("\\s+")}(?![\\w-])`);
+    }
+  }
+  return [...out];
+}
 function derive(root) {
   const rules = [];
   for (const l of scan(root).lines) {
     if (!loadedAtStart(root, l.file)) continue;
     const text3 = l.part ?? l.text;
     const ticked = [...text3.matchAll(/`([^`]+)`/g)].map((m2) => esc(m2[1]));
-    const candidates = [...PROGRAMS.filter((w) => text3.includes(w)).map((w) => `(?<![\\w-])${esc(w)}(?![\\w-])`), ...ticked];
+    const candidates = [...programForms(text3), ...ticked];
     const paths = forbiddenPaths(text3);
     const found = paths.length ? [] : forbiddenCommands(text3, candidates);
     const commands = found.filter((c) => ticked.includes(c) || !found.some((t) => ticked.includes(t) && new RegExp(c).test(t)));
