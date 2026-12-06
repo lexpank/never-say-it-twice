@@ -33,7 +33,11 @@ export function markShown(root: string, payload: HookPayload, ids: string[], cha
     updateSession(root, payload.session_id ?? "unknown", (s) => {
       for (const id of ids) {
         if (channel === "talk") (s.surfaced[agent] ??= {})[id] = s.epoch;
-        else (s.acted[agent] ??= {})[id] = { epoch: s.epoch, call: s.calls[agent] ?? 0 };
+        else {
+          const call = s.calls[agent] ?? 0;
+          const prev = (s.acted[agent] ??= {})[id];
+          s.acted[agent][id] = { epoch: s.epoch, call, since: prev?.epoch === s.epoch ? (prev.since ?? prev.call) : call };
+        }
       }
     });
   } catch {

@@ -12,7 +12,8 @@ export type Signal = "strong" | "weak" | null;
 export type Turn = { signal: Signal; snippet?: string; captured: boolean };
 /** "talk": the briefing and prompt-time recall. "action": PreToolUse, just before a tool touches something. */
 export type Channel = "talk" | "action";
-export type ActionShown = { epoch: number; call: number };
+/** since: the call of the first showing in this epoch, so a showing in the same call as an action is told apart from an earlier one. */
+export type ActionShown = { epoch: number; call: number; since?: number };
 /** A failed Bash command, as remembered for pairing with what worked next. */
 export type FailedCommand = {
   /** Scrubbed. */
@@ -42,6 +43,10 @@ export type SessionState = {
   failures: Record<string, FailedCommand[]>;
   /** "epoch:agent:sig" of repeated failures already pointed out in this session */
   noted: string[];
+  /** ruleId -> a one-time pass the user agreed to (allow_once), not yet used */
+  once: Record<string, { at: string; reason: string }>;
+  /** "agent:ruleId" -> the tool call that used a pass, so its PostToolUse does not count as a violation */
+  passed: Record<string, number>;
   turn: Turn;
 };
 
@@ -59,7 +64,7 @@ function fileFor(root: string, sessionId: string): string {
   return join(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
 }
 
-const empty = (): SessionState => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], turn: { signal: null, captured: false } });
+const empty = (): SessionState => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], once: {}, passed: {}, turn: { signal: null, captured: false } });
 
 export function readSession(root: string, sessionId: string): SessionState {
   try {

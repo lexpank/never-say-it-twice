@@ -7,6 +7,7 @@ import { isInstructionFile, parseLines } from "../curate/claudemd.ts";
 import { relInside } from "../store/paths.ts";
 import { bashDone } from "./bash.ts";
 import { afterEdit } from "../curate/report.ts";
+import { recordViolations } from "../enforce/violations.ts";
 import { commandFilter, report, staleBlock, sweep } from "../lifecycle/sweep.ts";
 
 /** The text of an MCP tool response, whatever shape Claude Code hands it to us in. */
@@ -75,6 +76,11 @@ function replacedNote(root: string, sid: string, input: Record<string, unknown>)
 }
 
 export const postToolUse: Handler = (payload, root) => {
+  const out = afterTool(payload, root);
+  return isOwnTool(payload.tool_name) ? out : mergeOutputs("PostToolUse", out, recordViolations(root, payload));
+};
+
+function afterTool(payload: Parameters<Handler>[0], root: string): HookOutput | void {
   if (payload.tool_name === "Bash") {
     return withSweep(bashDone(payload, root) as HookOutput | void, payload, root, "PostToolUse");
   }
@@ -118,4 +124,4 @@ export const postToolUse: Handler = (payload, root) => {
     return { systemMessage: `🗑 forgot: ${forgot[2]}` };
   }
   return;
-};
+}

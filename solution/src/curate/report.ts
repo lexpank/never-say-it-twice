@@ -7,7 +7,7 @@ import { compare, NEG_LINE, prep, type Kind, type Prep } from "./compare.ts";
 import { isInstructionFile, MAX_LINES, parseLines, readCache, scan, updateCache, type Line } from "./claudemd.ts";
 import { load, mutate } from "../store/store.ts";
 import type { Rule } from "../store/schema.ts";
-import { readStats } from "../state/stats.ts";
+import { readStats, violationCount } from "../state/stats.ts";
 import { contextFor, scrub, type ScrubContext } from "../secrets/scrub.ts";
 import { pathsIn } from "../recall/glob.ts";
 import { anchorMissing, fixedPrefix } from "../lifecycle/anchors.ts";
@@ -211,7 +211,7 @@ function analyze(root: string): Analysis {
   const from = Date.parse(since ?? "") || Date.now();
   const stats = readStats(root);
   const retire = rules
-    .filter((r) => r.status === "active" && (r.scope.paths?.length || r.scope.commands?.length) && (stats[r.id]?.surfaced ?? 0) === 0 && !stats[r.id]?.violations)
+    .filter((r) => r.status === "active" && (r.scope.paths?.length || r.scope.commands?.length) && (stats[r.id]?.surfaced ?? 0) === 0 && !violationCount(stats[r.id]))
     .map((r) => ({ r, days: Math.floor((Date.now() - Math.max(Date.parse(r.when), from)) / DAY) }))
     .filter((x) => x.days >= RETIRE_AFTER_DAYS);
   return { files: files.length, lines: lines.length, pairs, stale, scoped, temp: lines.filter((l) => TEMP.test(l.text)), retire };

@@ -21,8 +21,9 @@ export type Expiry =
 
 // Per-use counters (how often a rule was surfaced or broken) are NOT part of a rule: they live in the
 // gitignored state/ folder, so rules.json only changes when the knowledge changes.
+/** match: the forbidden action. Left out, it is derived from the rule (enforce/match.ts). */
 export type Enforce = {
-  match: { tool?: string; path?: string; command?: string };
+  match?: { tools?: string[]; paths?: string[]; commands?: string[] };
   mode: "remind" | "block";
 };
 
@@ -76,7 +77,7 @@ export function ruleProblem(r: unknown): string | null {
   if (!optStrArr(r.anchors) || !optStrArr(r.supersedes)) return "bad anchors/supersedes";
   if (r.enforce !== undefined) {
     const e = r.enforce;
-    if (!isObj(e) || !isObj(e.match) || (e.mode !== "remind" && e.mode !== "block")) return "bad enforce";
+    if (!isObj(e) || (e.match !== undefined && !isObj(e.match)) || (e.mode !== "remind" && e.mode !== "block")) return "bad enforce";
   }
   return null;
 }
