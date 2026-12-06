@@ -57,16 +57,27 @@ function programForms(text: string): string[] {
 }
 
 /** Well-known rules with an exact form, tried before the generic reading. A plain `git push` on main can't be told from the command alone: left out. */
+const FORCE = String.raw`\b(?:never|don'?t|do not|no)\b.{0,20}\bforce[- ]?push`;
+const PUSH_FLAG = String.raw`git\s+push\b(?=(?:\s+\S+)*\s+(?:-f|--force|--force-with-lease)(?![\w-]))`;
 const TEMPLATES: { test: RegExp; commands?: string[]; paths?: string[] }[] = [
-  { test: /\b(?:never|don'?t|do not)\b.{0,30}\bpush\b.{0,30}\b(?:to|into|on)\s+(?:main|master)\b/i, commands: ["git\\s+push(?:\\s+\\S+)*\\s+(?:origin\\s+)?(?:main|master)\\b", "git\\s+push(?:\\s+\\S+)*\\s+\\S*:(?:main|master)\\b"] },
-  { test: /\b(?:never|don'?t|do not|no)\b.{0,20}\bforce[- ]?push/i, commands: ["git\\s+push\\b.*\\s(?:-f|--force(?:-with-lease)?)\\b"] },
-  { test: /\b(?:never|don'?t|do not|no)\b.{0,15}\b(?:use|run)?\s*sudo\b/i, commands: ["(?<![\\w-])sudo(?![\\w-])"] },
-  { test: /\b(?:never|don'?t|do not)\b.{0,20}\bcommit\b.{0,20}\.env\b/i, paths: [".env", ".env.*"] },
+  { test: /\b(?:never|don'?t|do not)\b.{0,30}(?<!\bforce[- ]?)\bpush\b.{0,30}\b(?:to|into|on)\s+(?:main|master)\b/i, commands: ["git\\s+push(?:\\s+\\S+)*\\s+(?:origin\\s+)?(?:main|master)(?=\\s|$)", "git\\s+push(?:\\s+\\S+)*\\s+\\S*:(?:main|master)(?=\\s|$)"] },
+  // force push to main: one form needing both; no main named: any force push, unless a qualifier ("shared", "protected") says which branches
+  { test: new RegExp(`${FORCE}.{0,30}\\b(?:main|master)\\b`, "i"), commands: [`${PUSH_FLAG}.*\\s(?:\\S*:)?(?:main|master)(?=\\s|$)`] },
+  { test: new RegExp(`^(?!.*\\b(?:main|master|shared|protected|others?)\\b).*${FORCE}`, "i"), commands: ["git\\s+push\\b.*\\s(?:-f|--force|--force-with-lease)(?![\\w-])"] },
+  { test: /\b(?:never|don'?t|do not|no)\s+(?:use\s+|run\s+)?sudo\b(?!\s+(?:needed|required|for|with))/i, commands: ["(?<![\\w-])sudo(?![\\w-])"] },
+  { test: /\b(?:never|don'?t|do not)\b.{0,20}\bcommit\b.{0,20}\.env\b/i, paths: [".env", ".env.{local,production,development,test,staging,prod,dev}", ".env.*.local"] },
 ];
+
+/** The templates a line matches, unless the clause after the match makes it a condition ("push to main without a review"). */
+const templates = (text: string) =>
+  TEMPLATES.filter((x) => {
+    const m = x.test.exec(text);
+    return m && !inverted(CLAUSE.exec(text.slice(m.index + m[0].length))![0]);
+  });
 
 /** What a line forbids: a template's form, or the generic reading of its forbid clauses. */
 function forbidden(text: string): { commands: string[]; paths: string[]; vcs: boolean; tpl?: boolean } {
-  const t = TEMPLATES.filter((x) => x.test.test(text));
+  const t = templates(text);
   if (t.length) {
     const paths = t.flatMap((x) => x.paths ?? []);
     return { commands: t.flatMap((x) => x.commands ?? []), paths, vcs: paths.length > 0, tpl: true };

@@ -2117,14 +2117,22 @@ function programForms(text3) {
   }
   return [...out];
 }
+var FORCE = String.raw`\b(?:never|don'?t|do not|no)\b.{0,20}\bforce[- ]?push`;
+var PUSH_FLAG = String.raw`git\s+push\b(?=(?:\s+\S+)*\s+(?:-f|--force|--force-with-lease)(?![\w-]))`;
 var TEMPLATES = [
-  { test: /\b(?:never|don'?t|do not)\b.{0,30}\bpush\b.{0,30}\b(?:to|into|on)\s+(?:main|master)\b/i, commands: ["git\\s+push(?:\\s+\\S+)*\\s+(?:origin\\s+)?(?:main|master)\\b", "git\\s+push(?:\\s+\\S+)*\\s+\\S*:(?:main|master)\\b"] },
-  { test: /\b(?:never|don'?t|do not|no)\b.{0,20}\bforce[- ]?push/i, commands: ["git\\s+push\\b.*\\s(?:-f|--force(?:-with-lease)?)\\b"] },
-  { test: /\b(?:never|don'?t|do not|no)\b.{0,15}\b(?:use|run)?\s*sudo\b/i, commands: ["(?<![\\w-])sudo(?![\\w-])"] },
-  { test: /\b(?:never|don'?t|do not)\b.{0,20}\bcommit\b.{0,20}\.env\b/i, paths: [".env", ".env.*"] }
+  { test: /\b(?:never|don'?t|do not)\b.{0,30}(?<!\bforce[- ]?)\bpush\b.{0,30}\b(?:to|into|on)\s+(?:main|master)\b/i, commands: ["git\\s+push(?:\\s+\\S+)*\\s+(?:origin\\s+)?(?:main|master)(?=\\s|$)", "git\\s+push(?:\\s+\\S+)*\\s+\\S*:(?:main|master)(?=\\s|$)"] },
+  // force push to main: one form needing both; no main named: any force push, unless a qualifier ("shared", "protected") says which branches
+  { test: new RegExp(`${FORCE}.{0,30}\\b(?:main|master)\\b`, "i"), commands: [`${PUSH_FLAG}.*\\s(?:\\S*:)?(?:main|master)(?=\\s|$)`] },
+  { test: new RegExp(`^(?!.*\\b(?:main|master|shared|protected|others?)\\b).*${FORCE}`, "i"), commands: ["git\\s+push\\b.*\\s(?:-f|--force|--force-with-lease)(?![\\w-])"] },
+  { test: /\b(?:never|don'?t|do not|no)\s+(?:use\s+|run\s+)?sudo\b(?!\s+(?:needed|required|for|with))/i, commands: ["(?<![\\w-])sudo(?![\\w-])"] },
+  { test: /\b(?:never|don'?t|do not)\b.{0,20}\bcommit\b.{0,20}\.env\b/i, paths: [".env", ".env.{local,production,development,test,staging,prod,dev}", ".env.*.local"] }
 ];
+var templates = (text3) => TEMPLATES.filter((x) => {
+  const m2 = x.test.exec(text3);
+  return m2 && !inverted(CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0]);
+});
 function forbidden(text3) {
-  const t = TEMPLATES.filter((x) => x.test.test(text3));
+  const t = templates(text3);
   if (t.length) {
     const paths2 = t.flatMap((x) => x.paths ?? []);
     return { commands: t.flatMap((x) => x.commands ?? []), paths: paths2, vcs: paths2.length > 0, tpl: true };

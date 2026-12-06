@@ -29,3 +29,42 @@ test("S11.1 K11 the value of git commit -m/-F is not a file", () => {
   assert.ok(!bash(env, "git commit -F .env"));
   assert.ok(bash(env, "git commit -m x .env"));
 });
+
+test("S11.1 K2 the .env template spares example files; a without-clause makes no rule", () => {
+  const env = "Never commit .env files";
+  for (const c of ["git add .env.example", "git add .env.sample", "git add .env.template", "git add .env.dist"]) assert.ok(!bash(env, c), c);
+  assert.ok(bash(env, "git add .env.production"));
+  assert.equal(derive("never commit .env.example changes without updating docs").length, 0);
+});
+
+test("S11.1 K3 the sudo template needs a ban on sudo itself", () => {
+  for (const l of ["Do not run npm with sudo", "You don't need sudo for npm", "No sudo needed for docker"]) assert.ok(!bash(l, "sudo ls"), l);
+  assert.ok(bash("Never run sudo", "sudo ls"));
+  assert.ok(bash("No sudo", "sudo ls"));
+});
+
+test("S11.1 K4 force push to main is one combined form; a qualifier makes no template", () => {
+  const l = "Never force push to main";
+  assert.ok(!bash(l, "git push -f origin feature"));
+  assert.ok(!bash(l, "git push origin main"));
+  assert.ok(bash(l, "git push -f origin main"));
+  assert.ok(bash(l, "git push origin main --force"));
+  assert.ok(bash(l, "git push --force-with-lease origin HEAD:master"));
+  assert.ok(!bash("Don't force push shared branches", "git push --force-with-lease origin mine"));
+  assert.ok(!bash("Don't force push", "git push --force-if-includes origin x"));
+  assert.ok(bash("Don't force push", "git push --force origin x"));
+});
+
+test("S11.1 K5 push-to-main needs main as a whole word", () => {
+  const l = "Never push directly to main";
+  assert.ok(!bash(l, "git push -u origin main-hotfix"));
+  assert.ok(!bash(l, "git push origin main:feature"));
+  assert.ok(bash(l, "git push origin main"));
+  assert.ok(bash(l, "git push origin HEAD:main"));
+});
+
+test("S11.1 K6 a template is skipped when the clause is inverted", () => {
+  const l = "Never push to main without a review";
+  assert.equal(derive(l).length, 0);
+  assert.ok(!bash(l, "git push origin main"));
+});
