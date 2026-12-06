@@ -4,6 +4,7 @@ import { isOwnTool, TOOL_PREFIX } from "./names.ts";
 import { updateStats } from "../state/stats.ts";
 import { updateSession } from "../state/session.ts";
 import { bashDone } from "./bash.ts";
+import { afterEdit } from "../curate/report.ts";
 import { commandFilter, report, staleBlock, sweep } from "../lifecycle/sweep.ts";
 
 /** The text of an MCP tool response, whatever shape Claude Code hands it to us in. */
@@ -58,6 +59,13 @@ export function withSweep(done: HookOutput | void, payload: Parameters<Handler>[
 export const postToolUse: Handler = (payload, root) => {
   if (payload.tool_name === "Bash") {
     return withSweep(bashDone(payload, root) as HookOutput | void, payload, root, "PostToolUse");
+  }
+  if (payload.tool_name === "Edit" || payload.tool_name === "Write" || payload.tool_name === "MultiEdit") {
+    try {
+      return afterEdit(root, (payload.tool_input ?? {}) as Record<string, unknown>);
+    } catch {
+      return; // a re-check must not hide the edit's own result
+    }
   }
   if (!isOwnTool(payload.tool_name)) return;
   const toolName = payload.tool_name.slice(TOOL_PREFIX.length);

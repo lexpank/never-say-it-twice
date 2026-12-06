@@ -7,6 +7,7 @@ import type { Rule } from "../store/schema.ts";
 import { cleanupSessions, updateSession } from "../state/session.ts";
 import { markShown, ruleBlock } from "./recall.ts";
 import { tool } from "./names.ts";
+import { hint, prune } from "../curate/report.ts";
 import { report, staleBlock, sweep, type Change } from "../lifecycle/sweep.ts";
 
 const MAX_BRIEF = 12;
@@ -36,6 +37,11 @@ export const sessionStart: Handler = (payload, root) => {
     } catch {
       /* a failed sweep must not cost the briefing */
     }
+    try {
+      prune(root);
+    } catch {
+      /* pruned next time */
+    }
   }
   const store = load(root);
   if (store.readOnly) {
@@ -58,7 +64,15 @@ export const sessionStart: Handler = (payload, root) => {
       /* told again next time */
     }
   }
-  const notes = [...rep.claude, ...lost, stale].filter(Boolean);
+  let tidy = "";
+  if (payload.source !== "compact" && payload.source !== "clear") {
+    try {
+      tidy = hint(root);
+    } catch {
+      /* a hint is optional */
+    }
+  }
+  const notes = [...rep.claude, ...lost, stale, tidy].filter(Boolean);
   const finish = (lines: string[]) => ({ ...context("SessionStart", [...lines, ...notes].join("\n")), ...(rep.user.length ? { systemMessage: rep.user.join("\n") } : {}) });
   if (live.length === 0) {
     // Nothing to brief, but Claude should know there is a memory to feed.
