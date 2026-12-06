@@ -6,7 +6,7 @@ import type { Rule } from "../store/schema.ts";
 import { readCache, scan, updateCache } from "../curate/claudemd.ts";
 import { loadedAtStart } from "../curate/report.ts";
 import { compare, prep } from "../curate/compare.ts";
-import { FORBID, forbiddenCommands } from "./match.ts";
+import { FORBID, forbiddenCommands, inverted } from "./match.ts";
 
 // "go" and "make" are left out: they are everyday words, so only a backticked form counts for them.
 const PROGRAMS = "npm yarn pnpm bun npx pip pip3 pipenv poetry uv conda jest vitest mocha pytest docker podman docker-compose make cargo go gradle mvn".split(" ").filter((w) => w !== "go" && w !== "make");
@@ -17,7 +17,7 @@ function forbiddenPaths(text: string): string[] {
   const out: string[] = [];
   for (const m of text.matchAll(FORBID)) {
     const clause = /^(?:[^;,\n.]|\.(?=\S))*/.exec(text.slice(m.index + m[0].length))![0];
-    if (!/\b(?:edit|touch|modify|change|write|commit to)\b/i.test(clause)) continue;
+    if (inverted(clause) || !/\b(?:edit|touch|modify|change|write|commit to)\b/i.test(clause)) continue;
     for (const t of clause.match(/`[^`\s]+`|[\w@.~-]+\/[\w@.~\-/*]*|[\w-]+\.[a-z0-9]{1,5}\b/g) ?? []) {
       const p = t.replace(/`/g, "");
       if (!p.includes("/") && !/\.\w{1,5}$/.test(p)) continue;
@@ -35,9 +35,12 @@ function derive(root: string): Rule[] {
   for (const l of scan(root).lines) {
     if (!loadedAtStart(root, l.file)) continue;
     const text = l.part ?? l.text;
-    const candidates = [...PROGRAMS.filter((w) => text.includes(w)).map((w) => `\\b${esc(w)}\\b`), ...[...text.matchAll(/`([^`]+)`/g)].map((m) => esc(m[1]!))];
+    const ticked = [...text.matchAll(/`([^`]+)`/g)].map((m) => esc(m[1]!));
+    const candidates = [...PROGRAMS.filter((w) => text.includes(w)).map((w) => `(?<![\\w-])${esc(w)}(?![\\w-])`), ...ticked];
     const paths = forbiddenPaths(text); // an edit clause naming a path is a path rule, not a command
-    const commands = paths.length ? [] : forbiddenCommands(text, candidates);
+    const found = paths.length ? [] : forbiddenCommands(text, candidates);
+    // a backticked form is the precise one: its bare program word ("npm" in `npm ci`) would ban more than the line says
+    const commands = found.filter((c) => ticked.includes(c) || !found.some((t) => ticked.includes(t) && new RegExp(c).test(t)));
     if (!commands.length && !paths.length) continue;
     let when = new Date(0).toISOString();
     try {

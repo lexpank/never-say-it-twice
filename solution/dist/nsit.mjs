@@ -1846,8 +1846,8 @@ var STRONG = [
 var HABIT = [
   /\bwe (?:use|run|deploy|ship|target|write)\b/i,
   /\bwe(?:'|’)re on\b|\bwe are on\b/i,
-  /\b(?:goes|go|live|lives|belongs?) (?:next to|under|in [\w.-]*[/.][\w.-]+)/i,
-  // "lives in config/app.yaml", not "goes in the header"
+  /\b(?:goes|go|live|lives|belongs?) (?:next to|under|in [\w.-]*[/.][\w.-]*|in .{0,30} next to)/i,
+  // "lives in config/", "lives in config/app.yaml", not "goes in the header"
   /\bin (?:this|our) (?:project|repo|repository|codebase|team)\b(?!['’]s)/i,
   /\bmake sure (?:to|you|that|we)\b/i
 ];
@@ -1909,13 +1909,14 @@ var regex = (p) => {
     return /(?!)/;
   }
 };
+var inverted = (clause) => /^\s*(?:ever\s+)?(?:forget|skip|miss|omit)\b/i.test(clause) || /\b(?:without|outside|other than|unless|except)\b/i.test(clause);
 function forbiddenCommands(text3, commands) {
   return commands.filter((p) => {
     const re = regex(p);
     return [...text3.matchAll(FORBID)].some((m2) => {
       const from = m2.index + m2[0].length;
       const clause = /^[^.;,\n]*/.exec(text3.slice(from))[0];
-      return re.test(clause.trim()) && !re.test(text3.slice(0, from) + text3.slice(from + clause.length));
+      return !inverted(clause) && re.test(clause.trim()) && !re.test(text3.slice(0, from) + text3.slice(from + clause.length));
     });
   });
 }
@@ -2064,7 +2065,7 @@ function forbiddenPaths(text3) {
   const out = [];
   for (const m2 of text3.matchAll(FORBID)) {
     const clause = /^(?:[^;,\n.]|\.(?=\S))*/.exec(text3.slice(m2.index + m2[0].length))[0];
-    if (!/\b(?:edit|touch|modify|change|write|commit to)\b/i.test(clause)) continue;
+    if (inverted(clause) || !/\b(?:edit|touch|modify|change|write|commit to)\b/i.test(clause)) continue;
     for (const t of clause.match(/`[^`\s]+`|[\w@.~-]+\/[\w@.~\-/*]*|[\w-]+\.[a-z0-9]{1,5}\b/g) ?? []) {
       const p = t.replace(/`/g, "");
       if (!p.includes("/") && !/\.\w{1,5}$/.test(p)) continue;
@@ -2081,9 +2082,11 @@ function derive(root) {
   for (const l of scan(root).lines) {
     if (!loadedAtStart(root, l.file)) continue;
     const text3 = l.part ?? l.text;
-    const candidates = [...PROGRAMS.filter((w) => text3.includes(w)).map((w) => `\\b${esc(w)}\\b`), ...[...text3.matchAll(/`([^`]+)`/g)].map((m2) => esc(m2[1]))];
+    const ticked = [...text3.matchAll(/`([^`]+)`/g)].map((m2) => esc(m2[1]));
+    const candidates = [...PROGRAMS.filter((w) => text3.includes(w)).map((w) => `(?<![\\w-])${esc(w)}(?![\\w-])`), ...ticked];
     const paths = forbiddenPaths(text3);
-    const commands = paths.length ? [] : forbiddenCommands(text3, candidates);
+    const found = paths.length ? [] : forbiddenCommands(text3, candidates);
+    const commands = found.filter((c) => ticked.includes(c) || !found.some((t) => ticked.includes(t) && new RegExp(c).test(t)));
     if (!commands.length && !paths.length) continue;
     let when = (/* @__PURE__ */ new Date(0)).toISOString();
     try {
@@ -2445,7 +2448,7 @@ function recordViolations(root, payload, failed2 = false) {
     const broken = updateSession(root, sid, (s) => {
       const p = s.pending[id];
       delete s.pending[id];
-      if (!failed2) s.turn.ran = [...s.turn.ran ?? [], ...hit.map((r) => r.id)].slice(-10);
+      if (!failed2) s.turn.ran = [...s.turn.ran ?? [], ...hit.map((r) => r.id).filter((x) => !p?.passed.includes(x))].slice(-10);
       if (!p) return [];
       for (const rid of p.showing) (s.delivered[agent] ??= {})[rid] = s.epoch;
       const mine = hit.filter((r) => p.shown.includes(r.id) && !p.passed.includes(r.id) && !s.turn.broken.includes(r.id));
@@ -2462,13 +2465,12 @@ function recordViolations(root, payload, failed2 = false) {
 }
 
 // src/hooks/prompt.ts
-var CORRECTION = /^\s*(no\b|stop\b|don'?t\b|i (told|said|asked) you|i said|we don'?t|why did you|you (used|ran)|again\b|not \w+[,!]? (use|run))|\b(i told you|i said|we said|as i said|again!?)\b/i;
+var CORRECTION = /^\s*(no,|stop using\b|don'?t use\b|i (told|said|asked) you|i said|we don'?t|why did you|you (used|ran)|not \w+[,!]? (use|run))|\b(i told you|we said)\b/i;
 function corrected(prompt, last, rules) {
   if (!last.ran?.length || !CORRECTION.test(prompt)) return [];
   const ran = rules.filter((r) => isLive(r) && last.ran.includes(r.id) && !last.broken.includes(r.id));
   const w = words(prompt);
-  const named = ran.filter((r) => [...words(r.text)].some((x) => w.has(x)));
-  return ran.length === 1 ? ran : named;
+  return ran.filter((r) => [...words(r.text)].some((x) => w.has(x)));
 }
 var NUDGE = `never-say-it-twice: if this message sets a lasting rule or decision, save it with ${tool("remember")} (narrowest scope; "until \u2026" goes in expires; include why). Also when you edit CLAUDE.md. Ignore if it only concerns this task.`;
 var userPromptSubmit = (payload, root) => {
@@ -3117,6 +3119,16 @@ var forget = {
     const id = str(args.id, "id");
     const query = str(args.query, "query");
     if (!id && !query) throw new InputError("give an id or a query");
+    if (id?.startsWith("md_")) {
+      const r = mutate(root, (rules) => {
+        const md = rules.find((x) => x.id === id) ?? mdRules(root, rules).find((x) => x.id === id);
+        if (!md) return { rules, value: void 0 };
+        return { rules: [...rules.filter((x) => x.id !== id), { ...md, status: "retired" }], value: md };
+      }).value;
+      if (!r) return text2(`No rule matches ${id}.`, true);
+      updateStats(root, (s) => void (s[id] && delete s[id].violations));
+      return text2(`retired [${id}] ${r.text}. It comes from CLAUDE.md, so it stays there: delete the line to remove it for good.`);
+    }
     const res = mutate(root, (rules) => {
       let hits3;
       if (id) hits3 = rules.filter((r) => r.id === id);

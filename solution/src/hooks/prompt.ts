@@ -11,15 +11,14 @@ import { words } from "../recall/topics.ts";
 import { mdRules } from "../enforce/mdrules.ts";
 import { countBreaks } from "../enforce/violations.ts";
 
-const CORRECTION = /^\s*(no\b|stop\b|don'?t\b|i (told|said|asked) you|i said|we don'?t|why did you|you (used|ran)|again\b|not \w+[,!]? (use|run))|\b(i told you|i said|we said|as i said|again!?)\b/i;
+const CORRECTION = /^\s*(no,|stop using\b|don'?t use\b|i (told|said|asked) you|i said|we don'?t|why did you|you (used|ran)|not \w+[,!]? (use|run))|\b(i told you|we said)\b/i;
 
 /** A user correction right after an action that hit a rule: the live rules of the last turn's actions it is about, not yet counted that turn. */
-function corrected(prompt: string, last: { ran?: string[]; broken: string[] }, rules: Rule[]): Rule[] {
+export function corrected(prompt: string, last: { ran?: string[]; broken: string[] }, rules: Rule[]): Rule[] {
   if (!last.ran?.length || !CORRECTION.test(prompt)) return [];
   const ran = rules.filter((r) => isLive(r) && last.ran!.includes(r.id) && !last.broken.includes(r.id));
   const w = words(prompt);
-  const named = ran.filter((r) => [...words(r.text)].some((x) => w.has(x)));
-  return ran.length === 1 ? ran : named;
+  return ran.filter((r) => [...words(r.text)].some((x) => w.has(x)));
 }
 
 export const NUDGE = `never-say-it-twice: if this message sets a lasting rule or decision, save it with ${tool("remember")} (narrowest scope; "until …" goes in expires; include why). Also when you edit CLAUDE.md. Ignore if it only concerns this task.`;

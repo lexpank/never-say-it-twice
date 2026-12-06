@@ -1,0 +1,102 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { forbiddenCommands, hits } from "../src/enforce/match.ts";
+import { mdRules } from "../src/enforce/mdrules.ts";
+import { corrected } from "../src/hooks/prompt.ts";
+import { detect } from "../src/capture/phrases.ts";
+import { TOOLS, runTool } from "../src/mcp/tools.ts";
+import { load, mutate } from "../src/store/store.ts";
+import { readStats, violationCount } from "../src/state/stats.ts";
+import { rule, tempProject } from "./helpers/project.ts";
+import { runHook } from "./helpers/run.ts";
+
+const call = (name: string, args: Record<string, unknown>, root: string) => {
+  const r = runTool(TOOLS.find((t) => t.name === name)!, args, root);
+  return { text: r.content[0]!.text, isError: !!r.isError };
+};
+const project = (md: string) => {
+  const root = tempProject();
+  writeFileSync(join(root, "CLAUDE.md"), md);
+  return root;
+};
+const derived = (md: string) => mdRules(project(md), []).map((r) => r.scope);
+
+test("S9.1 F1/F4 'do X' lines do not ban X", () => {
+  const npm = ["(?<![\\w-])npm(?![\\w-])"];
+  const pnpm = ["\\bpnpm\\b"];
+  assert.deepEqual(forbiddenCommands("Don't forget to run `pnpm lint`", ["pnpm lint"]), []);
+  assert.deepEqual(forbiddenCommands("Don't ever forget to run `pnpm lint`", ["pnpm lint"]), []);
+  assert.deepEqual(forbiddenCommands("Never skip `npm test`", ["npm test"]), []);
+  assert.deepEqual(forbiddenCommands("Don't push without running `npm test`", ["npm test"]), []);
+  assert.deepEqual(forbiddenCommands("Don't commit without running pytest", ["\\bpytest\\b"]), []);
+  assert.deepEqual(forbiddenCommands("Never ship unless npm test passes", npm), []);
+  assert.deepEqual(forbiddenCommands("Use pnpm, never npm", [...npm, ...pnpm]), npm);
+  assert.deepEqual(derived("- Don't forget to run `pnpm lint`\n"), []);
+  assert.deepEqual(derived("- Don't commit without running pytest\n"), []);
+  assert.deepEqual(derived("- Never skip `npm test`\n"), []);
+  assert.deepEqual(derived("- Don't touch anything outside src/\n"), []);
+  assert.deepEqual(derived("- Don't change src/api/ without updating docs\n"), []);
+  assert.deepEqual(derived("- Use pnpm, never npm\n"), [{ commands: ["(?<![\\w-])npm(?![\\w-])"] }]);
+});
+
+test("S9.1 F1 a bare program word loses to a backticked form in the same clause", () => {
+  assert.deepEqual(derived("- Never run `npm ci` in CI\n"), [{ commands: ["npm ci"] }]);
+});
+
+test("S9.1 F5 docker-compose is not docker", () => {
+  const [r] = mdRules(project("- Never use docker\n"), []);
+  assert.ok(hits(r!, { tool: "Bash", command: "docker ps" }));
+  assert.ok(!hits(r!, { tool: "Bash", command: "docker-compose up" }));
+  assert.deepEqual(derived("- Avoid docker-compose up without --build\n"), []);
+});
+
+test("S9.1 F2 forget on a CLAUDE.md rule retires it for good", () => {
+  const root = project("- Never use npm; use pnpm.\n");
+  const [v] = mdRules(root, []);
+  mutate(root, (rules) => ({ rules: [...rules, { ...v!, enforce: { mode: "block" } }], value: 0 }));
+  const r = call("forget", { id: v!.id }, root);
+  assert.match(r.text, /CLAUDE\.md/);
+  assert.equal(load(root).rules.find((x) => x.id === v!.id)?.status, "retired");
+  assert.equal(mdRules(root, load(root).rules).length, 0);
+  // never stored: forget still hides it
+  const root2 = project("- Never use npm; use pnpm.\n");
+  const [v2] = mdRules(root2, []);
+  assert.ok(!call("forget", { id: v2!.id }, root2).isError);
+  assert.equal(mdRules(root2, load(root2).rules).length, 0);
+});
+
+test("S9.1 F3 a phrase that is not a correction counts nothing", () => {
+  const r = rule({ id: "r_n", kind: "constraint", text: "Use pnpm, not npm", scope: { commands: ["(?<![\\w-])npm(?![\\w-])"] } });
+  const last = { ran: ["r_n"], broken: [] as string[] };
+  for (const p of ["No problem, thanks", "No worries", "don't worry about it", "don't forget to add a test", "stop, let me think", "Try again", "do it again", "as I said in the README, it is fine", "I told you the build is slow"]) {
+    assert.deepEqual(corrected(p, last, [r]), [], p);
+  }
+  assert.equal(corrected("I told you not to use npm", last, [r]).length, 1);
+  assert.equal(corrected("no, stop using npm", last, [r]).length, 1);
+  // overlap is always needed, even with one rule
+  assert.deepEqual(corrected("I told you to use tabs", last, [r]), []);
+});
+
+test("S9.1 F3 an action that went through on a pass is not blamed", () => {
+  const root = tempProject();
+  const data = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  const run = (event: string, payload: Record<string, unknown>) => runHook(event, { session_id: "p1", cwd: root, ...payload }, root, { CLAUDE_PLUGIN_DATA: data });
+  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_b", kind: "constraint", text: "Use pnpm, not npm", scope: { commands: ["(?<![\\w-])npm(?![\\w-])"] }, enforce: { mode: "block" } })], value: 0 }));
+  run("user-prompt-submit", { prompt: "go" });
+  run("post-tool-use", { hook_event_name: "PostToolUse", tool_name: "mcp__plugin_never-say-it-twice_memory__allow_once", tool_input: { rule_id: "r_b", reason: "ok" }, tool_use_id: "a", tool_response: { content: [{ type: "text", text: "One pass for [r_b] x" }] } });
+  const e = { tool_use_id: "n1", tool_name: "Bash", tool_input: { command: "npm install" } };
+  const pre = run("pre-tool-use", { hook_event_name: "PreToolUse", ...e });
+  assert.equal(pre.json?.hookSpecificOutput?.permissionDecision, undefined);
+  run("post-tool-use", { hook_event_name: "PostToolUse", tool_response: { stdout: "ok" }, ...e });
+  const o = run("user-prompt-submit", { prompt: "I told you not to use npm" });
+  assert.equal(o.json?.systemMessage, undefined);
+  assert.equal(violationCount(readStats(root)["r_b"]), 0);
+});
+
+test("S9.1 F6 habit phrases: folders with a trailing slash, 'next to'", () => {
+  assert.ok(detect("Config files live in config/"));
+  assert.ok(detect("Tests go in the __tests__ folder next to the component"));
+});

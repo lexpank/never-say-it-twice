@@ -157,7 +157,7 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
     const broken = updateSession(root, sid, (s) => {
       const p = s.pending[id];
       delete s.pending[id];
-      if (!failed) s.turn.ran = [...(s.turn.ran ?? []), ...hit.map((r) => r.id)].slice(-10);
+      if (!failed) s.turn.ran = [...(s.turn.ran ?? []), ...hit.map((r) => r.id).filter((x) => !p?.passed.includes(x))].slice(-10); // a pass was the user's say-so: no blame
       if (!p) return [];
       for (const rid of p.showing) (s.delivered[agent] ??= {})[rid] = s.epoch;
       const mine = hit.filter((r) => p.shown.includes(r.id) && !p.passed.includes(r.id) && !s.turn.broken.includes(r.id));

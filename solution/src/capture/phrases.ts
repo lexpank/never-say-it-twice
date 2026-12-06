@@ -34,7 +34,7 @@ const STRONG: RegExp[] = [
 const HABIT: RegExp[] = [
   /\bwe (?:use|run|deploy|ship|target|write)\b/i,
   /\bwe(?:'|’)re on\b|\bwe are on\b/i,
-  /\b(?:goes|go|live|lives|belongs?) (?:next to|under|in [\w.-]*[/.][\w.-]+)/i, // "lives in config/app.yaml", not "goes in the header"
+  /\b(?:goes|go|live|lives|belongs?) (?:next to|under|in [\w.-]*[/.][\w.-]*|in .{0,30} next to)/i, // "lives in config/", "lives in config/app.yaml", not "goes in the header"
   /\bin (?:this|our) (?:project|repo|repository|codebase|team)\b(?!['’]s)/i,
   /\bmake sure (?:to|you|that|we)\b/i,
 ];

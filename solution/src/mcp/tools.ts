@@ -13,6 +13,7 @@ import { anchorMissing, deriveAnchors, existingAnchors, fixedPrefix } from "../l
 import { branchTips, defaultBranch, hasGit, newG } from "../lifecycle/git.ts";
 import { staleBlock, sweep } from "../lifecycle/sweep.ts";
 import { matchOf } from "../enforce/match.ts";
+import { mdRules } from "../enforce/mdrules.ts";
 import { isLive } from "../recall/select.ts";
 import { readStats, updateStats, violationCount } from "../state/stats.ts";
 import { conflictsSection, curate as curateReport } from "../curate/report.ts";
@@ -349,6 +350,17 @@ const forget: Tool = {
     const id = str(args.id, "id");
     const query = str(args.query, "query");
     if (!id && !query) throw new InputError("give an id or a query");
+    if (id?.startsWith("md_")) {
+      // A CLAUDE.md line is derived again on every hook: retire it (kept, hidden) instead of deleting it.
+      const r = mutate(root, (rules) => {
+        const md = rules.find((x) => x.id === id) ?? mdRules(root, rules).find((x) => x.id === id);
+        if (!md) return { rules, value: undefined };
+        return { rules: [...rules.filter((x) => x.id !== id), { ...md, status: "retired" as const }], value: md };
+      }).value;
+      if (!r) return text(`No rule matches ${id}.`, true);
+      updateStats(root, (s) => void (s[id] && delete s[id].violations));
+      return text(`retired [${id}] ${r.text}. It comes from CLAUDE.md, so it stays there: delete the line to remove it for good.`);
+    }
     const res = mutate(root, (rules) => {
       let hits: Rule[];
       if (id) hits = rules.filter((r) => r.id === id);

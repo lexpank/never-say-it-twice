@@ -19,6 +19,9 @@ const regex = (p: string) => {
   }
 };
 
+/** A clause that says what to do, not what to avoid: "forget to run X", "push without running X", "outside src/". */
+export const inverted = (clause: string) => /^\s*(?:ever\s+)?(?:forget|skip|miss|omit)\b/i.test(clause) || /\b(?:without|outside|other than|unless|except)\b/i.test(clause);
+
 /** Commands the rule text forbids: named after a forbid word (up to the next , ; .) and nowhere else in the text, so the allowed form is never the trigger. */
 export function forbiddenCommands(text: string, commands: string[]): string[] {
   return commands.filter((p) => {
@@ -26,7 +29,7 @@ export function forbiddenCommands(text: string, commands: string[]): string[] {
     return [...text.matchAll(FORBID)].some((m) => {
       const from = m.index + m[0].length;
       const clause = /^[^.;,\n]*/.exec(text.slice(from))![0];
-      return re.test(clause.trim()) && !re.test(text.slice(0, from) + text.slice(from + clause.length));
+      return !inverted(clause) && re.test(clause.trim()) && !re.test(text.slice(0, from) + text.slice(from + clause.length));
     });
   });
 }

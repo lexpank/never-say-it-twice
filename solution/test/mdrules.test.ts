@@ -18,7 +18,7 @@ const project = (md: string) => {
 
 test("S9 T3 derivation: only a forbidden form becomes a rule", () => {
   const scopes = (md: string) => mdRules(project(md), []).map((r) => r.scope);
-  assert.deepEqual(scopes("- Use pnpm, never npm\n"), [{ commands: ["\\bnpm\\b"] }]);
+  assert.deepEqual(scopes("- Use pnpm, never npm\n"), [{ commands: ["(?<![\\w-])npm(?![\\w-])"] }]);
   assert.deepEqual(scopes("- Don't edit `src/generated/`\n"), [{ paths: ["src/generated", "src/generated/**"] }]);
   assert.deepEqual(scopes("- Always run tests\n"), []);
   const [r] = mdRules(project("- Never run `git push --force`\n"), []);
