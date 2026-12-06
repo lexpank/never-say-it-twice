@@ -128,7 +128,7 @@ const ctx = (r: { json: any }) => r.json?.hookSpecificOutput?.additionalContext 
 
 test("UserPromptSubmit: strong phrase nudges; plain prompt says nothing", () => {
   const { hook } = session();
-  assert.match(ctx(hook("user-prompt-submit", { hook_event_name: "UserPromptSubmit", prompt: "from now on use pnpm" }))!, /may state a lasting rule.*memory__remember/);
+  assert.match(ctx(hook("user-prompt-submit", { hook_event_name: "UserPromptSubmit", prompt: "from now on use pnpm" }))!, /sets a lasting rule.*memory__remember/);
   assert.equal(hook("user-prompt-submit", { hook_event_name: "UserPromptSubmit", prompt: "fix the header" }).stdout, "");
 });
 
@@ -250,7 +250,7 @@ test("Stop: checks once after a signal without a capture; never loops; silent ot
   assert.equal(hook("stop", {}).stdout, "", "plain turn");
   hook("user-prompt-submit", { prompt: "no, the worker calls that endpoint too" });
   const r = hook("stop", { stop_hook_active: false });
-  assert.match(ctx(r)!, /before finishing, check whether the user's last message \("no, the worker calls that endpoint too"\)/);
+  assert.match(ctx(r)!, /if the user's last message \("no, the worker calls that endpoint too"\)/);
   assert.equal(hook("stop", { stop_hook_active: false }).stdout, "", "only once per turn");
   hook("user-prompt-submit", { prompt: "actually it's the other service" });
   assert.equal(hook("stop", { stop_hook_active: true }).stdout, "", "loop guard");
@@ -274,7 +274,7 @@ test("SessionStart: briefing of project-wide rules, count of scoped ones; compac
   assert.match(r, /Project memory \(never-say-it-twice\)/);
   assert.match(r, /Rules for this project:\n/);
   assert.match(r, /- Use pnpm, not npm \(why: npm rewrites the lockfile; user, /);
-  assert.match(r, /- Run tests with npm run test:unit \[applies to commands matching \/\\bjest\\b\/\]/, "command rules are briefed, with what they apply to");
+  assert.match(r, /- Run tests with npm run test:unit \[applies to: jest\]/, "command rules are briefed, with what they apply to");
   assert.match(r, /1 more rule applies to specific folders/);
   assert.doesNotMatch(r, /Old/);
   assert.equal(hook("user-prompt-submit", { prompt: "install it with npm, pnpm" }).stdout, "", "briefed rules aren't repeated in talk");

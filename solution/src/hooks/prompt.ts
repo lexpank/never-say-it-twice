@@ -22,7 +22,7 @@ function corrected(prompt: string, last: { ran?: string[]; broken: string[] }, r
   return ran.length === 1 ? ran : named;
 }
 
-export const NUDGE = `never-say-it-twice: this message may state a lasting rule or decision. If it does, call ${tool("remember")} (narrowest scope; an "until …" condition goes into expires; include why if given). Call it even when you also edit CLAUDE.md: memory keeps who, when and why; a rule matching a CLAUDE.md line is kept as its record and not shown twice. If it only concerns the current task, ignore this.`;
+export const NUDGE = `never-say-it-twice: if this message sets a lasting rule or decision, save it with ${tool("remember")} (narrowest scope; "until …" goes in expires; include why). Also when you edit CLAUDE.md. Ignore if it only concerns this task.`;
 
 export const userPromptSubmit: Handler = (payload, root) => {
   const prompt = typeof payload.prompt === "string" ? payload.prompt : "";

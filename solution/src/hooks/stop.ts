@@ -21,6 +21,6 @@ export const stop: Handler = (payload, root) => {
   const quoted = turn.snippet ? ` ("${turn.snippet}")` : "";
   return context(
     "Stop",
-    `never-say-it-twice: before finishing, check whether the user's last message${quoted} set a lasting rule, gave a correction or a reason worth keeping. If yes, call ${tool("remember")} (or ${tool("update_rule")} to add a reason to an existing rule). If there is nothing worth keeping, end your turn without writing anything more: your previous message stays the answer.`,
+    `never-say-it-twice: if the user's last message${quoted} set a lasting rule, a correction or a reason worth keeping, save it with ${tool("remember")} (update_rule adds a reason to an existing rule). Otherwise end your turn without writing more: your previous message stays the answer.`,
   );
 };

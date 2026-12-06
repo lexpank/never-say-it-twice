@@ -15,8 +15,9 @@ const MAX_BRIEF = 12;
 /** In the briefing, a command- or tool-scoped rule says what it is about. */
 function withScope(r: Rule): Rule {
   const s = r.scope;
-  const about = [s.commands?.length ? `commands matching /${s.commands.join("/, /")}/` : "", s.tools?.length ? `tools ${s.tools.join(", ")}` : ""].filter(Boolean);
-  return about.length ? { ...r, text: `${r.text} [applies to ${about.join("; ")}]` } : r;
+  const readable = (p: string) => p.replace(/\\b/g, "").replace(/\\(.)/g, "$1");
+  const about = [s.commands?.length ? s.commands.map(readable).join(", ") : "", s.tools?.length ? `tools ${s.tools.join(", ")}` : ""].filter(Boolean);
+  return about.length ? { ...r, text: `${r.text} [applies to: ${about.join("; ")}]` } : r;
 }
 
 export const sessionStart: Handler = (payload, root) => {
@@ -90,7 +91,7 @@ export const sessionStart: Handler = (payload, root) => {
     .slice(0, MAX_BRIEF);
   const scoped = live.filter((r) => !isBriefed(r)).length;
   const lines = [
-    `Project memory (never-say-it-twice). To keep a new lasting rule: ${tool("remember")}. To see all: ${tool("list_rules")}.`,
+    `Project memory (never-say-it-twice). To keep a new lasting rule: ${tool("remember")}.`,
   ];
   if (wide.length) lines.push(ruleBlock("Rules for this project:", wide.map(withScope)));
   const more = live.filter((r) => isBriefed(r) && !dup.has(r.id)).length - wide.length;

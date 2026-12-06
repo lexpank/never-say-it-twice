@@ -1748,8 +1748,9 @@ function report(changes) {
 var MAX_BRIEF = 12;
 function withScope(r) {
   const s = r.scope;
-  const about = [s.commands?.length ? `commands matching /${s.commands.join("/, /")}/` : "", s.tools?.length ? `tools ${s.tools.join(", ")}` : ""].filter(Boolean);
-  return about.length ? { ...r, text: `${r.text} [applies to ${about.join("; ")}]` } : r;
+  const readable = (p) => p.replace(/\\b/g, "").replace(/\\(.)/g, "$1");
+  const about = [s.commands?.length ? s.commands.map(readable).join(", ") : "", s.tools?.length ? `tools ${s.tools.join(", ")}` : ""].filter(Boolean);
+  return about.length ? { ...r, text: `${r.text} [applies to: ${about.join("; ")}]` } : r;
 }
 var sessionStart = (payload, root) => {
   const sid = payload.session_id ?? "unknown";
@@ -1807,7 +1808,7 @@ var sessionStart = (payload, root) => {
   const wide = live2.filter((r) => isBriefed(r) && !dup.has(r.id)).sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind] || (a.when < b.when ? 1 : -1)).slice(0, MAX_BRIEF);
   const scoped = live2.filter((r) => !isBriefed(r)).length;
   const lines = [
-    `Project memory (never-say-it-twice). To keep a new lasting rule: ${tool("remember")}. To see all: ${tool("list_rules")}.`
+    `Project memory (never-say-it-twice). To keep a new lasting rule: ${tool("remember")}.`
   ];
   if (wide.length) lines.push(ruleBlock("Rules for this project:", wide.map(withScope)));
   const more = live2.filter((r) => isBriefed(r) && !dup.has(r.id)).length - wide.length;
@@ -2469,7 +2470,7 @@ function corrected(prompt, last, rules) {
   const named = ran.filter((r) => [...words(r.text)].some((x) => w.has(x)));
   return ran.length === 1 ? ran : named;
 }
-var NUDGE = `never-say-it-twice: this message may state a lasting rule or decision. If it does, call ${tool("remember")} (narrowest scope; an "until \u2026" condition goes into expires; include why if given). Call it even when you also edit CLAUDE.md: memory keeps who, when and why; a rule matching a CLAUDE.md line is kept as its record and not shown twice. If it only concerns the current task, ignore this.`;
+var NUDGE = `never-say-it-twice: if this message sets a lasting rule or decision, save it with ${tool("remember")} (narrowest scope; "until \u2026" goes in expires; include why). Also when you edit CLAUDE.md. Ignore if it only concerns this task.`;
 var userPromptSubmit = (payload, root) => {
   const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
   const tier = detect(prompt);
@@ -2813,7 +2814,7 @@ var stop = (payload, root) => {
   const quoted = turn.snippet ? ` ("${turn.snippet}")` : "";
   return context(
     "Stop",
-    `never-say-it-twice: before finishing, check whether the user's last message${quoted} set a lasting rule, gave a correction or a reason worth keeping. If yes, call ${tool("remember")} (or ${tool("update_rule")} to add a reason to an existing rule). If there is nothing worth keeping, end your turn without writing anything more: your previous message stays the answer.`
+    `never-say-it-twice: if the user's last message${quoted} set a lasting rule, a correction or a reason worth keeping, save it with ${tool("remember")} (update_rule adds a reason to an existing rule). Otherwise end your turn without writing more: your previous message stays the answer.`
   );
 };
 
