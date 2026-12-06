@@ -1,11 +1,13 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mdRules } from "../src/enforce/mdrules.ts";
 import { hits } from "../src/enforce/match.ts";
 import { tempProject } from "./helpers/project.ts";
+import { runHook } from "./helpers/run.ts";
+import { readSession } from "../src/state/session.ts";
 
 const derive = (line: string) => {
   const root = tempProject();
@@ -94,4 +96,43 @@ test("S11 U8 an affirmation exempts only after a question", async () => {
   assert.equal(askedQuestion(join(dir, "missing")), false);
   assert.equal(askedQuestion(undefined), false);
   assert.equal(askedQuestion(transcript("bad", "Ok?", "{not json")), true);
+});
+
+test("S11 U9a a project without a memory folder memoizes the CLAUDE.md scan in the plugin data folder", () => {
+  const data = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  const old = process.env.CLAUDE_PLUGIN_DATA;
+  process.env.CLAUDE_PLUGIN_DATA = data;
+  try {
+    const root = tempProject();
+    writeFileSync(join(root, "CLAUDE.md"), "- Never use npm; use pnpm.\n");
+    const first = mdRules(root, []);
+    const memo = readdirSync(data).filter((f) => f.startsWith("curate-"));
+    assert.equal(memo.length, 1);
+    assert.equal(existsSync(join(root, ".claude")), false);
+    assert.deepEqual(JSON.parse(readFileSync(join(data, memo[0]!), "utf8")).md, first);
+    assert.deepEqual(mdRules(root, []), first);
+  } finally {
+    if (old === undefined) delete process.env.CLAUDE_PLUGIN_DATA;
+    else process.env.CLAUDE_PLUGIN_DATA = old;
+  }
+});
+
+test("S11 U9b PostToolUse still notes what ran when PreToolUse found nothing to count", () => {
+  const root = tempProject();
+  writeFileSync(join(root, "CLAUDE.md"), "- Never use npm; use pnpm.\n");
+  const data = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  const old = process.env.CLAUDE_PLUGIN_DATA;
+  process.env.CLAUDE_PLUGIN_DATA = data; // for readSession below
+  after(() => (old === undefined ? delete process.env.CLAUDE_PLUGIN_DATA : (process.env.CLAUDE_PLUGIN_DATA = old)));
+  const run = (event: string, p: Record<string, unknown>) => runHook(event, { session_id: "q", cwd: root, ...p }, root, { CLAUDE_PLUGIN_DATA: data });
+  run("user-prompt-submit", { prompt: "go" });
+  const e = { tool_use_id: "t1", tool_name: "Bash", tool_input: { command: "ls" } };
+  run("pre-tool-use", { hook_event_name: "PreToolUse", ...e });
+  assert.deepEqual(readSession(root, "q").pending["t1"]?.ran, []);
+  run("post-tool-use", { hook_event_name: "PostToolUse", tool_response: { stdout: "ok" }, ...e });
+  assert.equal(readSession(root, "q").pending["t1"], undefined);
+  // a hit PreToolUse had not shown yet: kept for a correction, not counted
+  const n = { tool_use_id: "t2", tool_name: "Bash", tool_input: { command: "npm i" } };
+  run("pre-tool-use", { hook_event_name: "PreToolUse", ...n });
+  assert.equal(readSession(root, "q").pending["t2"]?.ran?.length, 1);
 });

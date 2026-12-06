@@ -859,9 +859,9 @@ function contextLine(r) {
 }
 
 // src/curate/report.ts
-import { createHash } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 import { existsSync as existsSync7, readFileSync as readFileSync9, statSync as statSync6 } from "node:fs";
-import { dirname as dirname2, join as join8 } from "node:path";
+import { dirname as dirname3, join as join8 } from "node:path";
 
 // src/curate/compare.ts
 function words2(text3) {
@@ -952,7 +952,8 @@ function compare(a, b) {
 
 // src/curate/claudemd.ts
 import { existsSync as existsSync5, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync6, statSync as statSync5 } from "node:fs";
-import { join as join5 } from "node:path";
+import { createHash } from "node:crypto";
+import { dirname as dirname2, join as join5 } from "node:path";
 var SKIP_DIRS = /* @__PURE__ */ new Set(["node_modules", "dist", "build", "out", "vendor", "coverage", "target", "venv", "__pycache__"]);
 var MAX_FILES = 40;
 var MAX_LINES = 400;
@@ -1030,7 +1031,10 @@ function parseLines(md, file3 = "") {
   });
   return out;
 }
-var cacheFile = (root) => join5(memoryPaths(root).state, "curate.json");
+var cacheFile = (root) => {
+  const data = process.env.CLAUDE_PLUGIN_DATA;
+  return !data || existsSync5(memoryPaths(root).dir) ? join5(memoryPaths(root).state, "curate.json") : join5(data, `curate-${createHash("sha1").update(root).digest("hex").slice(0, 16)}.json`);
+};
 function readCache(root) {
   try {
     return JSON.parse(readFileSync6(cacheFile(root), "utf8"));
@@ -1039,16 +1043,16 @@ function readCache(root) {
   }
 }
 function updateCache(root, fn) {
-  const p = memoryPaths(root);
-  if (!existsSync5(p.dir)) return;
+  const file3 = cacheFile(root);
+  if (!process.env.CLAUDE_PLUGIN_DATA && !existsSync5(memoryPaths(root).dir)) return;
   try {
-    mkdirSync4(p.state, { recursive: true });
+    mkdirSync4(dirname2(file3), { recursive: true });
     withLock(
-      `${cacheFile(root)}.lock`,
+      `${file3}.lock`,
       () => {
         const c = readCache(root);
         fn(c);
-        atomicWrite(cacheFile(root), JSON.stringify(c));
+        atomicWrite(file3, JSON.stringify(c));
       },
       800
     );
@@ -1413,7 +1417,7 @@ function analyze(root) {
       if (!p.includes("/") && !wasTracked(p)) continue;
       const firm = /\.\w{1,5}$/.test(p) || p.endsWith("/");
       const rel = fixedPrefix(p);
-      const near = join8(dirname2(l.file), rel).replace(/^\.\//, "");
+      const near = join8(dirname3(l.file), rel).replace(/^\.\//, "");
       if (firm && anchorMissing(root, rel) && anchorMissing(root, near)) {
         if (NEG_LINE.test(l.text)) continue;
         ren ??= hasGit(g) ? renames(g) : [];
@@ -1445,7 +1449,7 @@ function hint(root) {
   const con = mine.filter((p) => p.kind === "conflict");
   const parts = [[dup.length, "duplicate"], [con.length, "contradiction"], [a.stale.length, "stale line"]];
   const total = parts.reduce((n, [k]) => n + k, 0);
-  const key = total ? createHash("sha1").update([...dup, ...con].map((p) => `${p.kind}|${p.a.text}|${p.b.text}`).concat(a.stale.map((s) => s.l.raw)).join("\n")).digest("hex").slice(0, 12) : "";
+  const key = total ? createHash2("sha1").update([...dup, ...con].map((p) => `${p.kind}|${p.a.text}|${p.b.text}`).concat(a.stale.map((s) => s.l.raw)).join("\n")).digest("hex").slice(0, 12) : "";
   if (key === (c.hintKey ?? "")) return "";
   updateCache(root, (x) => {
     x.hintKey = key;
@@ -1898,7 +1902,7 @@ function snippet(prompt, max = 200) {
 }
 
 // src/enforce/mdrules.ts
-import { createHash as createHash2 } from "node:crypto";
+import { createHash as createHash3 } from "node:crypto";
 import { statSync as statSync7 } from "node:fs";
 import { join as join10 } from "node:path";
 
@@ -2143,7 +2147,7 @@ function derive(root) {
     } catch {
     }
     rules.push({
-      id: "md_" + createHash2("sha1").update(l.file + text3).digest("hex").slice(0, 8),
+      id: "md_" + createHash3("sha1").update(l.file + text3).digest("hex").slice(0, 8),
       text: text3,
       why: `written in ${l.file}:${l.line}`,
       who: "user",
@@ -2178,7 +2182,7 @@ function mdRules(root, rules) {
 }
 
 // src/learn/failure.ts
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 import { existsSync as existsSync9, mkdirSync as mkdirSync6, readFileSync as readFileSync11 } from "node:fs";
 import { join as join12 } from "node:path";
 
@@ -2312,7 +2316,7 @@ function cleanText(root, text3) {
 }
 var cleanCommand = (root, command) => squash(cleanText(root, command)).slice(0, 300);
 var normalise = (s) => s.replace(/"[^"]*"|'[^']*'|`[^`]*`/g, "Q").replace(/\S*\/\S*/g, "P").replace(/\b0x[0-9a-f]+\b|\b[0-9a-f]{7,}\b/gi, "H").replace(/\d+/g, "N").toLowerCase();
-var signature = (program, error) => "f_" + createHash3("sha1").update(`${program}
+var signature = (program, error) => "f_" + createHash4("sha1").update(`${program}
 ${normalise(error)}`).digest("hex").slice(0, 12);
 var MAX_SIGS = 200;
 var MAX_AGE_MS2 = 30 * 24 * 3600 * 1e3;
@@ -2445,7 +2449,7 @@ function notePending(root, payload, rules, a, passed, showing) {
     updateSession(root, payload.session_id ?? "unknown", (s) => {
       const agent = agentKey(payload.agent_id);
       const shown = hit.filter((r) => seenBefore(s, agent, r.id, md)).map((r) => r.id);
-      s.pending[id] = { shown, passed, showing };
+      s.pending[id] = { shown, passed, showing, ran: hit.map((r) => r.id) };
       for (const old of Object.keys(s.pending).slice(0, -50)) delete s.pending[old];
     });
   } catch {
@@ -2496,12 +2500,15 @@ function recordViolations(root, payload, failed2 = false) {
     const sid = payload.session_id ?? "unknown";
     const agent = agentKey(payload.agent_id);
     const a = actionOf(payload, root);
-    const store = load(root);
-    const hit = a && !payload.is_interrupt && !store.readOnly ? [...store.rules, ...mdRules(root, store.rules)].filter((r) => isLive(r) && (!failed2 || r.kind === "lesson") && hits(r, a)) : [];
+    const early = readSession(root, sid).pending[id];
+    const quick = !failed2 && !!early?.ran && !early.shown.length;
+    const store = quick ? void 0 : load(root);
+    const hit = a && store && !payload.is_interrupt && !store.readOnly ? [...store.rules, ...mdRules(root, store.rules)].filter((r) => isLive(r) && (!failed2 || r.kind === "lesson") && hits(r, a)) : [];
     const broken = updateSession(root, sid, (s) => {
       const p = s.pending[id];
       delete s.pending[id];
-      if (!failed2) s.turn.ran = [...s.turn.ran ?? [], ...hit.map((r) => r.id).filter((x) => !p?.passed.includes(x))].slice(-10);
+      const ran = quick ? payload.is_interrupt ? [] : p?.ran ?? [] : hit.map((r) => r.id);
+      if (!failed2) s.turn.ran = [...s.turn.ran ?? [], ...ran.filter((x) => !p?.passed.includes(x))].slice(-10);
       if (!p) return [];
       for (const rid of p.showing) (s.delivered[agent] ??= {})[rid] = s.epoch;
       const mine = hit.filter((r) => p.shown.includes(r.id) && !p.passed.includes(r.id) && !s.turn.broken.includes(r.id) && !s.turn.asked?.includes(r.id));

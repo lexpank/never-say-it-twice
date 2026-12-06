@@ -94,7 +94,7 @@ export function notePending(root: string, payload: HookPayload, rules: Rule[], a
     updateSession(root, payload.session_id ?? "unknown", (s) => {
       const agent = agentKey(payload.agent_id);
       const shown = hit.filter((r) => seenBefore(s, agent, r.id, md)).map((r) => r.id);
-      s.pending[id] = { shown, passed, showing } satisfies Pending;
+      s.pending[id] = { shown, passed, showing, ran: hit.map((r) => r.id) } satisfies Pending;
       for (const old of Object.keys(s.pending).slice(0, -50)) delete s.pending[old]; // calls that never finished (refused, interrupted)
     });
   } catch {
@@ -156,12 +156,16 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
     const sid = payload.session_id ?? "unknown";
     const agent = agentKey(payload.agent_id);
     const a = actionOf(payload, root);
-    const store = load(root);
-    const hit = a && !payload.is_interrupt && !store.readOnly ? [...store.rules, ...mdRules(root, store.rules)].filter((r) => isLive(r) && (!failed || r.kind === "lesson") && hits(r, a)) : [];
+    // PreToolUse found nothing to count: only note what ran, from its pending entry, without deriving the rules again
+    const early = readSession(root, sid).pending[id];
+    const quick = !failed && !!early?.ran && !early.shown.length;
+    const store = quick ? undefined : load(root);
+    const hit = a && store && !payload.is_interrupt && !store.readOnly ? [...store.rules, ...mdRules(root, store.rules)].filter((r) => isLive(r) && (!failed || r.kind === "lesson") && hits(r, a)) : [];
     const broken = updateSession(root, sid, (s) => {
       const p = s.pending[id];
       delete s.pending[id];
-      if (!failed) s.turn.ran = [...(s.turn.ran ?? []), ...hit.map((r) => r.id).filter((x) => !p?.passed.includes(x))].slice(-10); // a pass was the user's say-so: no blame
+      const ran = quick ? (payload.is_interrupt ? [] : p?.ran ?? []) : hit.map((r) => r.id);
+      if (!failed) s.turn.ran = [...(s.turn.ran ?? []), ...ran.filter((x) => !p?.passed.includes(x))].slice(-10); // a pass was the user's say-so: no blame
       if (!p) return [];
       for (const rid of p.showing) (s.delivered[agent] ??= {})[rid] = s.epoch;
       const mine = hit.filter((r) => p.shown.includes(r.id) && !p.passed.includes(r.id) && !s.turn.broken.includes(r.id) && !s.turn.asked?.includes(r.id));

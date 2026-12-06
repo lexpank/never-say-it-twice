@@ -1,6 +1,7 @@
 // The project's CLAUDE.md files: which ones, and the instruction lines in them (list items and prose sentences).
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { dirname, join } from "node:path";
 import { memoryPaths } from "../store/paths.ts";
 import { withLock } from "../store/lock.ts";
 import { atomicWrite } from "../store/store.ts";
@@ -103,7 +104,11 @@ export function parseLines(md: string, file = ""): Line[] {
 }
 
 type Cache = { key?: string; lines?: Line[]; /** virtual rules derived from the lines (enforce/mdrules.ts) */ md?: Rule[]; hintAt?: string; hintKey?: string; /** when this machine first scanned: retire candidates count from here */ since?: string };
-const cacheFile = (root: string) => join(memoryPaths(root).state, "curate.json");
+/** In the project's memory folder; a project without one keeps it in the plugin data folder (when set), so the scan is not redone on every hook. */
+const cacheFile = (root: string) => {
+  const data = process.env.CLAUDE_PLUGIN_DATA;
+  return !data || existsSync(memoryPaths(root).dir) ? join(memoryPaths(root).state, "curate.json") : join(data, `curate-${createHash("sha1").update(root).digest("hex").slice(0, 16)}.json`);
+};
 
 export function readCache(root: string): Cache {
   try {
@@ -113,18 +118,18 @@ export function readCache(root: string): Cache {
   }
 }
 
-/** Only where the project already has a memory folder: a plain project gets no files from a scan. */
+/** Only where the project already has a memory folder or there is a plugin data folder: a plain project gets no files from a scan. */
 export function updateCache(root: string, fn: (c: Cache) => void): void {
-  const p = memoryPaths(root);
-  if (!existsSync(p.dir)) return;
+  const file = cacheFile(root);
+  if (!process.env.CLAUDE_PLUGIN_DATA && !existsSync(memoryPaths(root).dir)) return;
   try {
-    mkdirSync(p.state, { recursive: true });
+    mkdirSync(dirname(file), { recursive: true });
     withLock(
-      `${cacheFile(root)}.lock`,
+      `${file}.lock`,
       () => {
         const c = readCache(root);
         fn(c);
-        atomicWrite(cacheFile(root), JSON.stringify(c));
+        atomicWrite(file, JSON.stringify(c));
       },
       800,
     );
