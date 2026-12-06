@@ -1253,18 +1253,18 @@ function commandStarts(words3) {
   return out;
 }
 var text = (words3) => words3.map((w) => w.q ? '""' : w.s).join(" ");
-function writeTargets(seg) {
+function writeTargets(seg, vcs) {
   const i = commandStarts(seg.words).at(-1);
   const name = seg.words[i]?.s.replace(/^.*\//, "");
   const args = seg.words.slice(i + 1).map((w) => w.s);
-  const files = args.filter((a) => !a.startsWith("-"));
+  const files = args.filter((a, k) => !a.startsWith("-") && !(args[0] === "commit" && /^(?:-\w*[mF]|--message|--file)$/.test(args[k - 1] ?? "")));
   const sub = files[0];
   let out = [];
   if (name && /^(rm|rmdir|truncate|shred|tee|mv)$/.test(name)) out = files;
   else if (name === "cp") out = files.slice(-1);
   else if ((name === "sed" || name === "perl") && args.some((a) => /^-\w*i|^--in-place/.test(a))) out = files;
   else if (name === "git" && sub === "checkout") out = args.includes("--") ? args.slice(args.indexOf("--") + 1) : [];
-  else if (name === "git" && (sub === "add" || sub === "commit")) out = files.slice(1);
+  else if (name === "git" && (sub === "add" || sub === "commit")) out = vcs ? files.slice(1) : [];
   else if (name === "git" && (sub === "restore" || sub === "rm" || sub === "clean")) out = files.slice(1);
   return [...out, ...seg.writes];
 }
@@ -1285,7 +1285,7 @@ function hits(r, a) {
         return [w, bare].some((x) => re.exec(text(x))?.index === 0);
       }));
     })) return true;
-    return !!m2.paths && segs.some((s) => writeTargets(s).some((t) => {
+    return !!m2.paths && segs.some((s) => writeTargets(s, m2.tools?.length === 0).some((t) => {
       const p = projectPath(t, a.root);
       return !!p && tokenMatchesAny(p, m2.paths);
     }));

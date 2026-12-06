@@ -152,18 +152,19 @@ function commandStarts(words: Word[]): number[] {
 const text = (words: Word[]) => words.map((w) => (w.q ? '""' : w.s)).join(" ");
 
 /** Files a simple command writes, deletes or moves away: redirects, rm/mv/cp/tee/truncate/sed -i/git checkout --/git add/git commit. */
-function writeTargets(seg: Seg): string[] {
+function writeTargets(seg: Seg, vcs: boolean): string[] {
   const i = commandStarts(seg.words).at(-1)!;
   const name = seg.words[i]?.s.replace(/^.*\//, "");
   const args = seg.words.slice(i + 1).map((w) => w.s);
-  const files = args.filter((a) => !a.startsWith("-"));
+  // the value of -m/-F is a message or a file to read, not a file written
+  const files = args.filter((a, k) => !a.startsWith("-") && !(args[0] === "commit" && /^(?:-\w*[mF]|--message|--file)$/.test(args[k - 1] ?? "")));
   const sub = files[0];
   let out: string[] = [];
   if (name && /^(rm|rmdir|truncate|shred|tee|mv)$/.test(name)) out = files;
   else if (name === "cp") out = files.slice(-1);
   else if ((name === "sed" || name === "perl") && args.some((a) => /^-\w*i|^--in-place/.test(a))) out = files;
   else if (name === "git" && sub === "checkout") out = args.includes("--") ? args.slice(args.indexOf("--") + 1) : [];
-  else if (name === "git" && (sub === "add" || sub === "commit")) out = files.slice(1);
+  else if (name === "git" && (sub === "add" || sub === "commit")) out = vcs ? files.slice(1) : []; // only a commit/add rule (tools: []) is about these
   else if (name === "git" && (sub === "restore" || sub === "rm" || sub === "clean")) out = files.slice(1);
   return [...out, ...seg.writes];
 }
@@ -181,7 +182,7 @@ export function hits(r: Rule, a: Action): boolean {
   if (a.tool === "Bash") {
     const segs = segments(a.command ?? "");
     if (m.commands?.some((p) => { const re = regex(p); return segs.some((s) => commandStarts(s.words).some((i) => { const w = s.words.slice(i); const bare = w[0] && !w[0].q ? [{ ...w[0], s: w[0].s.replace(/^.*\//, "") }, ...w.slice(1)] : w; return [w, bare].some((x) => re.exec(text(x))?.index === 0); })); })) return true;
-    return !!m.paths && segs.some((s) => writeTargets(s).some((t) => { const p = projectPath(t, a.root); return !!p && tokenMatchesAny(p, m.paths); }));
+    return !!m.paths && segs.some((s) => writeTargets(s, m.tools?.length === 0).some((t) => { const p = projectPath(t, a.root); return !!p && tokenMatchesAny(p, m.paths); }));
   }
   if (!m.tools && !m.paths) return false;
   if (m.tools && !m.tools.some((t) => t.toLowerCase() === a.tool.toLowerCase())) return false;
