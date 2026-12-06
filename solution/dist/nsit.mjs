@@ -2015,7 +2015,7 @@ function segments(cmd2) {
   seg();
   return segs;
 }
-var WRAPPER = /^(?:\w+=.*|env|sudo|time|nohup|exec|command|npx|bunx|pnpx|xargs|nice|then|do|else|!)$/;
+var WRAPPER = /^(?:\w+=.*|env|sudo|time|nohup|exec|command|npx|bunx|pnpx|xargs|nice|then|do|else|!|bash|sh|zsh|node|python3?|ruby|perl|deno|bun)$/;
 function commandStarts(words3) {
   const out = [0];
   for (let i = 0; i < words3.length && !words3[i].q && (WRAPPER.test(words3[i].s) || words3[i].s.startsWith("-")); i++) out.push(i + 1);
@@ -2047,7 +2047,11 @@ function hits(r, a) {
     const segs = segments(a.command ?? "");
     if (m2.commands?.some((p) => {
       const re = regex(p);
-      return segs.some((s) => commandStarts(s.words).some((i) => re.exec(text(s.words.slice(i)))?.index === 0));
+      return segs.some((s) => commandStarts(s.words).some((i) => {
+        const w = s.words.slice(i);
+        const bare = w[0] && !w[0].q ? [{ ...w[0], s: w[0].s.replace(/^.*\//, "") }, ...w.slice(1)] : w;
+        return [w, bare].some((x) => re.exec(text(x))?.index === 0);
+      }));
     })) return true;
     return !!m2.paths && segs.some((s) => writeTargets(s).some((t) => {
       const p = projectPath(t, a.root);

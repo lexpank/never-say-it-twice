@@ -117,8 +117,8 @@ test("S9.3 G1 a dotted name or backtick span stays inside the forbid clause", ()
 });
 
 /** A session against a CLAUDE.md "never use npm" rule: ask(prompt), then bash(cmd) runs the hooks and returns the violation count. */
-function npmSession(extra: (root: string) => void = () => {}) {
-  const root = project("- Never use npm; use pnpm.\n");
+function npmSession(extra: (root: string) => void = () => {}, md = "- Never use npm; use pnpm.\n") {
+  const root = project(md);
   extra(root);
   const data = mkdtempSync(join(tmpdir(), "nsit-data-"));
   const run = (event: string, payload: Record<string, unknown>) => runHook(event, { session_id: "g", cwd: root, ...payload }, root, { CLAUDE_PLUGIN_DATA: data });
@@ -182,4 +182,21 @@ test("S9.3 G4 a call that used a pass is not told it broke the rule before", () 
   const pre = run("pre-tool-use", { hook_event_name: "PreToolUse", tool_use_id: "n1", tool_name: "Bash", tool_input: { command: "npm install" } });
   assert.equal(pre.json?.hookSpecificOutput?.permissionDecision, undefined);
   assert.ok(!JSON.stringify(pre.json ?? "").includes("broke this rule before"));
+});
+
+test("S9.4 H1 commands match after a path prefix or an interpreter", () => {
+  const r = rule({ kind: "lesson", scope: { commands: ["deploy\\.sh"] } });
+  const h = (command: string) => hits(r, { tool: "Bash", command });
+  for (const c of ["./deploy.sh", "bash ./deploy.sh", "scripts/deploy.sh", "/usr/bin/deploy.sh now", "bash deploy.sh", "sudo node -x deploy.sh", "deploy.sh"]) assert.ok(h(c), c);
+  for (const c of ["cat deploy.sh", "echo deploy.sh", "ls scripts"]) assert.ok(!h(c), c);
+});
+
+test("S9.4 H1 a path-prefixed script is blocked on the second break", () => {
+  const s = npmSession(() => {}, "- Never run `deploy.sh`\n");
+  s.ask("go");
+  s.bash("./deploy.sh");
+  s.ask("again");
+  const msg = s.bash("bash scripts/deploy.sh");
+  assert.equal(s.count(), 2);
+  assert.match(JSON.stringify(msg.json) + JSON.stringify(readStats(s.root)), /deploy/);
 });

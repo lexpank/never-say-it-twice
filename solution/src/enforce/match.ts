@@ -140,7 +140,7 @@ function segments(cmd: string): Seg[] {
 }
 
 // Words that run another command: "sudo npm i", "FOO=1 npm i", "npx prisma migrate".
-const WRAPPER = /^(?:\w+=.*|env|sudo|time|nohup|exec|command|npx|bunx|pnpx|xargs|nice|then|do|else|!)$/;
+const WRAPPER = /^(?:\w+=.*|env|sudo|time|nohup|exec|command|npx|bunx|pnpx|xargs|nice|then|do|else|!|bash|sh|zsh|node|python3?|ruby|perl|deno|bun)$/;
 
 /** Where the command itself starts, after wrappers and their flags. */
 function commandStarts(words: Word[]): number[] {
@@ -179,7 +179,7 @@ export function hits(r: Rule, a: Action): boolean {
   if (!m) return false;
   if (a.tool === "Bash") {
     const segs = segments(a.command ?? "");
-    if (m.commands?.some((p) => { const re = regex(p); return segs.some((s) => commandStarts(s.words).some((i) => re.exec(text(s.words.slice(i)))?.index === 0)); })) return true;
+    if (m.commands?.some((p) => { const re = regex(p); return segs.some((s) => commandStarts(s.words).some((i) => { const w = s.words.slice(i); const bare = w[0] && !w[0].q ? [{ ...w[0], s: w[0].s.replace(/^.*\//, "") }, ...w.slice(1)] : w; return [w, bare].some((x) => re.exec(text(x))?.index === 0); })); })) return true;
     return !!m.paths && segs.some((s) => writeTargets(s).some((t) => { const p = projectPath(t, a.root); return !!p && tokenMatchesAny(p, m.paths); }));
   }
   if (!m.tools && !m.paths) return false;
