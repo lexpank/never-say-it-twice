@@ -652,7 +652,7 @@ const proposeCheck: Tool = {
     if (!r) return text(`No rule with id ${id}.`, true);
     const ps = proposals(root, r);
     if (!ps.length) return text(`No ready-made check fits [${id}]. Supported: use one package manager (not another), no push to main, no force push, keep .env out of git.`);
-    const lines = [`Checks for [${id}] ${r.text}. Paths are relative to the project root. Apply one at a time with your own Edit/Write; the user approves each:`];
+    const lines = [`Checks for [${id}] ${r.text.replace(/[.!]+$/, "")}. Paths are relative to the project root. Apply one at a time with your own Edit/Write; the user approves each:`];
     ps.forEach((p, i) => {
       lines.push(`${i + 1}. ${p.kind === "manual" ? p.explain : `${p.kind} ${p.file}: ${p.explain}`}`);
       if (p.kind !== "manual") lines.push(JSON.stringify({ file: p.file, ...(p.content !== undefined ? { content: p.content } : { old_string: p.old_string, new_string: p.new_string }) }));
