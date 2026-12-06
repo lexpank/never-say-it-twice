@@ -56,6 +56,8 @@ export type SessionState = {
   delivered: Record<string, Record<string, number>>;
   /** What this plugin put into the session's context (additionalContext), for the budget. */
   injected: { chars: number; events: number };
+  /** The last 30 Bash commands of the session, scrubbed: for a dry run of a new rule. */
+  bash: string[];
   turn: Turn;
 };
 
@@ -73,7 +75,7 @@ function fileFor(root: string, sessionId: string): string {
   return join(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
 }
 
-const empty = (): SessionState => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], once: {}, pending: {}, delivered: {}, injected: { chars: 0, events: 0 }, turn: { signal: null, captured: false, broken: [] } });
+const empty = (): SessionState => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], once: {}, pending: {}, delivered: {}, injected: { chars: 0, events: 0 }, bash: [], turn: { signal: null, captured: false, broken: [] } });
 
 export function readSession(root: string, sessionId: string): SessionState {
   try {
@@ -117,6 +119,17 @@ export function injectedStats(root: string): { latest: SessionState["injected"];
   }
 }
 
+/** The Bash commands of the most recently used session (the MCP server does not know which session called it). */
+export function recentBash(root: string): string[] {
+  try {
+    const dir = sessionsDir(root);
+    const [latest] = readdirSync(dir).filter((n) => n.endsWith(".json")).map((n) => ({ n, t: statSync(join(dir, n)).mtimeMs })).sort((a, b) => b.t - a.t);
+    return latest ? ((JSON.parse(readFileSync(join(dir, latest.n), "utf8")) as Partial<SessionState>).bash ?? []) : [];
+  } catch {
+    return [];
+  }
+}
+
 export const agentKey = (agentId: unknown) => (typeof agentId === "string" && agentId ? agentId : "main");
 
 /** How often a constraint may come back on the action channel: after this many tool calls. */
@@ -139,9 +152,10 @@ export function surfacedIn(s: SessionState, agent: string, channel: Channel = "t
 }
 
 /** Count one more tool call in this agent's context; returns the new count. */
-export function countCall(root: string, sessionId: string, agent: string, bash = false): number {
+export function countCall(root: string, sessionId: string, agent: string, bash = false, command?: string): number {
   return updateSession(root, sessionId, (s) => {
     if (bash) s.bashCalls[agent] = (s.bashCalls[agent] ?? 0) + 1;
+    if (command) s.bash = [...s.bash, command].slice(-30);
     return (s.calls[agent] = (s.calls[agent] ?? 0) + 1);
   });
 }

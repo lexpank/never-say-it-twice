@@ -9,6 +9,7 @@ import { agentKey, countCall, overBudget, updateSession } from "../state/session
 import { relativeTo } from "../store/paths.ts";
 import type { Action } from "../enforce/match.ts";
 import { mdRules } from "../enforce/mdrules.ts";
+import { cleanCommand } from "../learn/failure.ts";
 import { pathRuleIds } from "../enforce/saves.ts";
 import { denyReason, notePending, stickyRules } from "../enforce/violations.ts";
 
@@ -45,7 +46,7 @@ export const preToolUse: Handler = (payload, root) => {
   } else return;
 
   try {
-    countCall(root, payload.session_id ?? "unknown", agentKey(payload.agent_id), name === "Bash"); // lets constraints come back, and failures pair up
+    countCall(root, payload.session_id ?? "unknown", agentKey(payload.agent_id), name === "Bash", situation.command && cleanCommand(root, situation.command)); // lets constraints come back, and failures pair up
   } catch {
     /* counting is a nicety */
   }

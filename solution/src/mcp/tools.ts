@@ -13,6 +13,7 @@ import { anchorMissing, deriveAnchors, existingAnchors, fixedPrefix } from "../l
 import { branchTips, defaultBranch, hasGit, newG } from "../lifecycle/git.ts";
 import { staleBlock, sweep } from "../lifecycle/sweep.ts";
 import { matchOf } from "../enforce/match.ts";
+import { dryRun } from "../enforce/dryrun.ts";
 import { mdRules } from "../enforce/mdrules.ts";
 import { isLive } from "../recall/select.ts";
 import { injectedStats, MAX_SESSION_CHARS } from "../state/session.ts";
@@ -307,6 +308,7 @@ const remember: Tool = {
     // A merge into an existing rule is not new wording, so only a fresh rule is checked for collisions.
     const clash = res.value.updated ? "" : conflictsSection(root, saved.id, saved.text, saved.why, res.rules.filter((r) => r.id !== saved.id));
     if (clash) lines.push(clash);
+    lines.push(...dryRun(root, saved));
     if (absolute && !res.value.updated) lines.push("⛔ blocking from the start (worded as absolute)");
     lines.push("Tell the user in one short line what you remembered.");
     return text(lines.join("\n"));
@@ -494,6 +496,7 @@ const updateRule: Tool = {
     if (wasStale && !cleared) lines.push("Still flagged stale: none of the new paths exist. Give paths that exist, or status active to keep the rule as it is.");
     const clash = textIn ? conflictsSection(root, id, textIn, res.rules.find((r) => r.id === id)?.why, res.rules.filter((r) => r.id !== id)) : "";
     if (clash) lines.push(clash);
+    if (textIn || paths || tools || commands || enf || clear(args.commands)) lines.push(...dryRun(root, res.rules.find((r) => r.id === id)!));
     return text(lines.join("\n"));
   },
 };

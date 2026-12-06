@@ -617,7 +617,7 @@ function sessionsDir(root) {
 function fileFor(root, sessionId) {
   return join4(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
 }
-var empty = () => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], once: {}, pending: {}, delivered: {}, injected: { chars: 0, events: 0 }, turn: { signal: null, captured: false, broken: [] } });
+var empty = () => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], once: {}, pending: {}, delivered: {}, injected: { chars: 0, events: 0 }, bash: [], turn: { signal: null, captured: false, broken: [] } });
 function readSession(root, sessionId) {
   try {
     const s = JSON.parse(readFileSync5(fileFor(root, sessionId), "utf8"));
@@ -654,6 +654,15 @@ function injectedStats(root) {
     return void 0;
   }
 }
+function recentBash(root) {
+  try {
+    const dir = sessionsDir(root);
+    const [latest] = readdirSync2(dir).filter((n) => n.endsWith(".json")).map((n) => ({ n, t: statSync4(join4(dir, n)).mtimeMs })).sort((a, b) => b.t - a.t);
+    return latest ? JSON.parse(readFileSync5(join4(dir, latest.n), "utf8")).bash ?? [] : [];
+  } catch {
+    return [];
+  }
+}
 var agentKey = (agentId) => typeof agentId === "string" && agentId ? agentId : "main";
 var RESHOW_AFTER_CALLS = 25;
 function surfacedIn(s, agent, channel = "talk", constraints = /* @__PURE__ */ new Set()) {
@@ -667,9 +676,10 @@ function surfacedIn(s, agent, channel = "talk", constraints = /* @__PURE__ */ ne
     Object.keys(acted).filter((id) => acted[id].epoch === s.epoch && !(constraints.has(id) && now - acted[id].call >= RESHOW_AFTER_CALLS))
   );
 }
-function countCall(root, sessionId, agent, bash = false) {
+function countCall(root, sessionId, agent, bash = false, command) {
   return updateSession(root, sessionId, (s) => {
     if (bash) s.bashCalls[agent] = (s.bashCalls[agent] ?? 0) + 1;
+    if (command) s.bash = [...s.bash, command].slice(-30);
     return s.calls[agent] = (s.calls[agent] ?? 0) + 1;
   });
 }
@@ -2840,7 +2850,7 @@ var preToolUse = (payload, root) => {
     label = "this command";
   } else return;
   try {
-    countCall(root, payload.session_id ?? "unknown", agentKey(payload.agent_id), name === "Bash");
+    countCall(root, payload.session_id ?? "unknown", agentKey(payload.agent_id), name === "Bash", situation.command && cleanCommand(root, situation.command));
   } catch {
   }
   const store = load(root);
@@ -3161,6 +3171,33 @@ import { createInterface } from "node:readline";
 
 // src/mcp/tools.ts
 import { isAbsolute as isAbsolute2 } from "node:path";
+
+// src/enforce/dryrun.ts
+var prog = (c) => c.split(/\s+/)[0].replace(/^.*\//, "");
+var some = (xs) => [...new Set(xs)].slice(0, 3).join(", ");
+function dryRun(root, r) {
+  if (!matchOf(r)?.commands?.length) return [];
+  const session = recentBash(root);
+  let seen = [...session];
+  try {
+    seen = [...seen, ...Object.values(readLog(root)).map((e) => e.command)];
+  } catch {
+  }
+  const bash = (command) => hits(r, { tool: "Bash", command, root });
+  const hit = seen.filter(bash);
+  const rec = recommended(r.text);
+  const family = /* @__PURE__ */ new Set([...hit.map(prog), ...rec]);
+  const lines = [];
+  if (hit.length) lines.push(`would have matched: ${some(hit)} (this session)`);
+  const miss = seen.filter((c) => !bash(c) && family.has(prog(c)));
+  if (miss.length) lines.push(`would not match: ${some(miss)}`);
+  const bad = rec.find((w) => bash(`${w} install`) || hit.some((c) => prog(c) === w));
+  if (bad) lines.push(`\u26A0 this rule would also block ${bad}, which its text recommends. Narrow it: update_rule id ${r.id} with enforce.match.commands (or commands) for just the forbidden form.`);
+  else if (!hit.length && session.length >= 5) lines.push(`\u26A0 matches no command seen yet (checked ${session.length}). If that is wrong, fix the pattern: update_rule id ${r.id} with commands.`);
+  return lines;
+}
+
+// src/mcp/tools.ts
 var text2 = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...isError ? { isError } : {} });
 var ABSOLUTE = /\b(never ever|under no circumstances|must never|do not ever|don'?t ever|absolutely (never|not))\b/i;
 var InputError = class extends Error {
@@ -3404,6 +3441,7 @@ var remember = {
     if (res.value.unknown.length) lines.push(`Unknown ids, not replaced: ${res.value.unknown.join(", ")}.`);
     const clash = res.value.updated ? "" : conflictsSection(root, saved.id, saved.text, saved.why, res.rules.filter((r) => r.id !== saved.id));
     if (clash) lines.push(clash);
+    lines.push(...dryRun(root, saved));
     if (absolute && !res.value.updated) lines.push("\u26D4 blocking from the start (worded as absolute)");
     lines.push("Tell the user in one short line what you remembered.");
     return text2(lines.join("\n"));
@@ -3579,6 +3617,7 @@ var updateRule = {
     if (wasStale && !cleared) lines.push("Still flagged stale: none of the new paths exist. Give paths that exist, or status active to keep the rule as it is.");
     const clash = textIn ? conflictsSection(root, id, textIn, res.rules.find((r) => r.id === id)?.why, res.rules.filter((r) => r.id !== id)) : "";
     if (clash) lines.push(clash);
+    if (textIn || paths || tools || commands || enf || clear(args.commands)) lines.push(...dryRun(root, res.rules.find((r) => r.id === id)));
     return text2(lines.join("\n"));
   }
 };

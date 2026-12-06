@@ -179,3 +179,29 @@ test("S13 T4 RULES.md: grouped, ordered, no counters, Ended capped, written on e
   call("forget", { id: "r_a" }, root);
   assert.doesNotMatch(readFileSync(join(root, ".claude/memory/RULES.md"), "utf8"), /Keep it short/);
 });
+
+test("S13 T5 dry run: what the new rule would and would not match; the recommended tool; a quiet fresh session", () => {
+  const { root, data, cmd, turn } = session();
+  process.env.CLAUDE_PLUGIN_DATA = data;
+  turn();
+  for (const c of ["npm i", "npm ci", "npm i", "pnpm install", "ls", "git status"]) cmd(c);
+  const r = call("remember", { text: "Use pnpm, not npm", commands: ["\\bnpm\\b"] }, root).text;
+  assert.match(r, /\nwould have matched: npm i, npm ci \(this session\)\nwould not match: pnpm install\n/);
+  assert.doesNotMatch(r, /⚠/);
+  assert.match(call("update_rule", { id: /\[(r_\w+)\]/.exec(r)![1]!, commands: ["\\bnpm\\b"] }, root).text, /would have matched: npm i/);
+  // a pattern that bans the recommended tool
+  const bad = call("remember", { text: "Use pnpm for installs", commands: ["\\bpnpm\\b"], enforce: { match: { commands: ["\\bpnpm\\b"] } } }, root).text;
+  assert.match(bad, /⚠ this rule would also block pnpm, which its text recommends\. Narrow it: update_rule id r_[a-z2-9]+/);
+  // a rule that matches nothing, after enough commands
+  const none = call("remember", { text: "Never run yarn", commands: ["\\byarn\\b"] }, root).text;
+  assert.match(none, /⚠ matches no command seen yet \(checked 6\)/);
+  // a path rule gets no dry run
+  assert.doesNotMatch(call("remember", { text: "Never edit src/gen/", paths: ["src/gen/**"] }, root).text, /would|⚠/);
+  // a fresh session: silence
+  const fresh = session();
+  process.env.CLAUDE_PLUGIN_DATA = fresh.data;
+  fresh.turn();
+  fresh.cmd("ls");
+  assert.doesNotMatch(call("remember", { text: "Never run yarn", commands: ["\\byarn\\b"] }, fresh.root).text, /⚠|would/);
+  delete process.env.CLAUDE_PLUGIN_DATA;
+});
