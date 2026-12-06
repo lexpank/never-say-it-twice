@@ -12,6 +12,12 @@
       "title": "Auto-approve memory tools",
       "description": "Let Claude save, update and forget project rules without a permission prompt each time. The tools only touch .claude/memory/ in the project, and every write is checked for secrets.",
       "default": true
+    },
+    "share_failures": {
+      "type": "boolean",
+      "title": "Share the failure log with the team",
+      "description": "Keep the log of failed commands in .claude/memory/failures.json, which you can commit, instead of a per-machine ignored file. Only scrubbed commands and error lines are stored.",
+      "default": false
     }
   }
 }

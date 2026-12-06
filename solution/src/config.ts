@@ -1,4 +1,4 @@
-// Settings. Only one so far: whether our own memory tools run without a permission prompt.
+// Settings: whether our own memory tools run without a permission prompt, and where the failure log lives.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryPaths } from "./store/paths.ts";
@@ -14,16 +14,26 @@ function parse(v: unknown): ApproveMode | null {
   return null;
 }
 
-/** env NSIT_APPROVE_MEMORY_TOOLS > .claude/memory/config.json > plugin option > auto. */
-export function approveMode(root: string): ApproveMode {
-  const fromEnv = parse(process.env.NSIT_APPROVE_MEMORY_TOOLS);
+/** env > .claude/memory/config.json > plugin option; null when none of them says anything. */
+function setting(root: string, envName: string, key: string, optionName: string): ApproveMode | null {
+  const fromEnv = parse(process.env[envName]);
   if (fromEnv) return fromEnv;
   try {
     const cfg = JSON.parse(readFileSync(join(memoryPaths(root).dir, "config.json"), "utf8")) as Record<string, unknown>;
-    const fromFile = parse(cfg.approveMemoryTools);
+    const fromFile = parse(cfg[key]);
     if (fromFile) return fromFile;
   } catch {
     /* no project config */
   }
-  return parse(process.env.CLAUDE_PLUGIN_OPTION_AUTO_APPROVE_MEMORY_TOOLS) ?? "auto";
+  return parse(process.env[optionName]);
+}
+
+/** env NSIT_APPROVE_MEMORY_TOOLS > .claude/memory/config.json > plugin option > auto. */
+export function approveMode(root: string): ApproveMode {
+  return setting(root, "NSIT_APPROVE_MEMORY_TOOLS", "approveMemoryTools", "CLAUDE_PLUGIN_OPTION_AUTO_APPROVE_MEMORY_TOOLS") ?? "auto";
+}
+
+/** Keep the failure log in the committed .claude/memory/failures.json? Same order as above; default no. */
+export function shareFailures(root: string): boolean {
+  return setting(root, "NSIT_SHARE_FAILURES", "shareFailures", "CLAUDE_PLUGIN_OPTION_SHARE_FAILURES") === "auto";
 }

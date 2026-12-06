@@ -13,6 +13,8 @@ export type Turn = { signal: Signal; snippet?: string; captured: boolean };
 /** "talk": the briefing and prompt-time recall. "action": PreToolUse, just before a tool touches something. */
 export type Channel = "talk" | "action";
 export type ActionShown = { epoch: number; call: number };
+/** A failed Bash command, as remembered for pairing with what worked next. */
+export type FailedCommand = { command: string; program: string; base: string; family: string; sig: string; error: string; regex: string; call: number; at: string; resolved?: boolean };
 export type SessionState = {
   epoch: number;
   /** talk channel: agentKey -> ruleId -> epoch in which it was shown */
@@ -21,6 +23,10 @@ export type SessionState = {
   acted: Record<string, Record<string, ActionShown>>;
   /** agentKey -> tool calls seen by PreToolUse, for showing constraints again after a while */
   calls: Record<string, number>;
+  /** agentKey -> the last 10 failed Bash commands */
+  failures: Record<string, FailedCommand[]>;
+  /** "agent:sig" of repeated failures already pointed out in this session */
+  noted: string[];
   turn: Turn;
 };
 
@@ -38,7 +44,7 @@ function fileFor(root: string, sessionId: string): string {
   return join(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
 }
 
-const empty = (): SessionState => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, turn: { signal: null, captured: false } });
+const empty = (): SessionState => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, failures: {}, noted: [], turn: { signal: null, captured: false } });
 
 export function readSession(root: string, sessionId: string): SessionState {
   try {
