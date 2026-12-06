@@ -1,7 +1,7 @@
 // MCP tools: the structured way to write and read project memory. Each returns short plain text.
 import { load, mutate, newId, writeLife } from "../store/store.ts";
 import { readLife } from "../store/lifestate.ts";
-import type { Expiry, Kind, Rule, Scope, Who } from "../store/schema.ts";
+import type { Enforce, Expiry, Kind, Rule, Scope, Who } from "../store/schema.ts";
 import { isAbsolute } from "node:path";
 import { matchesAny, normPath } from "../recall/glob.ts";
 import { relInside, relativeTo } from "../store/paths.ts";
@@ -12,6 +12,8 @@ import { describeExpiry, describeScope } from "../recall/format.ts";
 import { anchorMissing, deriveAnchors, existingAnchors, fixedPrefix } from "../lifecycle/anchors.ts";
 import { branchTips, defaultBranch, hasGit, newG } from "../lifecycle/git.ts";
 import { staleBlock, sweep } from "../lifecycle/sweep.ts";
+import { matchOf } from "../enforce/match.ts";
+import { readStats, updateStats, violationCount } from "../state/stats.ts";
 import { conflictsSection, curate as curateReport } from "../curate/report.ts";
 
 export type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
@@ -123,6 +125,47 @@ function parseExpiry(v: unknown, root: string): Expiry | undefined {
   }
 }
 
+/** enforce as given: {mode, match?}; paths are made project-relative, commands must be valid regexes. */
+function parseEnforce(v: unknown, root: string): Partial<Enforce> | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== "object") throw new InputError("enforce must be an object");
+  const e = v as Record<string, unknown>;
+  if (e.mode !== undefined && e.mode !== "remind" && e.mode !== "block") throw new InputError("enforce.mode must be remind or block");
+  const m = (e.match ?? {}) as Record<string, unknown>;
+  const tools = strList(m.tools, "enforce.match.tools");
+  const paths = cleanPaths(strList(m.paths, "enforce.match.paths"), root);
+  const commands = checkRegexes(strList(m.commands, "enforce.match.commands"));
+  const match = tools || paths || commands ? { ...(tools ? { tools } : {}), ...(paths ? { paths } : {}), ...(commands ? { commands } : {}) } : undefined;
+  return { ...(e.mode ? { mode: e.mode } : {}), ...(match ? { match } : {}) };
+}
+
+/** Blocking needs something to block: say so rather than save a rule that never fires. */
+function needMatch(r: Rule): void {
+  if (r.enforce?.mode === "block" && !matchOf(r))
+    throw new InputError("nothing to block: this rule names no forbidden action. Give enforce.match (tools/paths/commands), or commands or paths in its scope.");
+}
+
+/** A changed enforce starts the count again, so a lowered rule is not blocked again by old violations. */
+function resetViolations(root: string, id: string): void {
+  try {
+    updateStats(root, (s) => void (s[id] && delete s[id].violations));
+  } catch {
+    /* the old count stays */
+  }
+}
+
+const ENFORCE_PROP = {
+  type: "object",
+  description: "Back the rule with a check. mode block: refuse the forbidden action (the user can allow it once). mode remind: only remind, even after it was broken. match: the forbidden action (tools, paths globs, commands regexes); derived from the rule's scope when omitted. Use block only when the user asks for it.",
+  properties: {
+    mode: { type: "string", enum: ["remind", "block"] },
+    match: {
+      type: "object",
+      properties: { tools: { type: "array", items: { type: "string" } }, paths: { type: "array", items: { type: "string" } }, commands: { type: "array", items: { type: "string" } } },
+    },
+  },
+};
+
 const KINDS: Kind[] = ["decision", "constraint", "preference", "lesson"];
 // Two texts are "the same rule" when only case, punctuation and spacing differ.
 const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim();
@@ -164,6 +207,7 @@ const remember: Tool = {
       kind: { type: "string", enum: KINDS },
       anchors: { type: "array", items: { type: "string" }, description: "Things whose disappearance makes the rule stale, e.g. package.json#scripts.test:unit ." },
       ...SCOPE_PROPS,
+      enforce: ENFORCE_PROP,
       replaces: { type: "array", items: { type: "string" }, description: "Ids of older rules this one replaces." },
     },
     required: ["text"],
@@ -183,6 +227,9 @@ const remember: Tool = {
     const topics = givenTopics ?? deriveTopics(textIn, paths);
     if (topics.length) scope.topics = topics;
     const expires = parseExpiry(args.expires, root);
+    const enf = parseEnforce(args.enforce, root);
+    const enforce: Enforce | undefined = enf && { mode: enf.mode ?? "remind", ...(enf.match ? { match: enf.match } : {}) };
+    if (enforce) needMatch({ kind, text: textIn, scope, enforce } as Rule);
     const replaces = strList(args.replaces, "replaces") ?? [];
     // Only what exists now is recorded: a typo or a planned file must not make the rule "stale" later.
     const anchors = deriveAnchors(root, textIn, paths, cleanAnchors(strList(args.anchors, "anchors"), root));
@@ -204,6 +251,7 @@ const remember: Tool = {
         if (givenTopics) same.scope.topics = givenTopics;
         if (expires) same.expires = expires;
         if (anchors.length) same.anchors = anchors;
+        if (enforce) same.enforce = enforce;
         return { rules, value: { id: same.id, updated: true, replaced: [] as string[], unknown: [] as string[] } };
       }
       const id = newId();
@@ -227,6 +275,7 @@ const remember: Tool = {
         scope,
         ...(anchors.length ? { anchors } : {}),
         ...(expires ? { expires } : {}),
+        ...(enforce ? { enforce } : {}),
         status: "active",
         ...(replaced.length ? { supersedes: replaced } : {}),
       };
@@ -327,6 +376,7 @@ const updateRule: Tool = {
       tools: { ...SCOPE_PROPS.tools, description: `${SCOPE_PROPS.tools.description} An empty list removes the tool scope.` },
       commands: { ...SCOPE_PROPS.commands, description: `${SCOPE_PROPS.commands.description} An empty list removes the command scope.` },
       expires: { ...SCOPE_PROPS.expires, type: ["object", "null"], description: `${SCOPE_PROPS.expires.description} null removes the expiry.` },
+      enforce: { ...ENFORCE_PROP, type: ["object", "null"], description: `${ENFORCE_PROP.description} null turns enforcement off.` },
     },
     required: ["id"],
     additionalProperties: false,
@@ -342,6 +392,7 @@ const updateRule: Tool = {
     const commands = checkRegexes(strList(args.commands, "commands"));
     const topics = strList(args.topics, "topics");
     const expires = parseExpiry(args.expires, root);
+    const enf = parseEnforce(args.enforce, root);
     const status = args.status;
     if (status !== undefined && status !== "active" && status !== "retired") throw new InputError("status must be active or retired");
     const anchorsIn = cleanAnchors(strList(args.anchors, "anchors"), root);
@@ -383,6 +434,11 @@ const updateRule: Tool = {
       else if (textIn || paths || clear(args.paths)) r.scope.topics = deriveTopics(r.text, r.scope.paths);
       if (expires) r.expires = expires;
       else if (args.expires === null) delete r.expires;
+      if (enf) {
+        const match = enf.match ?? r.enforce?.match;
+        r.enforce = { mode: enf.mode ?? r.enforce?.mode ?? "remind", ...(match ? { match } : {}) };
+        needMatch(r);
+      } else if (args.enforce === null) delete r.enforce;
       // Anchors: as given, or re-derived from new paths (only what exists is recorded).
       const reanchor = anchorsIn !== undefined || clear(args.anchors) || paths !== undefined || clear(args.paths);
       if (anchorsIn) r.anchors = existingAnchors(root, anchorsIn);
@@ -409,6 +465,7 @@ const updateRule: Tool = {
     if (blocked) return text(`Rule ${id} was replaced by another; update that one.`, true);
     if (res.rejected.includes(id)) return text("Not stored: the new text looked like a secret, so the rule was removed. Store where the secret lives instead.", true);
     if (cleared) unstale(root, id);
+    if (args.enforce !== undefined) resetViolations(root, id);
     const lines = [`updated ${ruleLine(res.rules.find((r) => r.id === id)!)}`];
     if (missing.length) lines.push(`Not found, so not recorded: ${missing.join(", ")}.`);
     if (wasStale && !cleared) lines.push("Still flagged stale: none of the new paths exist. Give paths that exist, or status active to keep the rule as it is.");
@@ -449,8 +506,10 @@ const listRules: Tool = {
       });
     }
     if (rules.length === 0) return text(store.rules.length ? "No matching rules." : "No rules remembered for this project yet.");
+    const stats = readStats(root);
     const lines = rules.map((r) => {
-      const meta = [`${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
+      const n = violationCount(stats[r.id]);
+      const meta = [r.enforce?.mode === "block" ? "⛔ block" : "", n ? `⚠ broken ${n}×` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
       return `- [${r.id}] ${r.text}${r.why ? ` (why: ${r.why})` : ""} — ${meta.join(" · ")}`;
     });
     return text(lines.join("\n"));
@@ -478,7 +537,28 @@ const curate: Tool = {
   handler: (_args, root) => text(curateReport(root)),
 };
 
-export const TOOLS: Tool[] = [remember, updateRule, forget, listRules, checkRules, curate];
+const allowOnce: Tool = {
+  name: "allow_once",
+  description: "Let ONE action through that a blocking rule refused. Call it only after the user explicitly agreed, in this conversation, to do that action anyway. The pass covers the next matching action in this session and is recorded with the reason.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      rule_id: { type: "string", description: "The id of the rule that blocked the action, as given in the refusal." },
+      reason: { type: "string", description: "Why the user wants it, in their words." },
+    },
+    required: ["rule_id", "reason"],
+    additionalProperties: false,
+  },
+  handler(args, root) {
+    const id = str(args.rule_id, "rule_id", true)!;
+    const reason = str(args.reason, "reason", true)!;
+    const r = load(root).rules.find((x) => x.id === id);
+    if (!r) return text(`No rule with id ${id}.`, true);
+    return text(`One pass for [${id}] ${r.text}: the next matching action in this session goes through. Run it now.`);
+  },
+};
+
+export const TOOLS: Tool[] = [remember, updateRule, forget, listRules, checkRules, curate, allowOnce];
 
 /** Run a tool, turning input mistakes into a readable error result. */
 export function runTool(tool: Tool, args: Record<string, unknown>, root: string): ToolResult {

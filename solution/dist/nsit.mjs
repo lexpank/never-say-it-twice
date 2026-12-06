@@ -2640,6 +2640,39 @@ function parseExpiry(v, root) {
       throw new InputError("expires.type must be date, until-merged, until-file-gone or manual");
   }
 }
+function parseEnforce(v, root) {
+  if (v === void 0 || v === null) return void 0;
+  if (typeof v !== "object") throw new InputError("enforce must be an object");
+  const e = v;
+  if (e.mode !== void 0 && e.mode !== "remind" && e.mode !== "block") throw new InputError("enforce.mode must be remind or block");
+  const m2 = e.match ?? {};
+  const tools = strList(m2.tools, "enforce.match.tools");
+  const paths = cleanPaths(strList(m2.paths, "enforce.match.paths"), root);
+  const commands = checkRegexes(strList(m2.commands, "enforce.match.commands"));
+  const match = tools || paths || commands ? { ...tools ? { tools } : {}, ...paths ? { paths } : {}, ...commands ? { commands } : {} } : void 0;
+  return { ...e.mode ? { mode: e.mode } : {}, ...match ? { match } : {} };
+}
+function needMatch(r) {
+  if (r.enforce?.mode === "block" && !matchOf(r))
+    throw new InputError("nothing to block: this rule names no forbidden action. Give enforce.match (tools/paths/commands), or commands or paths in its scope.");
+}
+function resetViolations(root, id) {
+  try {
+    updateStats(root, (s) => void (s[id] && delete s[id].violations));
+  } catch {
+  }
+}
+var ENFORCE_PROP = {
+  type: "object",
+  description: "Back the rule with a check. mode block: refuse the forbidden action (the user can allow it once). mode remind: only remind, even after it was broken. match: the forbidden action (tools, paths globs, commands regexes); derived from the rule's scope when omitted. Use block only when the user asks for it.",
+  properties: {
+    mode: { type: "string", enum: ["remind", "block"] },
+    match: {
+      type: "object",
+      properties: { tools: { type: "array", items: { type: "string" } }, paths: { type: "array", items: { type: "string" } }, commands: { type: "array", items: { type: "string" } } }
+    }
+  }
+};
 var KINDS = ["decision", "constraint", "preference", "lesson"];
 var norm = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim();
 function ruleLine(r) {
@@ -2676,6 +2709,7 @@ var remember = {
       kind: { type: "string", enum: KINDS },
       anchors: { type: "array", items: { type: "string" }, description: "Things whose disappearance makes the rule stale, e.g. package.json#scripts.test:unit ." },
       ...SCOPE_PROPS,
+      enforce: ENFORCE_PROP,
       replaces: { type: "array", items: { type: "string" }, description: "Ids of older rules this one replaces." }
     },
     required: ["text"],
@@ -2695,6 +2729,9 @@ var remember = {
     const topics = givenTopics ?? deriveTopics(textIn, paths);
     if (topics.length) scope.topics = topics;
     const expires = parseExpiry(args.expires, root);
+    const enf = parseEnforce(args.enforce, root);
+    const enforce = enf && { mode: enf.mode ?? "remind", ...enf.match ? { match: enf.match } : {} };
+    if (enforce) needMatch({ kind, text: textIn, scope, enforce });
     const replaces = strList(args.replaces, "replaces") ?? [];
     const anchors = deriveAnchors(root, textIn, paths, cleanAnchors(strList(args.anchors, "anchors"), root));
     const waits = expires?.type === "until-merged" && branchTips(newG(root))?.has(expires.branch) === false ? expires.branch : void 0;
@@ -2713,6 +2750,7 @@ var remember = {
         if (givenTopics) same2.scope.topics = givenTopics;
         if (expires) same2.expires = expires;
         if (anchors.length) same2.anchors = anchors;
+        if (enforce) same2.enforce = enforce;
         return { rules, value: { id: same2.id, updated: true, replaced: [], unknown: [] } };
       }
       const id = newId();
@@ -2736,6 +2774,7 @@ var remember = {
         scope,
         ...anchors.length ? { anchors } : {},
         ...expires ? { expires } : {},
+        ...enforce ? { enforce } : {},
         status: "active",
         ...replaced.length ? { supersedes: replaced } : {}
       };
@@ -2828,7 +2867,8 @@ var updateRule = {
       paths: { ...SCOPE_PROPS.paths, description: `${SCOPE_PROPS.paths.description} An empty list removes the path scope.` },
       tools: { ...SCOPE_PROPS.tools, description: `${SCOPE_PROPS.tools.description} An empty list removes the tool scope.` },
       commands: { ...SCOPE_PROPS.commands, description: `${SCOPE_PROPS.commands.description} An empty list removes the command scope.` },
-      expires: { ...SCOPE_PROPS.expires, type: ["object", "null"], description: `${SCOPE_PROPS.expires.description} null removes the expiry.` }
+      expires: { ...SCOPE_PROPS.expires, type: ["object", "null"], description: `${SCOPE_PROPS.expires.description} null removes the expiry.` },
+      enforce: { ...ENFORCE_PROP, type: ["object", "null"], description: `${ENFORCE_PROP.description} null turns enforcement off.` }
     },
     required: ["id"],
     additionalProperties: false
@@ -2843,6 +2883,7 @@ var updateRule = {
     const commands = checkRegexes(strList(args.commands, "commands"));
     const topics = strList(args.topics, "topics");
     const expires = parseExpiry(args.expires, root);
+    const enf = parseEnforce(args.enforce, root);
     const status = args.status;
     if (status !== void 0 && status !== "active" && status !== "retired") throw new InputError("status must be active or retired");
     const anchorsIn = cleanAnchors(strList(args.anchors, "anchors"), root);
@@ -2882,6 +2923,11 @@ var updateRule = {
       else if (textIn || paths || clear(args.paths)) r.scope.topics = deriveTopics(r.text, r.scope.paths);
       if (expires) r.expires = expires;
       else if (args.expires === null) delete r.expires;
+      if (enf) {
+        const match = enf.match ?? r.enforce?.match;
+        r.enforce = { mode: enf.mode ?? r.enforce?.mode ?? "remind", ...match ? { match } : {} };
+        needMatch(r);
+      } else if (args.enforce === null) delete r.enforce;
       const reanchor = anchorsIn !== void 0 || clear(args.anchors) || paths !== void 0 || clear(args.paths);
       if (anchorsIn) r.anchors = existingAnchors(root, anchorsIn);
       else if (clear(args.anchors)) delete r.anchors;
@@ -2906,6 +2952,7 @@ var updateRule = {
     if (blocked) return text(`Rule ${id} was replaced by another; update that one.`, true);
     if (res.rejected.includes(id)) return text("Not stored: the new text looked like a secret, so the rule was removed. Store where the secret lives instead.", true);
     if (cleared) unstale(root, id);
+    if (args.enforce !== void 0) resetViolations(root, id);
     const lines = [`updated ${ruleLine(res.rules.find((r) => r.id === id))}`];
     if (missing.length) lines.push(`Not found, so not recorded: ${missing.join(", ")}.`);
     if (wasStale && !cleared) lines.push("Still flagged stale: none of the new paths exist. Give paths that exist, or status active to keep the rule as it is.");
@@ -2945,8 +2992,10 @@ var listRules = {
       });
     }
     if (rules.length === 0) return text(store.rules.length ? "No matching rules." : "No rules remembered for this project yet.");
+    const stats = readStats(root);
     const lines = rules.map((r) => {
-      const meta = [`${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
+      const n = violationCount(stats[r.id]);
+      const meta = [r.enforce?.mode === "block" ? "\u26D4 block" : "", n ? `\u26A0 broken ${n}\xD7` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
       return `- [${r.id}] ${r.text}${r.why ? ` (why: ${r.why})` : ""} \u2014 ${meta.join(" \xB7 ")}`;
     });
     return text(lines.join("\n"));
@@ -2972,7 +3021,27 @@ var curate2 = {
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   handler: (_args, root) => text(curate(root))
 };
-var TOOLS = [remember, updateRule, forget, listRules, checkRules, curate2];
+var allowOnce2 = {
+  name: "allow_once",
+  description: "Let ONE action through that a blocking rule refused. Call it only after the user explicitly agreed, in this conversation, to do that action anyway. The pass covers the next matching action in this session and is recorded with the reason.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      rule_id: { type: "string", description: "The id of the rule that blocked the action, as given in the refusal." },
+      reason: { type: "string", description: "Why the user wants it, in their words." }
+    },
+    required: ["rule_id", "reason"],
+    additionalProperties: false
+  },
+  handler(args, root) {
+    const id = str(args.rule_id, "rule_id", true);
+    const reason = str(args.reason, "reason", true);
+    const r = load(root).rules.find((x) => x.id === id);
+    if (!r) return text(`No rule with id ${id}.`, true);
+    return text(`One pass for [${id}] ${r.text}: the next matching action in this session goes through. Run it now.`);
+  }
+};
+var TOOLS = [remember, updateRule, forget, listRules, checkRules, curate2, allowOnce2];
 function runTool(tool2, args, root) {
   try {
     return tool2.handler(args, root);

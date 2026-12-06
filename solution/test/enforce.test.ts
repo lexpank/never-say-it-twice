@@ -8,7 +8,8 @@ import { TOOLS, runTool } from "../src/mcp/tools.ts";
 import { load, mutate } from "../src/store/store.ts";
 import { memoryPaths } from "../src/store/paths.ts";
 import { readStats, violationCount } from "../src/state/stats.ts";
-import { rule, tempProject } from "./helpers/project.ts";
+import { allBytes, rule, tempProject } from "./helpers/project.ts";
+import { fakeSecrets } from "./helpers/fake-secrets.ts";
 import { runHook } from "./helpers/run.ts";
 
 const call = (name: string, args: Record<string, unknown>, root: string) => {
@@ -50,7 +51,7 @@ function session() {
   const sid = "s1";
   const run = (event: string, payload: Record<string, unknown>) => runHook(event, { session_id: sid, cwd: root, ...payload }, root, { CLAUDE_PLUGIN_DATA: data });
   const bash = (command: string, extra: Record<string, unknown> = {}) => ({ tool_name: "Bash", tool_input: { command }, tool_response: { stdout: "ok" }, ...extra });
-  return { root, run, bash };
+  return { root, data, run, bash };
 }
 const npmRule = (root: string) => mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_pnpm", text: "Use pnpm, not npm", why: "npm breaks the workspace", scope: { commands: ["\\bnpm\\b"] } })], value: 0 }));
 
@@ -117,3 +118,38 @@ test("T2 a failed command counts for a lesson only", () => {
   assert.equal(violationCount(readStats(root)["r_n"]), 0);
 });
 
+test("T5 enforce on remember and update_rule, markers, old numeric counts", () => {
+  const root = tempProject();
+  assert.match(call("remember", { text: "Prefer small commits", enforce: { mode: "block" } }, root).text, /nothing to block/);
+  assert.equal(load(root).rules.length, 0);
+  const r = call("remember", { text: "Never run migrations by hand. Block it", commands: ["\\bmigrate\\b"], enforce: { mode: "block" } }, root);
+  assert.equal(r.isError, false, r.text);
+  const id = /\[(r_\w+)\]/.exec(r.text)![1]!;
+  assert.equal(load(root).rules[0]!.enforce?.mode, "block");
+  assert.match(call("list_rules", {}, root).text, /⛔ block/);
+  // an old file with a plain count still reads
+  mkdirSync(memoryPaths(root).state, { recursive: true });
+  writeFileSync(join(memoryPaths(root).state, "stats.json"), JSON.stringify({ [id]: { surfaced: 1, violations: 2 } }));
+  assert.match(call("list_rules", {}, root).text, /⚠ broken 2×/);
+  assert.equal(call("update_rule", { id, enforce: { mode: "remind" } }, root).isError, false);
+  assert.equal(load(root).rules[0]!.enforce?.mode, "remind");
+  assert.equal(violationCount(readStats(root)[id]), 0);
+  call("update_rule", { id, enforce: null }, root);
+  assert.equal(load(root).rules[0]!.enforce, undefined);
+  assert.match(call("update_rule", { id, enforce: { mode: "block", match: { commands: ["("] } } }, root).text, /not a valid regular expression/);
+  assert.ok(TOOLS.some((t) => t.name === "allow_once"));
+  assert.match(call("allow_once", { rule_id: "r_nope", reason: "x" }, root).text, /No rule/);
+});
+
+test("T6 a secret in an allow_once reason or a violating command is never written", () => {
+  const { root, data, run } = session();
+  npmRule(root);
+  const key = fakeSecrets()[2]!.value;
+  run("pre-tool-use", { tool_name: `${OWN}allow_once`, tool_input: { rule_id: "r_pnpm", reason: `user pasted ${key}` } });
+  const cmd = `npm install --token ${key}`;
+  for (let i = 0; i < 2; i++) {
+    run("pre-tool-use", { tool_name: "Bash", tool_input: { command: cmd } });
+    run("post-tool-use", { tool_name: "Bash", tool_input: { command: cmd }, tool_response: { stdout: "ok" } });
+  }
+  assert.ok(!allBytes(root).includes(key) && !allBytes(data).includes(key));
+});
