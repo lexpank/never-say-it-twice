@@ -1,0 +1,32 @@
+// How rules read when they are shown to Claude or the user.
+import type { Rule } from "../store/schema.ts";
+
+export function describeScope(r: Rule): string {
+  const s = r.scope;
+  const parts: string[] = [];
+  if (s.paths?.length) parts.push(s.paths.join(", "));
+  if (s.tools?.length) parts.push(`tools ${s.tools.join(", ")}`);
+  if (s.commands?.length) parts.push(`commands /${s.commands.join("/, /")}/`);
+  return parts.length ? parts.join("; ") : "whole project";
+}
+
+export function describeExpiry(r: Rule): string {
+  const e = r.expires;
+  if (!e) return "";
+  switch (e.type) {
+    case "date":
+      return `until ${e.at.slice(0, 10)}`;
+    case "until-merged":
+      return `until ${e.branch} is merged`;
+    case "until-file-gone":
+      return `until ${e.path} is gone`;
+    case "manual":
+      return "until told otherwise";
+  }
+}
+
+/** One line for context injection: text, why, who and when, id. */
+export function contextLine(r: Rule): string {
+  const meta = [r.why ? `why: ${r.why}` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeExpiry(r)].filter(Boolean).join("; ");
+  return `- ${r.text} (${meta}) [${r.id}]`;
+}

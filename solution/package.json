@@ -8,7 +8,7 @@
   "scripts": {
     "build": "esbuild src/cli.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/nsit.mjs --legal-comments=none --log-level=warning",
     "typecheck": "tsc --noEmit",
-    "test": "node --test --test-reporter=dot \"test/**/*.test.ts\"",
+    "test": "node --test --test-timeout=30000 --test-reporter=dot \"test/**/*.test.ts\"",
     "check": "npm run typecheck && npm run build && npm test && node scripts/check-dist.mjs"
   },
   "devDependencies": {

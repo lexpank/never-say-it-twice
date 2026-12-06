@@ -1,6 +1,6 @@
 // A minimal MCP server over stdio: newline-delimited JSON-RPC 2.0. No SDK; four methods are all we need.
 import { createInterface } from "node:readline";
-import { TOOLS, text, type Tool } from "./tools.ts";
+import { TOOLS, runTool, text, type Tool } from "./tools.ts";
 import { projectRoot } from "../store/paths.ts";
 import { audit } from "../util/log.ts";
 
@@ -36,7 +36,7 @@ export function dispatch(req: Req, root: string, tools: Tool[] = TOOLS): Res | n
       if (!tool) return fail(-32602, `unknown tool: ${String(name)}`);
       const args = (req.params?.arguments ?? {}) as Record<string, unknown>;
       try {
-        return ok(tool.handler(args, root));
+        return ok(runTool(tool, args, root));
       } catch (e) {
         const msg = String((e as Error)?.message ?? e).slice(0, 300);
         audit(root, { event: "tool-error", tool: tool.name, error: msg });

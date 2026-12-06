@@ -33,7 +33,7 @@ test("MCP session: initialize, list tools, call list_rules", async () => {
   assert.match(all.result.content[0].text, /Old rule.*superseded/);
 
   const scoped = await c.request("tools/call", { name: "list_rules", arguments: { path: "src/lib/x.ts" } });
-  assert.match(scoped.result.content[0].text, /No active rules/);
+  assert.match(scoped.result.content[0].text, /No matching rules/);
 
   const bad = await c.request("tools/call", { name: "nope", arguments: {} });
   assert.equal(bad.error.code, -32602);

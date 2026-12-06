@@ -1,5 +1,6 @@
 // Run the built plugin the way Claude Code does: through scripts/run.sh, with the hook JSON on stdin.
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { after } from "node:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -36,9 +37,18 @@ export function runHook(event: string, payload: unknown, project: string, extraE
   return { code: r.status, stdout: r.stdout, stderr: r.stderr, json };
 }
 
+// MCP servers still running when a test file ends (e.g. after a failed assertion) are killed,
+// so a failure can't hang the test run.
+const live = new Set<ChildProcess>();
+after(() => {
+  for (const c of live) c.kill();
+});
+
 /** Start the MCP server and talk JSON-RPC to it. */
 export function mcpClient(project: string) {
   const child = spawn(RUN_SH, ["mcp"], { env: pluginEnv(project), stdio: ["pipe", "pipe", "pipe"] });
+  live.add(child);
+  child.on("exit", () => live.delete(child));
   let buf = "";
   const received: any[] = [];
   const waiting = new Map<number, (v: any) => void>();
