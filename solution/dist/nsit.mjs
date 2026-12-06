@@ -2608,25 +2608,45 @@ function packageManager(root, r) {
   return [{ file: file3, kind: "edit", old_string: at2[0], new_string: `${at2[0]}
 ${indent}${indent}"preinstall": ${JSON.stringify(script)}${last ? "" : ","}`, explain: `makes an install with anything but ${use} fail, for people and CI too` }];
 }
-function pushHook(r) {
-  const pushMain = bash(r, "git push origin main") && !bash(r, "git push origin feature-x");
-  const forceAny = bash(r, "git push --force origin feature-x");
-  const forceMain = !forceAny && bash(r, "git push --force origin main");
-  if (!pushMain && !forceAny && !forceMain) return [];
-  const say = (m2) => `echo "${m2} (never-say-it-twice rule ${r.id})" >&2; exit 1`;
-  const lines = [
-    "#!/bin/sh",
-    `# never-say-it-twice rule ${r.id}: ${r.text.replace(/\s+/g, " ")}`,
+var pushKinds = (r) => ({
+  main: bash(r, "git push origin main") && !bash(r, "git push origin feature-x"),
+  forceAny: bash(r, "git push --force origin feature-x"),
+  forceMain: !bash(r, "git push --force origin feature-x") && bash(r, "git push --force origin main")
+});
+function hasOwnHooks(root) {
+  if (existsSync10(join13(root, ".husky"))) return ".husky/ (husky)";
+  try {
+    if (/hooksPath/i.test(readFileSync12(join13(root, ".git", "config"), "utf8"))) return "core.hooksPath (a hooks folder is already set)";
+  } catch {
+  }
+  if (existsSync10(join13(root, ".git", "hooks", "pre-push"))) return ".git/hooks/pre-push";
+  return void 0;
+}
+function pushHook(root, r, all) {
+  const mine = pushKinds(r);
+  if (!mine.main && !mine.forceAny && !mine.forceMain) return [];
+  const group = all.filter((x) => x.id === r.id || x.status === "active" && Object.values(pushKinds(x)).some(Boolean));
+  const kinds = group.map(pushKinds);
+  const main = kinds.some((k) => k.main);
+  const forceAny = kinds.some((k) => k.forceAny);
+  const forceMain = !forceAny && kinds.some((k) => k.forceMain);
+  const ids = group.map((x) => x.id).join(", ");
+  const say = (m2) => `echo "${m2} (never-say-it-twice rule ${ids})" >&2; exit 1`;
+  const body = [
     "zero=0000000000000000000000000000000000000000",
     "while read local_ref local_sha remote_ref remote_sha; do",
     '  case "$remote_ref" in refs/heads/main|refs/heads/master) main=1 ;; *) main=0 ;; esac',
-    ...pushMain ? [`  [ "$main" = 1 ] && { ${say("Do not push to main")}; }`] : [],
-    ...forceAny || forceMain ? [`  ${forceMain ? '[ "$main" = 1 ] && ' : ""}[ "$remote_sha" != "$zero" ] && [ "$local_sha" != "$zero" ] && ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null && { ${say(`Do not force push${forceMain ? " to main" : ""}`)}; }`] : [],
-    "done",
-    "exit 0",
-    ""
+    ...main ? [`  [ "$main" = 1 ] && { ${say("Do not push to main")}; }`] : [],
+    // a push to main is already refused above, so a force-to-main check would never run
+    ...forceAny || forceMain && !main ? [`  ${forceMain ? '[ "$main" = 1 ] && ' : ""}[ "$remote_sha" != "$zero" ] && [ "$local_sha" != "$zero" ] && { git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; [ $? = 1 ]; } && { ${say(`Do not force push${forceMain ? " to main" : ""}`)}; }`] : [],
+    "done"
   ];
-  return [{ file: ".githooks/pre-push", kind: "create", content: lines.join("\n"), explain: "refuses the push before it leaves the machine, for anyone who turns the hooks on", run: "chmod +x .githooks/pre-push && git config core.hooksPath .githooks" }];
+  const content = ["#!/bin/sh", `# never-say-it-twice rules ${ids}: ${group.map((x) => x.text.replace(/\s+/g, " ")).join(" | ")}`, ...body, "exit 0", ""].join("\n");
+  const file3 = ".githooks/pre-push";
+  const own = hasOwnHooks(root) ?? (existsSync10(join13(root, file3)) ? `${file3}` : void 0);
+  if (own) return [{ file: file3, kind: "manual", explain: `This project already has its own git hooks (${own}), so nothing is written over them. Add this check to your pre-push hook by hand (it reads the push list from stdin):
+${body.join("\n")}` }];
+  return [{ file: file3, kind: "create", content, explain: `refuses the push before it leaves the machine${group.length > 1 ? `; one hook for ${group.length} rules (${ids}): set backed_by on each` : ""}`, run: "chmod +x .githooks/pre-push && git config core.hooksPath .githooks" }];
 }
 function envIgnore(root, r) {
   if (!matchOf(r)?.paths?.some((p) => p === ".env" || p.startsWith(".env."))) return [];
@@ -2641,7 +2661,8 @@ ${add}` }];
 ${add}`, explain }];
 }
 function proposals(root, r) {
-  return [...packageManager(root, r), ...pushHook(r), ...envIgnore(root, r)];
+  const store = load(root);
+  return [...packageManager(root, r), ...pushHook(root, r, [...store.rules, ...mdRules(root, store.rules)]), ...envIgnore(root, r)];
 }
 var usable = (ps) => ps.filter((p) => p.kind !== "manual");
 

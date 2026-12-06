@@ -11,6 +11,8 @@ import { TOOLS, runTool } from "../src/mcp/tools.ts";
 import { rule, tempProject } from "./helpers/project.ts";
 import { session } from "./helpers/session.ts";
 import { runHook } from "./helpers/run.ts";
+import { spawnSync } from "node:child_process";
+import { mdRules } from "../src/enforce/mdrules.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const call = (name: string, args: Record<string, unknown>, root: string) => ({ text: runTool(TOOLS.find((t) => t.name === name)!, args, root).content[0]!.text });
@@ -80,4 +82,59 @@ test("L6 per project: the dry run and the budget footer ignore sessions of other
   assert.match(call("list_rules", { view: "score" }, b).text, /Context used: this session ~0\.\dK \(1 reminder\)/);
   assert.doesNotMatch(call("list_rules", { view: "score" }, a).text, /Context used/);
   delete process.env.CLAUDE_PLUGIN_DATA;
+});
+
+const claudeMd = (root: string, ...lines: string[]) => writeFileSync(join(root, "CLAUDE.md"), lines.map((l) => `- ${l}\n`).join(""));
+const proposeAll = (root: string, i = 0) => {
+  const id = mdRules(root, [])[i]!.id;
+  const text = call("propose_check", { rule_id: id }, root).text;
+  return { text, plans: text.split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l)) };
+};
+
+test("L3 pre-push: never written over an existing hook, husky or a hooks folder that is already set", () => {
+  const mk = () => {
+    const root = tempProject();
+    claudeMd(root, "Never push directly to main");
+    return root;
+  };
+  const own = mk();
+  mkdirSync(join(own, ".githooks"));
+  writeFileSync(join(own, ".githooks/pre-push"), "#!/bin/sh\necho mine\n");
+  const husky = mk();
+  mkdirSync(join(husky, ".husky"));
+  const path = mk();
+  writeFileSync(join(path, ".git/config"), "[core]\n\thooksPath = .config/hooks\n");
+  for (const root of [own, husky, path]) {
+    const { text, plans } = proposeAll(root);
+    assert.deepEqual(plans, [], "nothing to apply");
+    assert.match(text, /already has its own git hooks/);
+    assert.match(text, /by hand/);
+    assert.match(text, /refs\/heads\/main/, "the lines to add are given");
+    assert.doesNotMatch(text, /After it is applied/);
+  }
+});
+
+test("L3 + L12 pre-push: one hook covers all push rules; no dead force-to-main line; an unknown commit is not called a force push", () => {
+  const root = tempProject();
+  claudeMd(root, "Never push directly to main", "Never force push to main", "Don't force push");
+  const first = proposeAll(root, 0);
+  const second = proposeAll(root, 1);
+  assert.equal(first.plans.length, 1);
+  assert.equal(first.plans[0].content, second.plans[0].content, "the same file for every push rule");
+  const ids = mdRules(root, []).map((r) => r.id);
+  for (const id of ids) assert.ok(first.plans[0].content.includes(id), `names ${id}`);
+  assert.match(first.text, /set backed_by on each/);
+  const hook = join(tmpDir("nsit-hook-"), "pre-push");
+  writeFileSync(hook, first.plans[0].content);
+  const repo = tmpDir("nsit-hookrepo-");
+  spawnSync("git", ["-C", repo, "init", "-q"]);
+  spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a"]);
+  const head = spawnSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+  const push = (ref: string, remote: string) => spawnSync("sh", [hook], { cwd: repo, input: `refs/heads/x ${head} ${ref} ${remote}\n`, encoding: "utf8" }).status;
+  assert.equal(push("refs/heads/feature", "1".repeat(40)), 0, "the remote's commit is not here: unknown, not a force push");
+  assert.equal(push("refs/heads/main", "1".repeat(40)), 1, "main is refused anyway");
+  // main + force-to-main only: the force line could never run
+  const only = tempProject();
+  claudeMd(only, "Never push directly to main", "Never force push to main");
+  assert.doesNotMatch(proposeAll(only).plans[0].content, /merge-base/);
 });

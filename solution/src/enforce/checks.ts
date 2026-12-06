@@ -3,8 +3,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Rule } from "../store/schema.ts";
+import { load } from "../store/store.ts";
 import { hits, matchOf } from "./match.ts";
-import { recommended } from "./mdrules.ts";
+import { mdRules, recommended } from "./mdrules.ts";
 
 export type Proposal = {
   file: string;
@@ -38,27 +39,52 @@ function packageManager(root: string, r: Rule): Proposal[] {
   return [{ file, kind: "edit", old_string: at[0], new_string: `${at[0]}\n${indent}${indent}"preinstall": ${JSON.stringify(script)}${last ? "" : ","}`, explain: `makes an install with anything but ${use} fail, for people and CI too` }];
 }
 
-function pushHook(r: Rule): Proposal[] {
-  const pushMain = bash(r, "git push origin main") && !bash(r, "git push origin feature-x");
-  const forceAny = bash(r, "git push --force origin feature-x");
-  const forceMain = !forceAny && bash(r, "git push --force origin main");
-  if (!pushMain && !forceAny && !forceMain) return [];
-  const say = (m: string) => `echo "${m} (never-say-it-twice rule ${r.id})" >&2; exit 1`;
-  const lines = [
-    "#!/bin/sh",
-    `# never-say-it-twice rule ${r.id}: ${r.text.replace(/\s+/g, " ")}`,
+/** What a rule asks of pushes: no push to main, no force push anywhere, or none to main. */
+const pushKinds = (r: Rule) => ({
+  main: bash(r, "git push origin main") && !bash(r, "git push origin feature-x"),
+  forceAny: bash(r, "git push --force origin feature-x"),
+  forceMain: !bash(r, "git push --force origin feature-x") && bash(r, "git push --force origin main"),
+});
+
+/** True when the project already has git hooks of its own that a new hooksPath or file would replace. */
+function hasOwnHooks(root: string): string | undefined {
+  if (existsSync(join(root, ".husky"))) return ".husky/ (husky)";
+  try {
+    if (/hooksPath/i.test(readFileSync(join(root, ".git", "config"), "utf8"))) return "core.hooksPath (a hooks folder is already set)";
+  } catch {
+    /* no readable .git/config: nothing to protect */
+  }
+  if (existsSync(join(root, ".git", "hooks", "pre-push"))) return ".git/hooks/pre-push";
+  return undefined;
+}
+
+/** One pre-push hook for every push rule of the project, so two rules never fight over the file. */
+function pushHook(root: string, r: Rule, all: Rule[]): Proposal[] {
+  const mine = pushKinds(r);
+  if (!mine.main && !mine.forceAny && !mine.forceMain) return [];
+  const group = all.filter((x) => x.id === r.id || (x.status === "active" && Object.values(pushKinds(x)).some(Boolean)));
+  const kinds = group.map(pushKinds);
+  const main = kinds.some((k) => k.main);
+  const forceAny = kinds.some((k) => k.forceAny);
+  const forceMain = !forceAny && kinds.some((k) => k.forceMain);
+  const ids = group.map((x) => x.id).join(", ");
+  const say = (m: string) => `echo "${m} (never-say-it-twice rule ${ids})" >&2; exit 1`;
+  const body = [
     "zero=0000000000000000000000000000000000000000",
     "while read local_ref local_sha remote_ref remote_sha; do",
     '  case "$remote_ref" in refs/heads/main|refs/heads/master) main=1 ;; *) main=0 ;; esac',
-    ...(pushMain ? [`  [ "$main" = 1 ] && { ${say("Do not push to main")}; }`] : []),
-    ...(forceAny || forceMain
-      ? [`  ${forceMain ? '[ "$main" = 1 ] && ' : ""}[ "$remote_sha" != "$zero" ] && [ "$local_sha" != "$zero" ] && ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null && { ${say(`Do not force push${forceMain ? " to main" : ""}`)}; }`]
+    ...(main ? [`  [ "$main" = 1 ] && { ${say("Do not push to main")}; }`] : []),
+    // a push to main is already refused above, so a force-to-main check would never run
+    ...(forceAny || (forceMain && !main)
+      ? [`  ${forceMain ? '[ "$main" = 1 ] && ' : ""}[ "$remote_sha" != "$zero" ] && [ "$local_sha" != "$zero" ] && { git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; [ $? = 1 ]; } && { ${say(`Do not force push${forceMain ? " to main" : ""}`)}; }`]
       : []),
     "done",
-    "exit 0",
-    "",
   ];
-  return [{ file: ".githooks/pre-push", kind: "create", content: lines.join("\n"), explain: "refuses the push before it leaves the machine, for anyone who turns the hooks on", run: "chmod +x .githooks/pre-push && git config core.hooksPath .githooks" }];
+  const content = ["#!/bin/sh", `# never-say-it-twice rules ${ids}: ${group.map((x) => x.text.replace(/\s+/g, " ")).join(" | ")}`, ...body, "exit 0", ""].join("\n");
+  const file = ".githooks/pre-push";
+  const own = hasOwnHooks(root) ?? (existsSync(join(root, file)) ? `${file}` : undefined);
+  if (own) return [{ file, kind: "manual", explain: `This project already has its own git hooks (${own}), so nothing is written over them. Add this check to your pre-push hook by hand (it reads the push list from stdin):\n${body.join("\n")}` }];
+  return [{ file, kind: "create", content, explain: `refuses the push before it leaves the machine${group.length > 1 ? `; one hook for ${group.length} rules (${ids}): set backed_by on each` : ""}`, run: "chmod +x .githooks/pre-push && git config core.hooksPath .githooks" }];
 }
 
 function envIgnore(root: string, r: Rule): Proposal[] {
@@ -74,7 +100,8 @@ function envIgnore(root: string, r: Rule): Proposal[] {
 
 /** What could back this rule: zero or more proposals. */
 export function proposals(root: string, r: Rule): Proposal[] {
-  return [...packageManager(root, r), ...pushHook(r), ...envIgnore(root, r)];
+  const store = load(root);
+  return [...packageManager(root, r), ...pushHook(root, r, [...store.rules, ...mdRules(root, store.rules)]), ...envIgnore(root, r)];
 }
 
 /** The ones an edit can apply. */
