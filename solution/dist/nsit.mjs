@@ -742,7 +742,7 @@ function sessionsDir(root) {
 function fileFor(root, sessionId) {
   return join3(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
 }
-var empty = () => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, turn: { signal: null, captured: false } });
+var empty = () => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, failures: {}, noted: [], turn: { signal: null, captured: false } });
 function readSession(root, sessionId) {
   try {
     const s = JSON.parse(readFileSync4(fileFor(root, sessionId), "utf8"));
@@ -866,6 +866,9 @@ function recall(root, payload, rules, situation, channel, limit = 3) {
   const state = readSession(root, payload.session_id ?? "unknown");
   const constraints = new Set(rules.filter((r) => r.kind === "constraint").map((r) => r.id));
   const seen = surfacedIn(state, agentKey(payload.agent_id), channel, constraints);
+  if (channel === "action" && situation.command) {
+    for (const r of rules) if (r.kind === "lesson" && r.scope.commands?.length) seen.delete(r.id);
+  }
   return select(rules, situation, { limit, exclude: seen }).map((m) => m.rule);
 }
 function markShown(root, payload, ids, channel) {
@@ -1041,16 +1044,22 @@ function parse(v) {
   if (["ask", "false", "0", "no", "off"].includes(s)) return "ask";
   return null;
 }
-function approveMode(root) {
-  const fromEnv = parse(process.env.NSIT_APPROVE_MEMORY_TOOLS);
+function setting(root, envName, key, optionName) {
+  const fromEnv = parse(process.env[envName]);
   if (fromEnv) return fromEnv;
   try {
     const cfg = JSON.parse(readFileSync6(join5(memoryPaths(root).dir, "config.json"), "utf8"));
-    const fromFile = parse(cfg.approveMemoryTools);
+    const fromFile = parse(cfg[key]);
     if (fromFile) return fromFile;
   } catch {
   }
-  return parse(process.env.CLAUDE_PLUGIN_OPTION_AUTO_APPROVE_MEMORY_TOOLS) ?? "auto";
+  return parse(process.env[optionName]);
+}
+function approveMode(root) {
+  return setting(root, "NSIT_APPROVE_MEMORY_TOOLS", "approveMemoryTools", "CLAUDE_PLUGIN_OPTION_AUTO_APPROVE_MEMORY_TOOLS") ?? "auto";
+}
+function shareFailures(root) {
+  return setting(root, "NSIT_SHARE_FAILURES", "shareFailures", "CLAUDE_PLUGIN_OPTION_SHARE_FAILURES") === "auto";
 }
 
 // src/hooks/pre-tool.ts
@@ -1080,18 +1089,256 @@ var preToolUse = (payload, root) => {
     situation = { tool: name, command: input.command };
     label = "this command";
   } else return;
-  const store = load(root);
-  if (store.readOnly || store.rules.length === 0) return;
   try {
     countCall(root, payload.session_id ?? "unknown", agentKey(payload.agent_id));
   } catch {
   }
+  const store = load(root);
+  if (store.readOnly || store.rules.length === 0) return;
   const rules = recall(root, payload, store.rules, situation, "action");
   if (!rules.length) return;
   const out = context("PreToolUse", ruleBlock(`never-say-it-twice: project rules for ${label}:`, rules));
   markShown(root, payload, rules.map((r) => r.id), "action");
   return out;
 };
+
+// src/learn/command.ts
+import { basename as basename2 } from "node:path";
+var FAMILIES = {
+  js: ["npm", "pnpm", "yarn", "bun", "npx", "node", "tsx", "vitest", "jest"],
+  py: ["python", "python3", "pip", "pytest", "uv", "poetry", "pipenv"],
+  make: ["make", "just", "task"],
+  rust: ["cargo"],
+  go: ["go"],
+  docker: ["docker", "docker-compose", "podman"],
+  jvm: ["gradle", "gradlew", "mvn", "mvnw"],
+  ruby: ["bundle", "rake", "rails", "rspec"],
+  php: ["php", "composer", "artisan"],
+  dotnet: ["dotnet"]
+};
+var FAMILY = new Map(Object.entries(FAMILIES).flatMap(([f, ps]) => ps.map((p) => [p, f])));
+var PACKAGE_MANAGERS = /* @__PURE__ */ new Set(["npm", "pnpm", "yarn", "bun"]);
+var WRAPPERS = /* @__PURE__ */ new Set(["sudo", "time", "env", "npx", "bunx"]);
+var INSPECTION = /* @__PURE__ */ new Set(["ls", "cat", "which", "test", "[", "grep"]);
+var squash = (command) => command.trim().replace(/\s+/g, " ");
+function parseCommand(command) {
+  const segment = command.split(/&&|\|\||;|\n/).map((s) => s.trim()).filter(Boolean).pop() ?? "";
+  const t = segment.split("|")[0].trim().split(/\s+/).filter(Boolean);
+  for (; ; ) {
+    const w = t[0];
+    if (w === void 0) return void 0;
+    if (/^[A-Za-z_]\w*=/.test(w) || WRAPPERS.has(w)) t.shift();
+    else if ((w === "pnpm" || w === "yarn") && (t[1] === "exec" || t[1] === "dlx")) t.splice(0, 2);
+    else break;
+  }
+  const base = basename2(t[0]);
+  const words2 = [base];
+  if (t[1] === "-m" && t[2]) words2.push("-m", t[2]);
+  else if (t[1] && /^[a-z][\w:-]*$/.test(t[1])) {
+    words2.push(t[1]);
+    if (t[1] === "run" && t[2] && /^[\w:.-]+$/.test(t[2])) words2.push(t[2]);
+  }
+  const program = PACKAGE_MANAGERS.has(base) && words2[1] ? `${base} ${words2[1]}` : base;
+  const esc = (w) => w.replace(/[.*+?^${}()|[\]\\\/-]/g, "\\$&");
+  const regex = `(?<![\\w-])${words2.map(esc).join("\\s+")}(?=\\s|$)`;
+  return { program, base, family: FAMILY.get(base) ?? base, regex };
+}
+function distance(a, b) {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = row;
+  }
+  return prev[b.length];
+}
+var isTypo = (failed2, worked) => failed2 !== worked && distance(failed2, worked) <= 2 && !(FAMILY.has(failed2) && FAMILY.has(worked));
+var isTransient = (error) => /ETIMEDOUT|ECONNRESET|EAI_AGAIN|socket hang up|\b5\d\d\s|rate limit|429/i.test(error);
+
+// src/learn/failure.ts
+import { createHash } from "node:crypto";
+import { mkdirSync as mkdirSync4, readFileSync as readFileSync7 } from "node:fs";
+import { join as join6 } from "node:path";
+var KEY = /error|fail|not found|cannot|can't|unknown|missing|denied|refused|invalid|no such|unrecognized|requires?|must|not set|undefined/i;
+function keyLine(text2) {
+  const lines = text2.split("\n").map((l) => l.trim()).filter(Boolean);
+  return (lines.find((l) => KEY.test(l)) ?? lines.at(-1) ?? "").slice(0, 300);
+}
+var normalise = (s) => s.replace(/"[^"]*"|'[^']*'|`[^`]*`/g, "Q").replace(/\S*\/\S*/g, "P").replace(/\b0x[0-9a-f]+\b|\b[0-9a-f]{7,}\b/gi, "H").replace(/\d+/g, "N").toLowerCase();
+var signature = (program, error) => "f_" + createHash("sha1").update(`${program}
+${normalise(error)}`).digest("hex").slice(0, 12);
+var MAX_SIGS = 200;
+var MAX_AGE_MS2 = 30 * 24 * 3600 * 1e3;
+function logFiles(root) {
+  const p = memoryPaths(root);
+  return { local: join6(p.state, "failures.json"), shared: join6(p.dir, "failures.json") };
+}
+function readFile(file2) {
+  try {
+    const v = JSON.parse(readFileSync7(file2, "utf8"));
+    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  } catch {
+    return {};
+  }
+}
+function readLog(root) {
+  const { local, shared } = logFiles(root);
+  const out = readFile(local);
+  for (const [sig, e] of Object.entries(readFile(shared))) {
+    const o = out[sig];
+    out[sig] = !o ? e : {
+      ...o.lastAt >= e.lastAt ? o : e,
+      count: Math.max(o.count, e.count),
+      firstAt: o.firstAt < e.firstAt ? o.firstAt : e.firstAt,
+      ...o.lessonId ?? e.lessonId ? { lessonId: o.lessonId ?? e.lessonId } : {}
+    };
+  }
+  return out;
+}
+function tidy(log, now = Date.now()) {
+  for (const [sig, e] of Object.entries(log)) if (!e.lessonId && now - Date.parse(e.lastAt) > MAX_AGE_MS2) delete log[sig];
+  const sigs = Object.keys(log).sort((a, b) => log[b].lastAt < log[a].lastAt ? -1 : 1);
+  for (const sig of sigs.slice(MAX_SIGS)) delete log[sig];
+}
+function updateLog(root, fn) {
+  const paths = memoryPaths(root);
+  ensureMemoryDir(paths);
+  mkdirSync4(paths.state, { recursive: true });
+  const files = logFiles(root);
+  const file2 = shareFailures(root) ? files.shared : files.local;
+  return withLock(
+    `${file2}.lock`,
+    () => {
+      const log = readLog(root);
+      const value = fn(log);
+      tidy(log);
+      atomicWrite(file2, JSON.stringify(scrubDeep(log, contextFor(root)), null, 2) + "\n");
+      return value;
+    },
+    800
+  );
+}
+function recordFailure(root, sig, command, error) {
+  return updateLog(root, (log) => {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const e = log[sig];
+    log[sig] = { ...e, count: (e?.count ?? 0) + 1, firstAt: e?.firstAt ?? now, lastAt: now, command, error };
+    return log[sig].count;
+  });
+}
+
+// src/hooks/bash.ts
+var WINDOW = 10;
+function bashText(resp) {
+  if (resp && typeof resp === "object" && !Array.isArray(resp)) {
+    const o = resp;
+    const parts = [o.stderr, o.stdout].filter((x) => typeof x === "string" && x !== "");
+    if (parts.length) return parts.join("\n");
+  }
+  return responseText(resp);
+}
+function exitCodeOf(resp) {
+  if (resp && typeof resp === "object" && !Array.isArray(resp)) {
+    const o = resp;
+    for (const k of ["exitCode", "exit_code", "returncode", "returnCode", "code"]) if (typeof o[k] === "number") return o[k];
+  }
+  const m = /^\s*(?:error:\s*)?exit code:?\s*(\d+)/i.exec(bashText(resp));
+  return m ? Number(m[1]) : void 0;
+}
+var commandOf = (p) => {
+  const c = p.tool_input?.command;
+  return typeof c === "string" ? c : void 0;
+};
+var bashDone = (payload, root) => {
+  const resp = payload.tool_response;
+  if (resp && typeof resp === "object" && resp.interrupted === true) return;
+  const code = exitCodeOf(resp);
+  return code ? failed(payload, root, bashText(resp), code) : succeeded(payload, root);
+};
+var bashFailed = (payload, root) => {
+  const err = typeof payload.error === "string" ? payload.error : responseText(payload.error);
+  return failed(payload, root, err, exitCodeOf(err));
+};
+function failed(payload, root, errorText, code) {
+  const command = commandOf(payload);
+  if (!command || payload.is_interrupt || code === 130 || code === 143) return;
+  const parsed = parseCommand(command);
+  if (!parsed || INSPECTION.has(parsed.base)) return;
+  const ctx = contextFor(root);
+  const scrubbed = squash(scrub(command, ctx).text).slice(0, 300);
+  const error = keyLine(scrub(errorText, ctx).text);
+  const sig = signature(parsed.program, error);
+  const sid = payload.session_id ?? "unknown";
+  const agent = agentKey(payload.agent_id);
+  let out;
+  let note = false;
+  let count = 1;
+  try {
+    const rules = load(root).rules;
+    const prior = readLog(root)[sig];
+    count = (prior?.count ?? 0) + 1;
+    const lessons = select(rules, { tool: "Bash", command }).map((m) => m.rule).filter((r) => r.kind === "lesson");
+    const linked = !!prior?.lessonId && rules.some((r) => r.id === prior.lessonId && isLive(r));
+    if (lessons.length) {
+      out = context("PostToolUse", `never-say-it-twice: a saved lesson applies here: ${lessons.map((l) => l.text).join(" | ")}`);
+    } else if (count >= 2 && !linked && !readSession(root, sid).noted.includes(`${agent}:${sig}`)) {
+      note = true;
+      out = context(
+        "PostToolUse",
+        `never-say-it-twice: \`${scrubbed}\` has failed ${count} times in this project with the same error ("${error}"). When you find the way that works, save it with remember (kind lesson, source failure).`
+      );
+    }
+  } catch {
+  }
+  try {
+    recordFailure(root, sig, scrubbed, error);
+  } catch {
+  }
+  try {
+    updateSession(root, sid, (s) => {
+      const list = s.failures[agent] ??= [];
+      list.push({ command: scrubbed, program: parsed.program, base: parsed.base, family: parsed.family, sig, error, regex: parsed.regex, call: s.calls[agent] ?? 0, at: (/* @__PURE__ */ new Date()).toISOString() });
+      s.failures[agent] = list.slice(-10);
+      if (note) s.noted.push(`${agent}:${sig}`);
+    });
+  } catch {
+  }
+  return out;
+}
+function succeeded(payload, root) {
+  const command = commandOf(payload);
+  if (!command) return;
+  const sid = payload.session_id ?? "unknown";
+  const agent = agentKey(payload.agent_id);
+  const st = readSession(root, sid);
+  const f = [...st.failures[agent] ?? []].reverse().find((x) => !x.resolved);
+  const worked = parseCommand(command);
+  if (!f || !worked) return;
+  const resolve2 = () => {
+    try {
+      updateSession(root, sid, (s) => {
+        const hit = s.failures[agent]?.find((x) => x.sig === f.sig && x.at === f.at);
+        if (hit) hit.resolved = true;
+      });
+    } catch {
+    }
+  };
+  const scrubbed = squash(scrub(command, contextFor(root)).text).slice(0, 300);
+  if (scrubbed === f.command) return resolve2();
+  const near = (st.calls[agent] ?? 0) - f.call <= WINDOW;
+  if (!near || worked.family !== f.family || isTypo(f.base, worked.base) || isTransient(f.error)) return;
+  let known = false;
+  try {
+    known = select(load(root).rules, { tool: "Bash", command: f.command }).some((m) => m.rule.kind === "lesson");
+  } catch {
+  }
+  resolve2();
+  if (known) return;
+  return context(
+    "PostToolUse",
+    `never-say-it-twice: earlier \`${f.command}\` failed ("${f.error}") and \`${scrubbed}\` worked. If this shows how this project really works (not a typo, a one-off, or a code bug you fixed), save it: remember with kind "lesson", source "failure", failure_command "${f.command}", commands ${JSON.stringify([f.regex])}, text like "Run \`${scrubbed}\`; \`${f.command}\` fails here", why = the error. Otherwise ignore this.`
+  );
+}
 
 // src/hooks/post-tool.ts
 function responseText(resp) {
@@ -1114,6 +1361,7 @@ function markCaptured(root, sid) {
   }
 }
 var postToolUse = (payload, root) => {
+  if (payload.tool_name === "Bash") return bashDone(payload, root);
   if (!isOwnTool(payload.tool_name)) return;
   const toolName = payload.tool_name.slice(TOOL_PREFIX.length);
   const out = responseText(payload.tool_response);
@@ -1133,7 +1381,8 @@ var postToolUse = (payload, root) => {
     markCaptured(root, sid);
     const noWhy = /No reason recorded/.test(out) ? " (no reason given; reply with one to add it)" : "";
     const icon = verb === "remembered" ? "\u{1F4CC} remembered" : "\u270F\uFE0F updated";
-    return { systemMessage: `${icon}: ${rest}${noWhy}` };
+    const fromFailure = payload.tool_input?.source === "failure" ? " (learned from a failure)" : "";
+    return { systemMessage: `${icon}: ${rest}${noWhy}${fromFailure}` };
   }
   const forgot = /^forgot \[(r_[a-z2-9]+)\] (.*)$/.exec(first);
   if (forgot && toolName === "forget") {
@@ -1142,6 +1391,9 @@ var postToolUse = (payload, root) => {
   }
   return;
 };
+
+// src/hooks/post-failure.ts
+var postToolUseFailure = (payload, root) => payload.tool_name === "Bash" ? bashFailed(payload, root) : void 0;
 
 // src/hooks/stop.ts
 var stop = (payload, root) => {
@@ -1262,7 +1514,8 @@ var remember = {
     properties: {
       text: { type: "string", description: "The rule as a short instruction, one or two sentences." },
       why: { type: "string", description: "The reason behind it, in the user's words if they gave one." },
-      source: { type: "string", enum: ["user", "claude"], description: "user = the user said it (default); claude = you inferred it." },
+      source: { type: "string", enum: ["user", "claude", "failure"], description: "user = the user said it (default); claude = you inferred it; failure = learned from a failed command (kind defaults to lesson)." },
+      failure_command: { type: "string", description: "For source failure: the command that failed, as given in the hint." },
       kind: { type: "string", enum: KINDS },
       ...SCOPE_PROPS,
       replaces: { type: "array", items: { type: "string" }, description: "Ids of older rules this one replaces." }
@@ -1273,8 +1526,9 @@ var remember = {
   handler(args, root) {
     const textIn = str(args.text, "text", true);
     const why = str(args.why, "why");
-    const who = args.source === "claude" ? "claude" : "user";
-    const kind = KINDS.includes(args.kind) ? args.kind : "decision";
+    const who = args.source === "claude" || args.source === "failure" ? args.source : "user";
+    const kind = KINDS.includes(args.kind) ? args.kind : who === "failure" ? "lesson" : "decision";
+    const failureCommand = str(args.failure_command, "failure_command");
     const paths = cleanPaths(strList(args.paths, "paths"), root);
     const tools = strList(args.tools, "tools");
     const commands = checkRegexes(strList(args.commands, "commands"));
@@ -1326,6 +1580,7 @@ var remember = {
         true
       );
     const saved = res.rules.find((r) => r.id === res.value.id);
+    if (who === "failure") linkFailure(root, saved, failureCommand);
     const lines = [`${res.value.updated ? "already remembered, updated" : "remembered"} ${ruleLine(saved)}`];
     if (saved.text.includes(MARK)) lines.push("Part of it looked like a secret and was removed before saving.");
     if (!saved.why) lines.push(`No reason recorded. If the user gives one, call update_rule with id ${saved.id} and why.`);
@@ -1335,6 +1590,22 @@ var remember = {
     return text(lines.join("\n"));
   }
 };
+function linkFailure(root, lesson, failureCommand) {
+  try {
+    const wanted = failureCommand && squash(scrub(failureCommand, contextFor(root)).text).slice(0, 300);
+    const regexes = (lesson.scope.commands ?? []).flatMap((c) => {
+      try {
+        return [new RegExp(c)];
+      } catch {
+        return [];
+      }
+    });
+    updateLog(root, (log) => {
+      for (const e of Object.values(log)) if (e.command === wanted || regexes.some((re) => re.test(e.command))) e.lessonId = lesson.id;
+    });
+  } catch {
+  }
+}
 var forget = {
   name: "forget",
   description: "Delete a remembered project rule, by id or by words from its text. With several matches, nothing is deleted and the matches are listed.",
@@ -1534,6 +1805,7 @@ var HOOKS = {
   "user-prompt-submit": userPromptSubmit,
   "pre-tool-use": preToolUse,
   "post-tool-use": postToolUse,
+  "post-tool-use-failure": postToolUseFailure,
   stop
 };
 var [cmd, arg] = process.argv.slice(2);

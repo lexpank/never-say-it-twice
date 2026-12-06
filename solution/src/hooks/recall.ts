@@ -15,6 +15,8 @@ export function recall(root: string, payload: HookPayload, rules: Rule[], situat
   const state = readSession(root, payload.session_id ?? "unknown");
   const constraints = new Set(rules.filter((r) => r.kind === "constraint").map((r) => r.id));
   const seen = surfacedIn(state, agentKey(payload.agent_id), channel, constraints);
+  // A lesson about a command comes back every time that command is about to run again.
+  if (channel === "action" && situation.command) for (const r of rules) if (r.kind === "lesson" && r.scope.commands?.length) seen.delete(r.id);
   return select(rules, situation, { limit, exclude: seen }).map((m) => m.rule);
 }
 

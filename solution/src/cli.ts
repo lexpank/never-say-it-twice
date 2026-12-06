@@ -4,6 +4,7 @@ import { sessionStart } from "./hooks/session-start.ts";
 import { userPromptSubmit } from "./hooks/prompt.ts";
 import { preToolUse } from "./hooks/pre-tool.ts";
 import { postToolUse } from "./hooks/post-tool.ts";
+import { postToolUseFailure } from "./hooks/post-failure.ts";
 import { stop } from "./hooks/stop.ts";
 import { serve } from "./mcp/server.ts";
 
@@ -12,6 +13,7 @@ const HOOKS: Record<string, Handler> = {
   "user-prompt-submit": userPromptSubmit,
   "pre-tool-use": preToolUse,
   "post-tool-use": postToolUse,
+  "post-tool-use-failure": postToolUseFailure,
   stop,
 };
 

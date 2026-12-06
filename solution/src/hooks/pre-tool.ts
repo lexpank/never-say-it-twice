@@ -38,13 +38,13 @@ export const preToolUse: Handler = (payload, root) => {
     label = "this command";
   } else return;
 
-  const store = load(root);
-  if (store.readOnly || store.rules.length === 0) return;
   try {
-    countCall(root, payload.session_id ?? "unknown", agentKey(payload.agent_id)); // lets constraints come back after a while
+    countCall(root, payload.session_id ?? "unknown", agentKey(payload.agent_id)); // lets constraints come back, and failures pair up
   } catch {
     /* counting is a nicety */
   }
+  const store = load(root);
+  if (store.readOnly || store.rules.length === 0) return;
   const rules = recall(root, payload, store.rules, situation, "action");
   if (!rules.length) return;
   const out = context("PreToolUse", ruleBlock(`never-say-it-twice: project rules for ${label}:`, rules));

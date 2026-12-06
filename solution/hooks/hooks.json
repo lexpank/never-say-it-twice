@@ -75,6 +75,20 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/run.sh",
+            "args": [
+              "hook",
+              "post-tool-use"
+            ],
+            "timeout": 10
+          }
+        ]
       }
     ],
     "Stop": [
@@ -86,6 +100,22 @@
             "args": [
               "hook",
               "stop"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/run.sh",
+            "args": [
+              "hook",
+              "post-tool-use-failure"
             ],
             "timeout": 10
           }

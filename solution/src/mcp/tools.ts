@@ -5,7 +5,9 @@ import { isAbsolute } from "node:path";
 import { matchesAny, normPath } from "../recall/glob.ts";
 import { relInside, relativeTo } from "../store/paths.ts";
 import { deriveTopics, words } from "../recall/topics.ts";
-import { contextFor, MARK, mostlySecret, scrubDeep } from "../secrets/scrub.ts";
+import { contextFor, MARK, mostlySecret, scrub, scrubDeep } from "../secrets/scrub.ts";
+import { squash } from "../learn/command.ts";
+import { updateLog } from "../learn/failure.ts";
 import { describeExpiry, describeScope } from "../recall/format.ts";
 
 export type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
@@ -126,7 +128,8 @@ const remember: Tool = {
     properties: {
       text: { type: "string", description: "The rule as a short instruction, one or two sentences." },
       why: { type: "string", description: "The reason behind it, in the user's words if they gave one." },
-      source: { type: "string", enum: ["user", "claude"], description: "user = the user said it (default); claude = you inferred it." },
+      source: { type: "string", enum: ["user", "claude", "failure"], description: "user = the user said it (default); claude = you inferred it; failure = learned from a failed command (kind defaults to lesson)." },
+      failure_command: { type: "string", description: "For source failure: the command that failed, as given in the hint." },
       kind: { type: "string", enum: KINDS },
       ...SCOPE_PROPS,
       replaces: { type: "array", items: { type: "string" }, description: "Ids of older rules this one replaces." },
@@ -137,8 +140,9 @@ const remember: Tool = {
   handler(args, root) {
     const textIn = str(args.text, "text", true)!;
     const why = str(args.why, "why");
-    const who: Who = args.source === "claude" ? "claude" : "user";
-    const kind: Kind = KINDS.includes(args.kind as Kind) ? (args.kind as Kind) : "decision";
+    const who: Who = args.source === "claude" || args.source === "failure" ? args.source : "user";
+    const kind: Kind = KINDS.includes(args.kind as Kind) ? (args.kind as Kind) : who === "failure" ? "lesson" : "decision";
+    const failureCommand = str(args.failure_command, "failure_command");
     const paths = cleanPaths(strList(args.paths, "paths"), root);
     const tools = strList(args.tools, "tools");
     const commands = checkRegexes(strList(args.commands, "commands"));
@@ -192,6 +196,7 @@ const remember: Tool = {
         true,
       );
     const saved = res.rules.find((r) => r.id === res.value.id)!;
+    if (who === "failure") linkFailure(root, saved, failureCommand);
     const lines = [`${res.value.updated ? "already remembered, updated" : "remembered"} ${ruleLine(saved)}`];
     if (saved.text.includes(MARK)) lines.push("Part of it looked like a secret and was removed before saving.");
     if (!saved.why) lines.push(`No reason recorded. If the user gives one, call update_rule with id ${saved.id} and why.`);
@@ -201,6 +206,25 @@ const remember: Tool = {
     return text(lines.join("\n"));
   },
 };
+
+/** Tie the failure log's entries to the lesson, so a repeat of the failure is not called "new" again. Best effort. */
+function linkFailure(root: string, lesson: Rule, failureCommand: string | undefined): void {
+  try {
+    const wanted = failureCommand && squash(scrub(failureCommand, contextFor(root)).text).slice(0, 300);
+    const regexes = (lesson.scope.commands ?? []).flatMap((c) => {
+      try {
+        return [new RegExp(c)];
+      } catch {
+        return [];
+      }
+    });
+    updateLog(root, (log) => {
+      for (const e of Object.values(log)) if (e.command === wanted || regexes.some((re) => re.test(e.command))) e.lessonId = lesson.id;
+    });
+  } catch {
+    /* the rule is saved either way */
+  }
+}
 
 const forget: Tool = {
   name: "forget",

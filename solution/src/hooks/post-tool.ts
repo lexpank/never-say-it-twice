@@ -1,8 +1,9 @@
-// PostToolUse on our own tools (C3): show the user what was remembered, stamp the session, note the capture.
+// PostToolUse on our own tools (C3), and on Bash (bash.ts): show the user what was remembered, stamp the session, note the capture.
 import type { Handler } from "./io.ts";
 import { isOwnTool, TOOL_PREFIX } from "./names.ts";
 import { updateStats } from "../state/stats.ts";
 import { updateSession } from "../state/session.ts";
+import { bashDone } from "./bash.ts";
 
 /** The text of an MCP tool response, whatever shape Claude Code hands it to us in. */
 export function responseText(resp: unknown): string {
@@ -29,6 +30,7 @@ function markCaptured(root: string, sid: string): void {
 }
 
 export const postToolUse: Handler = (payload, root) => {
+  if (payload.tool_name === "Bash") return bashDone(payload, root);
   if (!isOwnTool(payload.tool_name)) return;
   const toolName = payload.tool_name.slice(TOOL_PREFIX.length);
   const out = responseText(payload.tool_response);
@@ -51,7 +53,8 @@ export const postToolUse: Handler = (payload, root) => {
     markCaptured(root, sid);
     const noWhy = /No reason recorded/.test(out) ? " (no reason given; reply with one to add it)" : "";
     const icon = verb === "remembered" ? "📌 remembered" : "✏️ updated";
-    return { systemMessage: `${icon}: ${rest}${noWhy}` };
+    const fromFailure = (payload.tool_input as Record<string, unknown> | undefined)?.source === "failure" ? " (learned from a failure)" : "";
+    return { systemMessage: `${icon}: ${rest}${noWhy}${fromFailure}` };
   }
 
   const forgot = /^forgot \[(r_[a-z2-9]+)\] (.*)$/.exec(first);
