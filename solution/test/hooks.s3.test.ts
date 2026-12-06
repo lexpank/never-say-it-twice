@@ -295,3 +295,17 @@ test("S3.2: a piped test failure is no how-to failure, and a piped rerun of a co
   t.ok("npm test 2>&1 | tail -40", { stdout: TEST_FAIL, stderr: "", interrupted: false });
   assert.equal(t.ok("npm run test:unit 2>&1 | tail -20").stdout, "", "nothing was recorded");
 });
+
+test("S9 T8 the same failure in 3 sessions with no working form gets the save-a-lesson hint, once per session", () => {
+  const s = session("a1");
+  const failIn = (sid: string) => {
+    const payload = { session_id: sid, tool_name: "Bash", tool_input: { command: "npm test" }, error: `Exit code 1\n${NO_TEST}`, is_interrupt: false };
+    s.hook("pre-tool-use", { session_id: sid, tool_name: "Bash", tool_input: { command: "npm test" } });
+    return s.ctx(s.hook("post-tool-use-failure", payload));
+  };
+  assert.equal(failIn("a1"), undefined, "first failure: quiet");
+  assert.match(failIn("a2")!, /failed 2 times/);
+  const third = failIn("a3")!;
+  assert.match(third, /failed 3 times.*save it with remember/s);
+  assert.equal(failIn("a3"), undefined, "once per session");
+});
