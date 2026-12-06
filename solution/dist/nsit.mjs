@@ -2105,16 +2105,31 @@ function programForms(text3) {
   }
   return [...out];
 }
+var TEMPLATES = [
+  { test: /\b(?:never|don'?t|do not)\b.{0,30}\bpush\b.{0,30}\b(?:to|into|on)\s+(?:main|master)\b/i, commands: ["git\\s+push(?:\\s+\\S+)*\\s+(?:origin\\s+)?(?:main|master)\\b", "git\\s+push(?:\\s+\\S+)*\\s+\\S*:(?:main|master)\\b"] },
+  { test: /\b(?:never|don'?t|do not|no)\b.{0,20}\bforce[- ]?push/i, commands: ["git\\s+push\\b.*\\s(?:-f|--force(?:-with-lease)?)\\b"] },
+  { test: /\b(?:never|don'?t|do not|no)\b.{0,15}\b(?:use|run)?\s*sudo\b/i, commands: ["(?<![\\w-])sudo(?![\\w-])"] },
+  { test: /\b(?:never|don'?t|do not)\b.{0,20}\bcommit\b.{0,20}\.env\b/i, paths: [".env", ".env.*"] }
+];
+function forbidden(text3) {
+  const t = TEMPLATES.filter((x) => x.test.test(text3));
+  if (t.length) {
+    const paths2 = t.flatMap((x) => x.paths ?? []);
+    return { commands: t.flatMap((x) => x.commands ?? []), paths: paths2, vcs: paths2.length > 0, tpl: true };
+  }
+  const ticked = [...text3.matchAll(/`([^`]+)`/g)].filter((m2) => isCommand(m2[1])).map((m2) => esc(m2[1]));
+  const candidates = [...programForms(text3), ...ticked];
+  const { paths, vcs } = forbiddenPaths(text3);
+  const found = paths.length ? [] : forbiddenCommands(text3, candidates);
+  const commands = found.filter((c) => ticked.includes(c) || !found.some((t2) => ticked.includes(t2) && new RegExp(c).test(t2)));
+  return { commands, paths, vcs };
+}
 function derive(root) {
   const rules = [];
   for (const l of scan(root).lines) {
     if (!loadedAtStart(root, l.file)) continue;
     const text3 = l.part ?? l.text;
-    const ticked = [...text3.matchAll(/`([^`]+)`/g)].filter((m2) => isCommand(m2[1])).map((m2) => esc(m2[1]));
-    const candidates = [...programForms(text3), ...ticked];
-    const { paths, vcs } = forbiddenPaths(text3);
-    const found = paths.length ? [] : forbiddenCommands(text3, candidates);
-    const commands = found.filter((c) => ticked.includes(c) || !found.some((t) => ticked.includes(t) && new RegExp(c).test(t)));
+    const { commands, paths, vcs, tpl } = forbidden(text3);
     if (!commands.length && !paths.length) continue;
     let when = (/* @__PURE__ */ new Date(0)).toISOString();
     try {
@@ -2129,7 +2144,8 @@ function derive(root) {
       when,
       kind: "constraint",
       scope: commands.length ? { commands } : { paths },
-      ...!commands.length && vcs ? { enforce: { mode: "remind", match: { paths, tools: [] } } } : {},
+      // explicit where the generic reading of the text would not find the form again (a template) or Edit must stay free (commit/add)
+      ...commands.length && tpl ? { enforce: { mode: "remind", match: { commands } } } : !commands.length && vcs ? { enforce: { mode: "remind", match: { paths, tools: [] } } } : {},
       status: "active"
     });
   }

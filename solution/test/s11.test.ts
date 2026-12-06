@@ -36,7 +36,8 @@ test("S11 U3 a backticked span is a command, a path or nothing", () => {
   assert.deepEqual(scope("Never use `any` in TypeScript"), []);
   assert.deepEqual(scope("Do not import from `src/internal`"), []);
   const line = "Never commit `.env` files";
-  assert.deepEqual(scope(line), [{ paths: [".env"] }]);
+  assert.deepEqual(scope(line), [{ paths: [".env", ".env.*"] }]); // the template
+  assert.deepEqual(scope("Never add `.env` files"), [{ paths: [".env"] }]); // the generic reading
   assert.ok(bash(line, "git add .env"));
   assert.ok(bash(line, "git commit .env -m x"));
   assert.ok(!bash(line, "cat .env"));
@@ -47,4 +48,24 @@ test("S11 U3 a backticked span is a command, a path or nothing", () => {
   assert.deepEqual(e!.scope, { paths: ["config/prod.yaml"] });
   assert.ok(hits(e!, { tool: "Edit", path: "config/prod.yaml" }));
   assert.deepEqual(scope("Never run `rm -rf`"), [{ commands: ["rm -rf"] }]);
+});
+
+test("S11 U4 templates for well-known rules", () => {
+  const push = "Never push directly to main";
+  assert.equal(derive(push).length, 1);
+  for (const c of ["git push origin main", "git push -u origin master", "git push origin HEAD:main"]) assert.ok(bash(push, c), c);
+  assert.ok(!bash(push, "git push"));
+  assert.ok(!bash(push, "git push origin feature/x"));
+  const force = "Don't force push";
+  for (const c of ["git push -f", "git push --force-with-lease origin x"]) assert.ok(bash(force, c), c);
+  assert.ok(!bash(force, "git push origin x"));
+  const sudo = "Never use sudo";
+  assert.deepEqual(scope(sudo).length, 1);
+  assert.ok(bash(sudo, "sudo apt install x"));
+  assert.ok(bash(sudo, "FOO=1 sudo ls"));
+  assert.ok(!bash(sudo, "echo sudo"));
+  const env = "Never commit .env files";
+  assert.ok(bash(env, "git add .env.local"));
+  assert.ok(!bash(env, "cat .env"));
+  assert.deepEqual(scope("Never run migrations against prod"), []);
 });

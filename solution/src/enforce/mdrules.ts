@@ -56,17 +56,36 @@ function programForms(text: string): string[] {
   return [...out];
 }
 
+/** Well-known rules with an exact form, tried before the generic reading. A plain `git push` on main can't be told from the command alone: left out. */
+const TEMPLATES: { test: RegExp; commands?: string[]; paths?: string[] }[] = [
+  { test: /\b(?:never|don'?t|do not)\b.{0,30}\bpush\b.{0,30}\b(?:to|into|on)\s+(?:main|master)\b/i, commands: ["git\\s+push(?:\\s+\\S+)*\\s+(?:origin\\s+)?(?:main|master)\\b", "git\\s+push(?:\\s+\\S+)*\\s+\\S*:(?:main|master)\\b"] },
+  { test: /\b(?:never|don'?t|do not|no)\b.{0,20}\bforce[- ]?push/i, commands: ["git\\s+push\\b.*\\s(?:-f|--force(?:-with-lease)?)\\b"] },
+  { test: /\b(?:never|don'?t|do not|no)\b.{0,15}\b(?:use|run)?\s*sudo\b/i, commands: ["(?<![\\w-])sudo(?![\\w-])"] },
+  { test: /\b(?:never|don'?t|do not)\b.{0,20}\bcommit\b.{0,20}\.env\b/i, paths: [".env", ".env.*"] },
+];
+
+/** What a line forbids: a template's form, or the generic reading of its forbid clauses. */
+function forbidden(text: string): { commands: string[]; paths: string[]; vcs: boolean; tpl?: boolean } {
+  const t = TEMPLATES.filter((x) => x.test.test(text));
+  if (t.length) {
+    const paths = t.flatMap((x) => x.paths ?? []);
+    return { commands: t.flatMap((x) => x.commands ?? []), paths, vcs: paths.length > 0, tpl: true };
+  }
+  const ticked = [...text.matchAll(/`([^`]+)`/g)].filter((m) => isCommand(m[1]!)).map((m) => esc(m[1]!));
+  const candidates = [...programForms(text), ...ticked];
+  const { paths, vcs } = forbiddenPaths(text); // an edit clause naming a path is a path rule, not a command
+  const found = paths.length ? [] : forbiddenCommands(text, candidates);
+  // a backticked form is the precise one: its bare program word ("npm" in `npm ci`) would ban more than the line says
+  const commands = found.filter((c) => ticked.includes(c) || !found.some((t) => ticked.includes(t) && new RegExp(c).test(t)));
+  return { commands, paths, vcs };
+}
+
 function derive(root: string): Rule[] {
   const rules: Rule[] = [];
   for (const l of scan(root).lines) {
     if (!loadedAtStart(root, l.file)) continue;
     const text = l.part ?? l.text;
-    const ticked = [...text.matchAll(/`([^`]+)`/g)].filter((m) => isCommand(m[1]!)).map((m) => esc(m[1]!));
-    const candidates = [...programForms(text), ...ticked];
-    const { paths, vcs } = forbiddenPaths(text); // an edit clause naming a path is a path rule, not a command
-    const found = paths.length ? [] : forbiddenCommands(text, candidates);
-    // a backticked form is the precise one: its bare program word ("npm" in `npm ci`) would ban more than the line says
-    const commands = found.filter((c) => ticked.includes(c) || !found.some((t) => ticked.includes(t) && new RegExp(c).test(t)));
+    const { commands, paths, vcs, tpl } = forbidden(text);
     if (!commands.length && !paths.length) continue;
     let when = new Date(0).toISOString();
     try {
@@ -82,7 +101,8 @@ function derive(root: string): Rule[] {
       when,
       kind: "constraint",
       scope: commands.length ? { commands } : { paths },
-      ...(!commands.length && vcs ? { enforce: { mode: "remind" as const, match: { paths, tools: [] } } } : {}),
+      // explicit where the generic reading of the text would not find the form again (a template) or Edit must stay free (commit/add)
+      ...(commands.length && tpl ? { enforce: { mode: "remind" as const, match: { commands } } } : !commands.length && vcs ? { enforce: { mode: "remind" as const, match: { paths, tools: [] } } } : {}),
       status: "active",
     });
   }
