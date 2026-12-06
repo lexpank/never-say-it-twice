@@ -43,9 +43,8 @@ export function defaultBranch(g: G): string | undefined {
 export type Merged = "merged" | "not-merged" | "missing" | undefined;
 
 /** Is the branch merged into the default branch? Local branch first, then origin/<branch>; squash merges by commit message. */
-export function isMerged(g: G, branch: string): Merged {
+export function isMerged(g: G, branch: string, def = defaultBranch(g)): Merged {
   if (branch.startsWith("-")) return undefined; // never let a rule's text become a git option
-  const def = defaultBranch(g);
   if (!def) return undefined;
   const ref = [branch, `origin/${branch}`].find((r) => refExists(g, r));
   if (ref) {

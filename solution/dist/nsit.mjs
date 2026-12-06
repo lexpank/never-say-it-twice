@@ -901,6 +901,264 @@ var TOOL_PREFIX = "mcp__plugin_never-say-it-twice_memory__";
 var tool = (name) => `${TOOL_PREFIX}${name}`;
 var isOwnTool = (name) => typeof name === "string" && name.startsWith(TOOL_PREFIX);
 
+// src/lifecycle/sweep.ts
+import { existsSync as existsSync7, mkdirSync as mkdirSync4, readFileSync as readFileSync7, statSync as statSync5 } from "node:fs";
+import { join as join7 } from "node:path";
+
+// src/lifecycle/anchors.ts
+import { existsSync as existsSync5, readFileSync as readFileSync6 } from "node:fs";
+import { join as join5 } from "node:path";
+function fixedPrefix(glob) {
+  const g = normPath(glob);
+  const i = g.search(/[*?{[]/);
+  if (i < 0) return g.replace(/\/+$/, "");
+  return g.slice(0, Math.max(0, g.lastIndexOf("/", i))).replace(/\/+$/, "");
+}
+function anchorMissing(root, anchor) {
+  const [file2, frag] = [anchor.split("#")[0], anchor.includes("#") ? anchor.slice(anchor.indexOf("#") + 1) : void 0];
+  const rel = relInside(root, fixedPrefix(file2) || file2);
+  if (rel === void 0 || !rel) return void 0;
+  if (!existsSync5(join5(root, rel))) return true;
+  if (frag === void 0) return false;
+  try {
+    const obj = JSON.parse(readFileSync6(join5(root, rel), "utf8"));
+    const [key, ...rest] = frag.split(".");
+    return obj?.[key]?.[rest.join(".")] === void 0;
+  } catch {
+    return void 0;
+  }
+}
+function existingAnchors(root, list) {
+  return [...new Set(list)].filter((a) => anchorMissing(root, a) === false);
+}
+function deriveAnchors(root, text2, paths, extra = []) {
+  const words2 = pathsIn(text2).filter((p) => !/[*?{[]/.test(p));
+  return existingAnchors(root, [...extra, ...(paths ?? []).map(fixedPrefix).filter(Boolean), ...words2]);
+}
+
+// src/lifecycle/git.ts
+import { spawnSync } from "node:child_process";
+import { existsSync as existsSync6 } from "node:fs";
+import { join as join6 } from "node:path";
+var newG = (root, budgetMs = 1e3) => ({ root, deadline: Date.now() + budgetMs });
+var hasGit = (g) => existsSync6(join6(g.root, ".git"));
+function git(g, args) {
+  const left = g.deadline - Date.now();
+  if (left <= 0) return void 0;
+  const r = spawnSync("git", args, {
+    cwd: g.root,
+    encoding: "utf8",
+    timeout: Math.min(400, left),
+    maxBuffer: 16 * 1024 * 1024,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" }
+  });
+  if (r.error || r.status === null) return void 0;
+  return { code: r.status, out: r.stdout.trim() };
+}
+var ok = (g, args) => {
+  const r = git(g, args);
+  return r && r.code === 0 ? r.out : void 0;
+};
+var refExists = (g, ref) => ok(g, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]) !== void 0;
+function defaultBranch(g) {
+  const head = ok(g, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
+  const candidates = [head?.replace(/^refs\/remotes\//, ""), "main", "master"].filter((x) => !!x);
+  return candidates.find((c) => refExists(g, c));
+}
+function isMerged(g, branch, def = defaultBranch(g)) {
+  if (branch.startsWith("-")) return void 0;
+  if (!def) return void 0;
+  const ref = [branch, `origin/${branch}`].find((r) => refExists(g, r));
+  if (ref) {
+    const r = git(g, ["merge-base", "--is-ancestor", ref, def]);
+    if (!r) return void 0;
+    if (r.code === 0) return "merged";
+  }
+  const hit = git(g, ["log", def, "--grep", branch, "-F", "-n", "1", "--format=%H"]);
+  if (!hit) return void 0;
+  if (hit.code === 0 && hit.out) return "merged";
+  return ref ? "not-merged" : "missing";
+}
+function renames(g) {
+  const out = [];
+  const staged = ok(g, ["diff", "--cached", "-M", "--name-status", "--diff-filter=R"]) ?? "";
+  const past = ok(g, ["log", "--diff-filter=R", "--name-status", "-M", "-n", "50", "--format="]) ?? "";
+  for (const line of `${staged}
+${past}`.split("\n")) {
+    const [s, from, to] = line.split("	");
+    if (s?.startsWith("R") && from && to) out.push([from, to]);
+  }
+  return out;
+}
+function renamedTo(all, path) {
+  for (const [from, to] of all) {
+    if (from === path) return to;
+    if (from.startsWith(path + "/")) {
+      const tail = from.slice(path.length);
+      return to.endsWith(tail) ? to.slice(0, -tail.length) : void 0;
+    }
+  }
+  return void 0;
+}
+function lsFiles(g) {
+  const r = ok(g, ["ls-files", "-co", "--exclude-standard"]);
+  return r === void 0 ? void 0 : r.split("\n").filter(Boolean);
+}
+var headSha = (g) => ok(g, ["rev-parse", "HEAD"]);
+
+// src/lifecycle/sweep.ts
+var hasWild = (p) => /[*?{[]/.test(p);
+function filesOf(c) {
+  if (!c.filesDone) {
+    c.filesDone = true;
+    c.files = c.git ? lsFiles(c.g) : void 0;
+  }
+  return c.files;
+}
+function fileGone(c, path) {
+  if (!hasWild(path)) return !existsSync7(join7(c.root, path));
+  const files = filesOf(c);
+  return files ? !files.some((f) => matchesGlob(f, path)) : "unknown";
+}
+function checkExpiry(r, c) {
+  const e = r.expires;
+  if (!e || e.type === "manual") return "ok";
+  if (e.type === "date") return Date.parse(e.at) < c.now.getTime() ? { status: "expired", why: `${e.at.slice(0, 10)} has passed` } : "ok";
+  if (e.type === "until-file-gone") {
+    const gone = fileGone(c, e.path);
+    return gone === "unknown" ? "unknown" : gone ? { status: "expired", why: `${e.path} is gone` } : "ok";
+  }
+  if (!c.git) return "unknown";
+  if (!c.defDone) {
+    c.defDone = true;
+    c.def = defaultBranch(c.g);
+  }
+  if (!c.merged.has(e.branch)) c.merged.set(e.branch, isMerged(c.g, e.branch, c.def));
+  switch (c.merged.get(e.branch)) {
+    case "merged":
+      return { status: "expired", why: `${e.branch} merged into ${c.def}` };
+    case "missing":
+      return { status: "stale", why: `can't find branch ${e.branch}` };
+    case "not-merged":
+      return "ok";
+    default:
+      return "unknown";
+  }
+}
+function checkAnchors(r, c) {
+  const gone = [];
+  let unknown = false;
+  for (const a of r.anchors ?? []) {
+    const m = anchorMissing(c.root, a);
+    if (m === void 0) unknown = true;
+    else if (m) {
+      const path = a.split("#")[0];
+      const to = a === path && c.git ? renamedTo(c.ren ??= renames(c.g), path) : void 0;
+      gone.push(`${a} is gone${to ? `; git shows it renamed to ${to}` : ""}`);
+    }
+  }
+  if (gone.length) return { status: "stale", why: gone.join("; ").slice(0, 300) };
+  return unknown ? "unknown" : "ok";
+}
+function evaluate(r, c) {
+  const e = checkExpiry(r, c);
+  const ended = typeof e === "object" && e.status === "expired";
+  const a = ended ? "ok" : checkAnchors(r, c);
+  const v = ended ? e : typeof a === "object" ? a : typeof e === "object" ? e : null;
+  if (v) return v.status === r.status ? null : v;
+  return r.status === "stale" && e === "ok" && a === "ok" ? { status: "active", why: "its anchors are back" } : null;
+}
+var CACHE_MS = 10 * 6e4;
+function cacheKey(c, rulesFile) {
+  let mtime = 0;
+  try {
+    mtime = statSync5(rulesFile).mtimeMs;
+  } catch {
+  }
+  return `${c.git ? headSha(c.g) ?? "?" : "-"}|${mtime}|${Math.floor(c.now.getTime() / CACHE_MS)}`;
+}
+function sweep(root, opts = {}) {
+  const store = load(root);
+  if (store.readOnly) return { changes: [], checked: 0 };
+  const rules = store.rules.filter((r) => (r.status === "active" || r.status === "stale") && (opts.only?.(r) ?? true));
+  if (!rules.length) return { changes: [], checked: 0 };
+  const p = memoryPaths(root);
+  const g = newG(root, opts.budgetMs);
+  const c = { root, g, git: hasGit(g), now: /* @__PURE__ */ new Date(), merged: /* @__PURE__ */ new Map() };
+  const useCache = !opts.only && !opts.force;
+  const cachePath = join7(p.state, "sweep.json");
+  if (useCache) {
+    try {
+      if (JSON.parse(readFileSync7(cachePath, "utf8")).key === cacheKey(c, p.rules)) return { changes: [], checked: 0 };
+    } catch {
+    }
+  }
+  const verdicts = /* @__PURE__ */ new Map();
+  for (const r of rules) {
+    const v = evaluate(r, c);
+    if (v) verdicts.set(r.id, v);
+  }
+  let changes = [];
+  if (verdicts.size) {
+    const at = c.now.toISOString();
+    changes = mutate(root, (all) => {
+      const done = [];
+      for (const r of all) {
+        const v = verdicts.get(r.id);
+        if (!v || r.status !== "active" && r.status !== "stale") continue;
+        if (!rules.some((x) => x.id === r.id && x.status === r.status)) continue;
+        done.push({ id: r.id, text: r.text, from: r.status, to: v.status, why: v.why });
+        r.status = v.status;
+        if (v.status === "active") delete r.ended;
+        else r.ended = { at, why: v.why };
+      }
+      return { rules: all, value: done };
+    }).value;
+    audit(root, { event: "lifecycle", changes: changes.map((x) => ({ id: x.id, to: x.to, why: x.why })) });
+  }
+  if (useCache) {
+    try {
+      mkdirSync4(p.state, { recursive: true });
+      atomicWrite(cachePath, JSON.stringify({ key: cacheKey(c, p.rules), at: c.now.toISOString() }) + "\n");
+    } catch {
+    }
+  }
+  return { changes, checked: rules.length };
+}
+var MOVES = /\b(rm|mv|git (mv|rm|merge|pull|checkout|switch|rebase))\b/;
+var MERGES = /\bgit (merge|pull)\b/;
+function commandFilter(command) {
+  if (!MOVES.test(command)) return void 0;
+  const words2 = command.split(/[\s|<>&;()"'`=,]+/).map((t) => normPath(t).replace(/\/+$/, "")).filter((t) => t && t !== ".");
+  const merges = MERGES.test(command);
+  return (r) => {
+    if (merges && r.expires?.type === "until-merged") return true;
+    const points = [...(r.anchors ?? []).map((a) => a.split("#")[0]), ...r.expires?.type === "until-file-gone" ? [r.expires.path] : []];
+    return points.some((a) => words2.some((w) => a === w || a.startsWith(w + "/") || w.startsWith(a + "/")));
+  };
+}
+var short = (t) => t.length > 90 ? t.slice(0, 87) + "..." : t;
+function staleBlock(items) {
+  if (!items.length) return "";
+  const lines = items.slice(0, 5).map((x) => `- ${short(x.text)} [${x.id}] (${x.why})`);
+  if (items.length > 5) lines.push(`- ...and ${items.length - 5} more: see list_rules with status all.`);
+  return `These rules point at things that no longer exist. Ask the user whether to update or forget them (update_rule with new paths, or status "active" to keep a rule as it is; or forget):
+${lines.join("\n")}`;
+}
+function report(changes) {
+  const user = [];
+  const claude = [];
+  for (const x of changes.filter((c) => c.to === "expired")) {
+    user.push(`\u231B expired: ${short(x.text)} (${x.why})`);
+    claude.push(`No longer applies, the restriction is lifted: ${short(x.text)} (${x.why})`);
+  }
+  const stale = changes.filter((c) => c.to === "stale");
+  if (stale.length) user.push(`\u26A0 ${stale.length} rule${stale.length === 1 ? "" : "s"} may be stale: ${stale.map((x) => `${short(x.text)} (${x.why})`).join("; ")}`);
+  const back = changes.filter((c) => c.to === "active");
+  if (back.length) user.push(`\u2713 active again: ${back.map((x) => short(x.text)).join("; ")}`);
+  return { user, claude };
+}
+
 // src/hooks/session-start.ts
 var MAX_BRIEF = 12;
 function withScope(r) {
@@ -915,6 +1173,13 @@ var sessionStart = (payload, root) => {
       s.epoch++;
     });
   } else cleanupSessions(root);
+  let changes = [];
+  if (payload.source !== "compact" && payload.source !== "clear") {
+    try {
+      changes = sweep(root).changes;
+    } catch {
+    }
+  }
   const store = load(root);
   if (store.readOnly) {
     return context(
@@ -923,10 +1188,13 @@ var sessionStart = (payload, root) => {
     );
   }
   const live = store.rules.filter((r) => isLive(r));
+  const rep = report(changes);
+  const stale = staleBlock(store.rules.filter((r) => r.status === "stale").map((r) => ({ id: r.id, text: r.text, why: r.ended?.why ?? "something it points at is gone" })));
+  const notes = [...rep.claude, stale].filter(Boolean);
+  const finish = (lines2) => ({ ...context("SessionStart", [...lines2, ...notes].join("\n")), ...rep.user.length ? { systemMessage: rep.user.join("\n") } : {} });
   if (live.length === 0) {
-    return context(
-      "SessionStart",
-      `Project memory (never-say-it-twice) is on and empty. When the user states a lasting rule, preference or decision, save it with ${tool("remember")}.`
+    return finish(
+      store.rules.length ? [`Project memory (never-say-it-twice) has no active rules. To keep a new lasting rule: ${tool("remember")}.`] : [`Project memory (never-say-it-twice) is on and empty. When the user states a lasting rule, preference or decision, save it with ${tool("remember")}.`]
     );
   }
   const wide = live.filter(isBriefed).sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind] || (a.when < b.when ? 1 : -1)).slice(0, MAX_BRIEF);
@@ -938,7 +1206,7 @@ var sessionStart = (payload, root) => {
   const more = live.filter(isBriefed).length - wide.length;
   if (more > 0) lines.push(`${more} more rule${more === 1 ? "" : "s"} like these: see list_rules.`);
   if (scoped > 0) lines.push(`${scoped} more rule${scoped === 1 ? " applies" : "s apply"} to specific folders; they will be shown when those files are touched.`);
-  const out = context("SessionStart", lines.join("\n"));
+  const out = finish(lines);
   markShown(root, payload, wide.map((r) => r.id), "talk");
   return out;
 };
@@ -1038,8 +1306,8 @@ var userPromptSubmit = (payload, root) => {
 };
 
 // src/config.ts
-import { readFileSync as readFileSync6 } from "node:fs";
-import { join as join5 } from "node:path";
+import { readFileSync as readFileSync8 } from "node:fs";
+import { join as join8 } from "node:path";
 function parse(v) {
   if (typeof v === "boolean") return v ? "auto" : "ask";
   if (typeof v !== "string") return null;
@@ -1052,7 +1320,7 @@ function setting(root, envName, key, optionName) {
   const fromEnv = parse(process.env[envName]);
   if (fromEnv) return fromEnv;
   try {
-    const cfg = JSON.parse(readFileSync6(join5(memoryPaths(root).dir, "config.json"), "utf8"));
+    const cfg = JSON.parse(readFileSync8(join8(memoryPaths(root).dir, "config.json"), "utf8"));
     const fromFile = parse(cfg[key]);
     if (fromFile) return fromFile;
   } catch {
@@ -1194,8 +1462,8 @@ var isHowTo = (text2) => /command not found|not recognized as|Missing script|No 
 
 // src/learn/failure.ts
 import { createHash } from "node:crypto";
-import { existsSync as existsSync5, mkdirSync as mkdirSync4, readFileSync as readFileSync7 } from "node:fs";
-import { join as join6 } from "node:path";
+import { existsSync as existsSync8, mkdirSync as mkdirSync5, readFileSync as readFileSync9 } from "node:fs";
+import { join as join9 } from "node:path";
 var BEST = /\S*Error\b|error[:\[]|npm ERR!|fatal:/;
 var KEY = /error|fail|not found|cannot|can't|unknown|missing|denied|refused|invalid|no such|unrecognized|requires?|must|not set|undefined/i;
 var NOISE = /^(?:>|Exit code \d+|Error: Exit code \d+|[✓✔×❯]|PASS\b|FAIL\b|=+)/;
@@ -1216,11 +1484,11 @@ var MAX_SIGS = 200;
 var MAX_AGE_MS2 = 30 * 24 * 3600 * 1e3;
 function logFiles(root) {
   const p = memoryPaths(root);
-  return { local: join6(p.state, "failures.json"), shared: join6(p.dir, "failures.json") };
+  return { local: join9(p.state, "failures.json"), shared: join9(p.dir, "failures.json") };
 }
 function readFile(file2) {
   try {
-    const v = JSON.parse(readFileSync7(file2, "utf8"));
+    const v = JSON.parse(readFileSync9(file2, "utf8"));
     return v && typeof v === "object" && !Array.isArray(v) ? v : {};
   } catch {
     return {};
@@ -1248,10 +1516,10 @@ function tidy(log, now = Date.now()) {
 function updateLog(root, fn) {
   const paths = memoryPaths(root);
   ensureMemoryDir(paths);
-  mkdirSync4(paths.state, { recursive: true });
+  mkdirSync5(paths.state, { recursive: true });
   const files = logFiles(root);
   return withLock(
-    join6(paths.state, "failures.lock"),
+    join9(paths.state, "failures.lock"),
     () => {
       const log = readLog(root);
       const value = fn(log);
@@ -1262,10 +1530,10 @@ function updateLog(root, fn) {
       for (const [sig, e] of Object.entries(log)) (share && (e.count >= 2 || e.lessonId) ? team : mine)[sig] = e;
       const write = (file2, part) => {
         const text2 = JSON.stringify(scrubDeep(part, contextFor(root)), null, 2) + "\n";
-        if ((existsSync5(file2) ? readFileSync7(file2, "utf8") : void 0) !== text2) atomicWrite(file2, text2);
+        if ((existsSync8(file2) ? readFileSync9(file2, "utf8") : void 0) !== text2) atomicWrite(file2, text2);
       };
       write(files.local, mine);
-      if (share && (Object.keys(team).length || existsSync5(files.shared))) write(files.shared, team);
+      if (share && (Object.keys(team).length || existsSync8(files.shared))) write(files.shared, team);
       return value;
     },
     800
@@ -1422,8 +1690,28 @@ function markCaptured(root, sid) {
   } catch {
   }
 }
+function afterMove(payload, root) {
+  const cmd2 = payload.tool_input?.command;
+  const only = typeof cmd2 === "string" ? commandFilter(cmd2) : void 0;
+  if (!only) return;
+  try {
+    const { changes } = sweep(root, { only });
+    if (!changes.length) return;
+    const rep = report(changes);
+    const stale = staleBlock(changes.filter((c) => c.to === "stale"));
+    return { context: [...rep.claude, stale].filter(Boolean).join("\n"), user: rep.user.join("\n") };
+  } catch {
+    return;
+  }
+}
 var postToolUse = (payload, root) => {
-  if (payload.tool_name === "Bash") return bashDone(payload, root);
+  if (payload.tool_name === "Bash") {
+    const done = bashDone(payload, root);
+    const moved = afterMove(payload, root);
+    if (!moved) return done;
+    const ctx = [done?.hookSpecificOutput?.additionalContext, moved.context].filter(Boolean).join("\n");
+    return { ...done, ...ctx ? context("PostToolUse", ctx) : {}, ...moved.user ? { systemMessage: moved.user } : {} };
+  }
   if (!isOwnTool(payload.tool_name)) return;
   const toolName = payload.tool_name.slice(TOOL_PREFIX.length);
   const out = responseText(payload.tool_response);
@@ -1481,39 +1769,6 @@ import { createInterface } from "node:readline";
 
 // src/mcp/tools.ts
 import { isAbsolute as isAbsolute2 } from "node:path";
-
-// src/lifecycle/anchors.ts
-import { existsSync as existsSync6, readFileSync as readFileSync8 } from "node:fs";
-import { join as join7 } from "node:path";
-function fixedPrefix(glob) {
-  const g = normPath(glob);
-  const i = g.search(/[*?{[]/);
-  if (i < 0) return g.replace(/\/+$/, "");
-  return g.slice(0, Math.max(0, g.lastIndexOf("/", i))).replace(/\/+$/, "");
-}
-function anchorMissing(root, anchor) {
-  const [file2, frag] = [anchor.split("#")[0], anchor.includes("#") ? anchor.slice(anchor.indexOf("#") + 1) : void 0];
-  const rel = relInside(root, fixedPrefix(file2) || file2);
-  if (rel === void 0 || !rel) return void 0;
-  if (!existsSync6(join7(root, rel))) return true;
-  if (frag === void 0) return false;
-  try {
-    const obj = JSON.parse(readFileSync8(join7(root, rel), "utf8"));
-    const [key, ...rest] = frag.split(".");
-    return obj?.[key]?.[rest.join(".")] === void 0;
-  } catch {
-    return void 0;
-  }
-}
-function existingAnchors(root, list) {
-  return [...new Set(list)].filter((a) => anchorMissing(root, a) === false);
-}
-function deriveAnchors(root, text2, paths, extra = []) {
-  const words2 = pathsIn(text2).filter((p) => !/[*?{[]/.test(p));
-  return existingAnchors(root, [...extra, ...(paths ?? []).map(fixedPrefix).filter(Boolean), ...words2]);
-}
-
-// src/mcp/tools.ts
 var text = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...isError ? { isError } : {} });
 var InputError = class extends Error {
 };
@@ -1853,32 +2108,32 @@ var INSTRUCTIONS = 'This server is the project\'s memory. Call `remember` when t
 function dispatch(req, root, tools = TOOLS) {
   const id = req.id ?? null;
   const isNotification = req.id === void 0;
-  const ok = (result) => ({ jsonrpc: "2.0", id, result });
+  const ok2 = (result) => ({ jsonrpc: "2.0", id, result });
   const fail = (code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
   switch (req.method) {
     case "initialize": {
       const asked = req.params?.protocolVersion;
       const version = typeof asked === "string" && KNOWN_PROTOCOLS.includes(asked) ? asked : PROTOCOL;
-      return ok({ protocolVersion: version, capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: INSTRUCTIONS });
+      return ok2({ protocolVersion: version, capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: INSTRUCTIONS });
     }
     case "notifications/initialized":
     case "notifications/cancelled":
       return null;
     case "ping":
-      return ok({});
+      return ok2({});
     case "tools/list":
-      return ok({ tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+      return ok2({ tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
     case "tools/call": {
       const name = req.params?.name;
       const tool2 = tools.find((t) => t.name === name);
       if (!tool2) return fail(-32602, `unknown tool: ${String(name)}`);
       const args = req.params?.arguments ?? {};
       try {
-        return ok(runTool(tool2, args, root));
+        return ok2(runTool(tool2, args, root));
       } catch (e) {
         const msg = String(e?.message ?? e).slice(0, 300);
         audit(root, { event: "tool-error", tool: tool2.name, error: msg });
-        return ok(text(`${tool2.name} failed: ${msg}`, true));
+        return ok2(text(`${tool2.name} failed: ${msg}`, true));
       }
     }
     default:

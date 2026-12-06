@@ -6,6 +6,7 @@ import type { Rule } from "../store/schema.ts";
 import { cleanupSessions, updateSession } from "../state/session.ts";
 import { markShown, ruleBlock } from "./recall.ts";
 import { tool } from "./names.ts";
+import { report, staleBlock, sweep, type Change } from "../lifecycle/sweep.ts";
 
 const MAX_BRIEF = 12;
 
@@ -25,6 +26,15 @@ export const sessionStart: Handler = (payload, root) => {
     });
   } else cleanupSessions(root);
 
+  // Startup and resume re-check expiry and anchors (the work context of a compact or clear has not changed).
+  let changes: Change[] = [];
+  if (payload.source !== "compact" && payload.source !== "clear") {
+    try {
+      changes = sweep(root).changes;
+    } catch {
+      /* a failed sweep must not cost the briefing */
+    }
+  }
   const store = load(root);
   if (store.readOnly) {
     return context(
@@ -33,11 +43,16 @@ export const sessionStart: Handler = (payload, root) => {
     );
   }
   const live = store.rules.filter((r) => isLive(r));
+  const rep = report(changes);
+  const stale = staleBlock(store.rules.filter((r) => r.status === "stale").map((r) => ({ id: r.id, text: r.text, why: r.ended?.why ?? "something it points at is gone" })));
+  const notes = [...rep.claude, stale].filter(Boolean);
+  const finish = (lines: string[]) => ({ ...context("SessionStart", [...lines, ...notes].join("\n")), ...(rep.user.length ? { systemMessage: rep.user.join("\n") } : {}) });
   if (live.length === 0) {
     // Nothing to brief, but Claude should know there is a memory to feed.
-    return context(
-      "SessionStart",
-      `Project memory (never-say-it-twice) is on and empty. When the user states a lasting rule, preference or decision, save it with ${tool("remember")}.`,
+    return finish(
+      store.rules.length
+        ? [`Project memory (never-say-it-twice) has no active rules. To keep a new lasting rule: ${tool("remember")}.`]
+        : [`Project memory (never-say-it-twice) is on and empty. When the user states a lasting rule, preference or decision, save it with ${tool("remember")}.`],
     );
   }
 
@@ -53,7 +68,7 @@ export const sessionStart: Handler = (payload, root) => {
   const more = live.filter(isBriefed).length - wide.length;
   if (more > 0) lines.push(`${more} more rule${more === 1 ? "" : "s"} like these: see list_rules.`);
   if (scoped > 0) lines.push(`${scoped} more rule${scoped === 1 ? " applies" : "s apply"} to specific folders; they will be shown when those files are touched.`);
-  const out = context("SessionStart", lines.join("\n"));
+  const out = finish(lines);
   markShown(root, payload, wide.map((r) => r.id), "talk");
   return out;
 };
