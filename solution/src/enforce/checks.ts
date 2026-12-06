@@ -30,8 +30,16 @@ function packageManager(root: string, r: Rule): Proposal[] {
   const manual = (explain: string): Proposal[] => [{ file, kind: "manual", explain }];
   if (!existsSync(join(root, file))) return manual(`There is no package.json, so there is nowhere to put a preinstall check for ${use}.`);
   const src = readFileSync(join(root, file), "utf8");
-  const script = `node -e "if(!/^${use}\\//.test(process.env.npm_config_user_agent||''))throw new Error('Use ${use} in this project (never-say-it-twice rule ${r.id})')"`;
+  const script = `node -e "if(!/^${use}\\//.test(process.env.npm_config_user_agent||'')){console.error('Use ${use} in this project (never-say-it-twice rule ${r.id})');process.exit(1)}"`;
   if (/"preinstall"\s*:/.test(src)) return manual(`package.json already has a preinstall script. Add this check to it by hand: ${script}`);
+  let isPrivate = false;
+  try {
+    isPrivate = JSON.parse(src).private === true;
+  } catch {
+    return manual("package.json is not valid JSON, so it was left alone.");
+  }
+  // a preinstall script also runs for everyone who installs a published package
+  if (!isPrivate) return manual(`This package is not marked "private": true, so a preinstall check would also run for the people who install it from npm. Nothing was added. If this project is never published, add "private": true first, or add scripts.preinstall by hand: ${script}`);
   const at = /"scripts"\s*:\s*\{/.exec(src);
   if (!at || src.split(at[0]).length !== 2) return manual(`package.json has no single "scripts" block to extend. Add scripts.preinstall by hand: ${script}`);
   const indent = /\n([ \t]+)"/.exec(src)?.[1] ?? "  ";
@@ -87,15 +95,20 @@ function pushHook(root: string, r: Rule, all: Rule[]): Proposal[] {
   return [{ file, kind: "create", content, explain: `refuses the push before it leaves the machine${group.length > 1 ? `; one hook for ${group.length} rules (${ids}): set backed_by on each` : ""}`, run: "chmod +x .githooks/pre-push && git config core.hooksPath .githooks" }];
 }
 
+/** Only a rule about committing or staging (not editing) is a job for .gitignore. */
+const commitStyle = (r: Rule) => matchOf(r)?.tools?.length === 0 || (/\b(commit|stage|git add)\b/i.test(r.text) && !/\b(edit|modify|change|touch|write|delete)\b/i.test(r.text));
+
 function envIgnore(root: string, r: Rule): Proposal[] {
-  if (!matchOf(r)?.paths?.some((p) => p === ".env" || p.startsWith(".env."))) return [];
-  const add = ".env\n.env.*\n!.env.example";
-  const src = existsSync(join(root, ".gitignore")) ? readFileSync(join(root, ".gitignore"), "utf8") : undefined;
-  const explain = "keeps env files out of every commit, for everyone";
-  if (src === undefined) return [{ file: ".gitignore", kind: "create", content: add + "\n", explain }];
-  if (src.split("\n").some((l) => l.trim() === ".env")) return [{ file: ".gitignore", kind: "manual", explain: ".gitignore already ignores .env: nothing to add." }];
-  if (src.length > 4000) return [{ file: ".gitignore", kind: "manual", explain: `Add these lines to the end of .gitignore:\n${add}` }];
-  return [{ file: ".gitignore", kind: "edit", old_string: src.trimEnd(), new_string: `${src.trimEnd()}\n${add}`, explain }];
+  if (!commitStyle(r) || !matchOf(r)?.paths?.some((p) => p === ".env" || p.startsWith(".env."))) return [];
+  const add = ".env\n.env.local\n.env.*.local";
+  const file = ".gitignore";
+  const explain = "keeps env files (with secrets) out of every commit, for everyone; .env.example stays committable";
+  const src = existsSync(join(root, file)) ? readFileSync(join(root, file), "utf8") : undefined;
+  if (src === undefined || !src.trim()) return [{ file, kind: "create", content: add + "\n", explain }];
+  if (src.split("\n").some((l) => /^\/?\.env\*?$/.test(l.trim()))) return [{ file, kind: "manual", explain: ".gitignore already ignores .env: nothing to add." }];
+  const last = src.trimEnd().split("\n").pop()!;
+  if (src.split(last).length !== 2) return [{ file, kind: "manual", explain: `Add these lines to the end of .gitignore:\n${add}` }]; // the last line is not unique, so an Edit could not find it
+  return [{ file, kind: "edit", old_string: last, new_string: `${last}\n${add}`, explain }];
 }
 
 /** What could back this rule: zero or more proposals. */

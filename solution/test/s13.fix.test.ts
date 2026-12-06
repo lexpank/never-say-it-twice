@@ -138,3 +138,41 @@ test("L3 + L12 pre-push: one hook covers all push rules; no dead force-to-main l
   claudeMd(only, "Never push directly to main", "Never force push to main");
   assert.doesNotMatch(proposeAll(only).plans[0].content, /merge-base/);
 });
+
+test("L9 preinstall: a package that is not private is not touched; the failure message has no stack trace", () => {
+  const root = tempProject();
+  claudeMd(root, "Use pnpm, never npm");
+  const id = mdRules(root, [])[0]!.id;
+  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "lib", scripts: {} }));
+  const out = call("propose_check", { rule_id: id }, root).text;
+  assert.match(out, /not marked "private": true/);
+  assert.equal(proposeAll(root).plans.length, 0);
+  writeFileSync(join(root, "package.json"), JSON.stringify({ private: true, scripts: {} }));
+  const [p] = proposeAll(root).plans;
+  const script = JSON.parse(p.new_string.replace(/^.*"preinstall": /s, "").replace(/,$/, "")) as string;
+  const bad = spawnSync("sh", ["-c", script], { env: { PATH: process.env.PATH, npm_config_user_agent: "npm/10" }, encoding: "utf8" });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /^Use pnpm in this project \(never-say-it-twice rule md_\w+\)\n$/);
+});
+
+test("L10 + L11 .gitignore: empty file gets a Write; .env* counts as ignored; a short exact edit; commit rules only; no negation", () => {
+  const root = tempProject();
+  claudeMd(root, "Never commit .env files");
+  writeFileSync(join(root, ".gitignore"), "\n");
+  const [empty] = proposeAll(root).plans;
+  assert.equal(empty.old_string, undefined);
+  assert.equal(empty.content, ".env\n.env.local\n.env.*.local\n");
+  writeFileSync(join(root, ".gitignore"), "node_modules\n.env*\n");
+  assert.match(proposeAll(root).text, /already ignores \.env/);
+  writeFileSync(join(root, ".gitignore"), "node_modules\ndist\n");
+  const [p] = proposeAll(root).plans;
+  assert.equal(p.old_string, "dist");
+  assert.doesNotMatch(p.new_string, /!|\.env\.\*\n|\.env\.\*$/);
+  writeFileSync(join(root, ".gitignore"), "dist\nbuild\ndist\n"); // the last line is not unique: an Edit could not find it
+  assert.equal(proposeAll(root).plans.length, 0);
+  assert.match(proposeAll(root).text, /Add these lines to the end of \.gitignore/);
+  const stored = tempProject();
+  add(stored, rule({ id: "r_e", text: "Never edit .env", kind: "constraint", scope: { paths: [".env"] } }), rule({ id: "r_c", text: "Do not commit .env", kind: "constraint", scope: { paths: [".env"] } }));
+  assert.match(call("propose_check", { rule_id: "r_e" }, stored).text, /^No ready-made check/, "editing is not what .gitignore stops");
+  assert.match(call("propose_check", { rule_id: "r_c" }, stored).text, /create \.gitignore/);
+});

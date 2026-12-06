@@ -282,7 +282,7 @@ test("S13 T7 propose_check: a preinstall script that works, no package.json expl
   const root = tempProject();
   const id = pnpm(root);
   assert.match(propose(root, id), /no package\.json/);
-  const pkg = JSON.stringify({ name: "x", scripts: { test: "node --test" } }, null, 2) + "\n";
+  const pkg = JSON.stringify({ name: "x", private: true, scripts: { test: "node --test" } }, null, 2) + "\n";
   writeFileSync(join(root, "package.json"), pkg);
   const out = propose(root, id);
   const [p] = jsonLines(out);
@@ -296,11 +296,12 @@ test("S13 T7 propose_check: a preinstall script that works, no package.json expl
   const bad = run("npm/10.0.0 node/v22");
   assert.notEqual(bad.status, 0);
   assert.match(bad.stderr, new RegExp(`Use pnpm in this project \\(never-say-it-twice rule ${id}\\)`));
-  writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { preinstall: "echo hi" } }));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ private: true, scripts: { preinstall: "echo hi" } }));
   assert.match(propose(root, id), /already has a preinstall script/);
   assert.deepEqual(jsonLines(propose(root, id)), []);
-  writeFileSync(join(root, "package.json"), '{"scripts":{}}');
-  assert.doesNotThrow(() => JSON.parse('{"scripts":{}}'.replace(jsonLines(propose(root, id))[0].old_string, jsonLines(propose(root, id))[0].new_string)));
+  const empty = '{"private":true,"scripts":{}}';
+  writeFileSync(join(root, "package.json"), empty);
+  assert.doesNotThrow(() => JSON.parse(empty.replace(jsonLines(propose(root, id))[0].old_string, jsonLines(propose(root, id))[0].new_string)));
 });
 
 test("S13 T7 propose_check: the pre-push hook refuses main and force pushes, and nothing else", () => {
@@ -345,11 +346,11 @@ test("S13 T7 propose_check: .env goes into .gitignore; other rules get no check"
   const root = tempProject();
   claudeMd(root, "Never commit .env files");
   const id = mdRules(root, [])[0]!.id;
-  assert.deepEqual(jsonLines(propose(root, id)).map((p) => p.content), [".env\n.env.*\n!.env.example\n"]);
+  assert.deepEqual(jsonLines(propose(root, id)).map((p) => p.content), [".env\n.env.local\n.env.*.local\n"]);
   writeFileSync(join(root, ".gitignore"), "node_modules\ndist\n");
   const [p] = jsonLines(propose(root, id));
-  assert.equal(p.old_string, "node_modules\ndist");
-  assert.equal(p.new_string, "node_modules\ndist\n.env\n.env.*\n!.env.example");
+  assert.equal(p.old_string, "dist");
+  assert.equal(p.new_string, "dist\n.env\n.env.local\n.env.*.local");
   writeFileSync(join(root, ".gitignore"), "node_modules\n.env\n");
   assert.match(propose(root, id), /already ignores \.env/);
   const other = tempProject();
@@ -362,7 +363,7 @@ test("S13 T7 propose_check: .env goes into .gitignore; other rules get no check"
 test("S13 T7 backed_by: the file must exist; a backed rule is not briefed, still enforced, and shows ✔ and no check hint", () => {
   const { root, run, turn, cmd } = session();
   mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_pm", text: "Use pnpm, never npm", scope: { commands: ["\\bnpm\\b"] }, enforce: { mode: "block" } })], value: 0 }));
-  writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: {} }, null, 2));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ private: true, scripts: {} }, null, 2));
   updateStats(root, (st) => void (st.r_pm = { surfaced: 3, violations: [{ at: "2026-12-01T00:00:00Z", session: "s", action: "x" }, { at: "2026-12-01T00:00:00Z", session: "s", action: "y" }] }));
   assert.match(call("list_rules", { view: "score" }, root).text, /→ check it\? broken 2×: propose_check rule_id r_pm/);
   assert.match(call("update_rule", { id: "r_pm", backed_by: ".githooks/x" }, root).text, /does not exist yet/);
