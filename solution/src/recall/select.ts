@@ -33,7 +33,7 @@ export function isProjectWide(r: Rule): boolean {
 }
 
 /** Rules not tied to a folder are about how to work in general (use pnpm, never push to main): brief them at session start. */
-export const isBriefed = (r: Rule) => !r.scope.paths?.length;
+export const isBriefed = (r: Rule) => !r.scope.paths?.length && !r.backedBy; // a rule backed by a check is not briefed: the check carries it
 
 function commandMatches(command: string, patterns: string[] | undefined): boolean {
   return !!patterns?.some((p) => {

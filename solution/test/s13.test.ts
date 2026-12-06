@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { load, mutate } from "../src/store/store.ts";
@@ -9,6 +10,9 @@ import { readSession, updateSession } from "../src/state/session.ts";
 import { TOOLS, runTool } from "../src/mcp/tools.ts";
 import { tempProject } from "./helpers/project.ts";
 import { rule } from "./helpers/project.ts";
+import { mdRules } from "../src/enforce/mdrules.ts";
+import { ruleProblem } from "../src/store/schema.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 import { session } from "./helpers/session.ts";
 
 const call = (name: string, args: Record<string, unknown>, root: string) => ({ text: runTool(TOOLS.find((t) => t.name === name)!, args, root).content[0]!.text });
@@ -265,4 +269,110 @@ test("S13 T6 probation: a learned rule that never came up for 30 days is retired
   assert.equal(b!.status, "active");
   assert.equal(u!.status, "active");
   assert.equal(decayProbation(root, Date.parse("2026-12-06T00:00:00Z")), 0);
+});
+
+const propose = (root: string, id: string) => call("propose_check", { rule_id: id }, root).text;
+const jsonLines = (t: string) => t.split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l));
+const pnpm = (root: string) => {
+  claudeMd(root, "Use pnpm, never npm");
+  return mdRules(root, [])[0]!.id;
+};
+
+test("S13 T7 propose_check: a preinstall script that works, no package.json explains, an existing preinstall is left alone", () => {
+  const root = tempProject();
+  const id = pnpm(root);
+  assert.match(propose(root, id), /no package\.json/);
+  const pkg = JSON.stringify({ name: "x", scripts: { test: "node --test" } }, null, 2) + "\n";
+  writeFileSync(join(root, "package.json"), pkg);
+  const out = propose(root, id);
+  const [p] = jsonLines(out);
+  assert.equal(p.file, "package.json");
+  assert.match(out, new RegExp(`After it is applied: update_rule id ${id} backed_by "package.json"`));
+  const edited = pkg.replace(p.old_string, p.new_string);
+  const script = JSON.parse(edited).scripts.preinstall as string;
+  assert.equal(JSON.parse(edited).scripts.test, "node --test");
+  const run = (agent: string) => spawnSync("sh", ["-c", script], { env: { PATH: process.env.PATH, npm_config_user_agent: agent }, encoding: "utf8" });
+  assert.equal(run("pnpm/9.0.0 npm/? node/v22").status, 0);
+  const bad = run("npm/10.0.0 node/v22");
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, new RegExp(`Use pnpm in this project \\(never-say-it-twice rule ${id}\\)`));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { preinstall: "echo hi" } }));
+  assert.match(propose(root, id), /already has a preinstall script/);
+  assert.deepEqual(jsonLines(propose(root, id)), []);
+  writeFileSync(join(root, "package.json"), '{"scripts":{}}');
+  assert.doesNotThrow(() => JSON.parse('{"scripts":{}}'.replace(jsonLines(propose(root, id))[0].old_string, jsonLines(propose(root, id))[0].new_string)));
+});
+
+test("S13 T7 propose_check: the pre-push hook refuses main and force pushes, and nothing else", () => {
+  const hook = (line: string) => {
+    const root = tempProject();
+    claudeMd(root, line);
+    const id = mdRules(root, [])[0]!.id;
+    const out = propose(root, id);
+    const [p] = jsonLines(out);
+    assert.equal(p.file, ".githooks/pre-push");
+    assert.match(out, /chmod \+x \.githooks\/pre-push && git config core\.hooksPath \.githooks/);
+    const file = join(tmpDir("nsit-hook-"), "pre-push");
+    writeFileSync(file, p.content);
+    return (ref: string, ancestor: boolean) => {
+      // a repo where "old" is an ancestor of "new" (or not)
+      const repo = tmpDir("nsit-hookrepo-");
+      const g = (...a: string[]) => spawnSync("git", ["-C", repo, ...a], { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).stdout.trim();
+      g("init", "-q", "-b", "main");
+      g("commit", "-q", "--allow-empty", "-m", "a");
+      const a = g("rev-parse", "HEAD");
+      g("commit", "-q", "--allow-empty", "-m", "b");
+      const b = g("rev-parse", "HEAD");
+      g("checkout", "-q", "-b", "other", a);
+      g("commit", "-q", "--allow-empty", "-m", "c");
+      const c = g("rev-parse", "HEAD");
+      return spawnSync("sh", [file], { cwd: repo, input: `refs/heads/x ${ancestor ? b : c} ${ref} ${ancestor ? a : b}\n`, encoding: "utf8" }).status === 0;
+    };
+  };
+  const toMain = hook("Never push directly to main");
+  assert.equal(toMain("refs/heads/main", true), false);
+  assert.equal(toMain("refs/heads/feature", true), true);
+  const forceAny = hook("Don't force push");
+  assert.equal(forceAny("refs/heads/feature", false), false);
+  assert.equal(forceAny("refs/heads/feature", true), true);
+  const forceMain = hook("Never force push to main");
+  assert.equal(forceMain("refs/heads/main", false), false);
+  assert.equal(forceMain("refs/heads/main", true), true);
+  assert.equal(forceMain("refs/heads/feature", false), true);
+});
+
+test("S13 T7 propose_check: .env goes into .gitignore; other rules get no check", () => {
+  const root = tempProject();
+  claudeMd(root, "Never commit .env files");
+  const id = mdRules(root, [])[0]!.id;
+  assert.deepEqual(jsonLines(propose(root, id)).map((p) => p.content), [".env\n.env.*\n!.env.example\n"]);
+  writeFileSync(join(root, ".gitignore"), "node_modules\ndist\n");
+  const [p] = jsonLines(propose(root, id));
+  assert.equal(p.old_string, "node_modules\ndist");
+  assert.equal(p.new_string, "node_modules\ndist\n.env\n.env.*\n!.env.example");
+  writeFileSync(join(root, ".gitignore"), "node_modules\n.env\n");
+  assert.match(propose(root, id), /already ignores \.env/);
+  const other = tempProject();
+  claudeMd(other, "Never run migrations against prod");
+  assert.match(propose(other, "md_none"), /No rule with id/);
+  mutate(other, (rules) => ({ rules: [...rules, rule({ id: "r_n", text: "Never edit src/gen/", scope: { paths: ["src/gen/**"] } })], value: 0 }));
+  assert.match(propose(other, "r_n"), /^No ready-made check fits \[r_n\]/);
+});
+
+test("S13 T7 backed_by: the file must exist; a backed rule is not briefed, still enforced, and shows ✔ and no check hint", () => {
+  const { root, run, turn, cmd } = session();
+  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_pm", text: "Use pnpm, never npm", scope: { commands: ["\\bnpm\\b"] }, enforce: { mode: "block" } })], value: 0 }));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: {} }, null, 2));
+  updateStats(root, (st) => void (st.r_pm = { surfaced: 3, violations: [{ at: "2026-12-01T00:00:00Z", session: "s", action: "x" }, { at: "2026-12-01T00:00:00Z", session: "s", action: "y" }] }));
+  assert.match(call("list_rules", { view: "score" }, root).text, /→ check it\? broken 2×: propose_check rule_id r_pm/);
+  assert.match(call("update_rule", { id: "r_pm", backed_by: ".githooks/x" }, root).text, /does not exist yet/);
+  call("update_rule", { id: "r_pm", backed_by: "package.json" }, root);
+  assert.equal(load(root).rules[0]!.backedBy, "package.json");
+  const score = call("list_rules", { view: "score" }, root).text;
+  assert.match(score, /Use pnpm, never npm ✔ package\.json/);
+  assert.doesNotMatch(score, /check it\?/);
+  assert.doesNotMatch(run("session-start", { source: "startup" }).json.hookSpecificOutput.additionalContext, /Use pnpm/);
+  turn();
+  assert.equal(cmd("npm i").pre.json.hookSpecificOutput.permissionDecision, "deny");
+  assert.equal(ruleProblem({ ...load(root).rules[0], backedBy: 3 }), "bad backedBy");
 });

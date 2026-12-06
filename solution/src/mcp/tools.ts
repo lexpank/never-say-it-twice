@@ -2,7 +2,8 @@
 import { load, mutate, newId, writeLife } from "../store/store.ts";
 import { readLife } from "../store/lifestate.ts";
 import type { Enforce, Expiry, Kind, Rule, Scope, Who } from "../store/schema.ts";
-import { isAbsolute } from "node:path";
+import { existsSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { matchesAny, normPath } from "../recall/glob.ts";
 import { relInside, relativeTo } from "../store/paths.ts";
 import { deriveTopics, words } from "../recall/topics.ts";
@@ -13,6 +14,7 @@ import { anchorMissing, deriveAnchors, existingAnchors, fixedPrefix } from "../l
 import { branchTips, defaultBranch, hasGit, newG } from "../lifecycle/git.ts";
 import { staleBlock, sweep } from "../lifecycle/sweep.ts";
 import { matchOf } from "../enforce/match.ts";
+import { proposals, usable } from "../enforce/checks.ts";
 import { dryRun } from "../enforce/dryrun.ts";
 import { mdRules } from "../enforce/mdrules.ts";
 import { isLive } from "../recall/select.ts";
@@ -395,6 +397,7 @@ const updateRule: Tool = {
       text: { type: "string" },
       why: { type: "string" },
       kind: { type: "string", enum: KINDS },
+      backed_by: { type: "string", description: "A project file that now enforces this rule (after propose_check was applied), e.g. .githooks/pre-push. It must exist." },
       confirm: { type: "boolean", description: "true when the user agrees to keep a rule you learned (one on probation): it can then block." },
       status: { type: "string", enum: ["active", "retired"], description: "active = confirm or reactivate (a stale or expired rule applies again); retired = no longer applies." },
       anchors: { type: "array", items: { type: "string" }, description: "Replace the things whose disappearance makes the rule stale. An empty list removes them." },
@@ -421,6 +424,8 @@ const updateRule: Tool = {
     const expires = parseExpiry(args.expires, root);
     const enf = parseEnforce(args.enforce, root);
     const status = args.status;
+    const backedBy = str(args.backed_by, "backed_by") && cleanPaths([str(args.backed_by, "backed_by")!], root)![0]!;
+    if (backedBy && !existsSync(join(root, backedBy))) throw new InputError(`${backedBy} does not exist yet: apply the proposed check first, then call update_rule again.`);
     if (status !== undefined && status !== "active" && status !== "retired") throw new InputError("status must be active or retired");
     const anchorsIn = cleanAnchors(strList(args.anchors, "anchors"), root);
     const wasStale = !!readLife(root).stale[id];
@@ -449,6 +454,7 @@ const updateRule: Tool = {
       }
       const prevAnchors = r.anchors;
       if (args.confirm === true || status === "active") delete r.probation;
+      if (backedBy) r.backedBy = backedBy;
       if (textIn) r.text = textIn;
       if (why) r.why = why;
       if (KINDS.includes(args.kind as Kind)) r.kind = args.kind as Kind;
@@ -519,12 +525,13 @@ export function scorecard(root: string, stored: Rule[]): string {
   const lines = rows.map(({ r, x, breaks, saves, shown }) => {
     const age = Math.floor((Date.now() - Date.parse(r.when)) / 86_400_000);
     const hint =
-      shown >= 10 && !saves && !breaks ? ` → retire? shown ${shown}×, never saved or broken: /forget ${r.id}`
+      breaks >= 2 && !r.backedBy && usable(proposals(root, r)).length ? ` → check it? broken ${breaks}×: propose_check rule_id ${r.id}`
+      : shown >= 10 && !saves && !breaks ? ` → retire? shown ${shown}×, never saved or broken: /forget ${r.id}`
       : !shown && !breaks && age >= RETIRE_AFTER_DAYS && (r.scope.paths?.length || r.scope.commands?.length) ? ` → retire? never shown in ${age} days: /forget ${r.id}`
       : r.probation ? ` → confirm? learned, not confirmed: update_rule id ${r.id} confirm true`
       : "";
     const from = r.id.startsWith("md_") ? /written in (\S+:\d+)/.exec(r.why ?? "")?.[1] : undefined;
-    return `${r.id}  shown ${shown} · saves ${saves} · broken ${breaks} · ${r.enforce?.mode === "block" ? "block" : "remind"} · last ${day(x?.lastSurfaced)}  ${r.text}${from ? ` (${from})` : ""}${hint}`;
+    return `${r.id}  shown ${shown} · saves ${saves} · broken ${breaks} · ${r.enforce?.mode === "block" ? "block" : "remind"} · last ${day(x?.lastSurfaced)}  ${r.text}${from ? ` (${from})` : ""}${r.backedBy ? ` ✔ ${r.backedBy}` : ""}${hint}`;
   });
   const sum = (f: (v: (typeof rows)[number]) => number) => rows.reduce((n, v) => n + f(v), 0);
   const blocking = rows.filter((v) => v.r.enforce?.mode === "block").length;
@@ -620,7 +627,30 @@ const allowOnce: Tool = {
   },
 };
 
-export const TOOLS: Tool[] = [remember, updateRule, forget, listRules, checkRules, curate, allowOnce];
+const proposeCheck: Tool = {
+  name: "propose_check",
+  description: "Propose a check that enforces a rule outside Claude (a package.json preinstall script, a git pre-push hook, a .gitignore entry), so people and CI keep it too. Returns exact edits: apply each with your own Edit or Write (the user approves), then call update_rule with backed_by. Offer it when a rule keeps being broken or has just started blocking.",
+  inputSchema: { type: "object", properties: { rule_id: { type: "string", description: "The rule's id." } }, required: ["rule_id"], additionalProperties: false },
+  handler(args, root) {
+    const id = str(args.rule_id, "rule_id", true)!;
+    const store = load(root);
+    const r = [...store.rules, ...mdRules(root, store.rules)].find((x) => x.id === id);
+    if (!r) return text(`No rule with id ${id}.`, true);
+    const ps = proposals(root, r);
+    if (!ps.length) return text(`No ready-made check fits [${id}]. Supported: use one package manager (not another), no push to main, no force push, keep .env out of git.`);
+    const lines = [`Checks for [${id}] ${r.text}. Paths are relative to the project root. Apply one at a time with your own Edit/Write; the user approves each:`];
+    ps.forEach((p, i) => {
+      lines.push(`${i + 1}. ${p.kind === "manual" ? p.explain : `${p.kind} ${p.file}: ${p.explain}`}`);
+      if (p.kind !== "manual") lines.push(JSON.stringify({ file: p.file, ...(p.content !== undefined ? { content: p.content } : { old_string: p.old_string, new_string: p.new_string }) }));
+      if (p.run) lines.push(`   Then ask the user to run (do not run it yourself): ${p.run}`);
+    });
+    const files = usable(ps).map((p) => p.file);
+    if (files.length) lines.push(`After it is applied: update_rule id ${id} backed_by "${files[0]}". Then tell the user in one line what the check does.`);
+    return text(lines.join("\n"));
+  },
+};
+
+export const TOOLS: Tool[] = [remember, updateRule, forget, listRules, checkRules, curate, allowOnce, proposeCheck];
 
 /** Run a tool, turning input mistakes into a readable error result. */
 export function runTool(tool: Tool, args: Record<string, unknown>, root: string): ToolResult {

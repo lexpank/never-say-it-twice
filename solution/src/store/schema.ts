@@ -48,6 +48,8 @@ export type Rule = {
   supersededBy?: string;
   /** A rule Claude inferred (not the user): it reminds but never blocks until confirmed, and fades if it never comes up. */
   probation?: boolean;
+  /** A project file that enforces this rule outside Claude (a hook, a script, .gitignore): the rule is then not briefed. */
+  backedBy?: string;
 };
 
 export type StoreFile = { version: number; rules: Rule[] };
@@ -78,6 +80,7 @@ export function ruleProblem(r: unknown): string | null {
   if (r.expires !== undefined && (!isObj(r.expires) || !isStr(r.expires.type) || !EXPIRY.includes(r.expires.type)))
     return "bad expires";
   if (r.ended !== undefined && (!isObj(r.ended) || !isStr(r.ended.at) || !isStr(r.ended.why))) return "bad ended";
+  if (r.backedBy !== undefined && (!isStr(r.backedBy) || !r.backedBy)) return "bad backedBy";
   if (r.probation !== undefined && typeof r.probation !== "boolean") return "bad probation";
   if (!optStrArr(r.anchors) || !optStrArr(r.supersedes)) return "bad anchors/supersedes";
   if (r.enforce !== undefined) {

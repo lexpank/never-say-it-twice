@@ -380,6 +380,7 @@ function ruleProblem(r) {
   if (r.expires !== void 0 && (!isObj(r.expires) || !isStr(r.expires.type) || !EXPIRY.includes(r.expires.type)))
     return "bad expires";
   if (r.ended !== void 0 && (!isObj(r.ended) || !isStr(r.ended.at) || !isStr(r.ended.why))) return "bad ended";
+  if (r.backedBy !== void 0 && (!isStr(r.backedBy) || !r.backedBy)) return "bad backedBy";
   if (r.probation !== void 0 && typeof r.probation !== "boolean") return "bad probation";
   if (!optStrArr(r.anchors) || !optStrArr(r.supersedes)) return "bad anchors/supersedes";
   if (r.enforce !== void 0) {
@@ -594,7 +595,7 @@ function mutate(root, fn) {
     return { value, rules: clean2, rejected, redactions };
   });
 }
-var ORDER = ["id", "text", "why", "who", "when", "kind", "scope", "expires", "anchors", "enforce", "status", "ended", "supersedes", "supersededBy", "probation", "session"];
+var ORDER = ["id", "text", "why", "who", "when", "kind", "scope", "expires", "anchors", "enforce", "status", "ended", "supersedes", "supersededBy", "probation", "backedBy", "session"];
 function ordered(r) {
   const out = {};
   for (const k of ORDER) if (r[k] !== void 0) out[k] = r[k];
@@ -677,9 +678,9 @@ function surfacedIn(s, agent, channel = "talk", constraints = /* @__PURE__ */ ne
     Object.keys(acted).filter((id) => acted[id].epoch === s.epoch && !(constraints.has(id) && now - acted[id].call >= RESHOW_AFTER_CALLS))
   );
 }
-function countCall(root, sessionId, agent, bash = false, command) {
+function countCall(root, sessionId, agent, bash2 = false, command) {
   return updateSession(root, sessionId, (s) => {
-    if (bash) s.bashCalls[agent] = (s.bashCalls[agent] ?? 0) + 1;
+    if (bash2) s.bashCalls[agent] = (s.bashCalls[agent] ?? 0) + 1;
     if (command) s.bash = [...s.bash, command].slice(-30);
     return s.calls[agent] = (s.calls[agent] ?? 0) + 1;
   });
@@ -880,7 +881,7 @@ function isProjectWide(r) {
   const s = r.scope;
   return !s.paths?.length && !s.tools?.length && !s.commands?.length;
 }
-var isBriefed = (r) => !r.scope.paths?.length;
+var isBriefed = (r) => !r.scope.paths?.length && !r.backedBy;
 function commandMatches(command, patterns) {
   return !!patterns?.some((p) => {
     try {
@@ -2573,6 +2574,65 @@ function recordFailure(root, sig, command, error) {
   });
 }
 
+// src/enforce/checks.ts
+import { existsSync as existsSync10, readFileSync as readFileSync12 } from "node:fs";
+import { join as join13 } from "node:path";
+var PMS = ["npm", "yarn", "pnpm", "bun"];
+var bash = (r, command) => hits(r, { tool: "Bash", command });
+function packageManager(root, r) {
+  const banned = PMS.filter((p) => bash(r, `${p} install`));
+  const use = recommended(r.text).find((w) => PMS.includes(w) && !banned.includes(w));
+  if (!banned.length || !use) return [];
+  const file3 = "package.json";
+  const manual = (explain) => [{ file: file3, kind: "manual", explain }];
+  if (!existsSync10(join13(root, file3))) return manual(`There is no package.json, so there is nowhere to put a preinstall check for ${use}.`);
+  const src = readFileSync12(join13(root, file3), "utf8");
+  const script = `node -e "if(!/^${use}\\//.test(process.env.npm_config_user_agent||''))throw new Error('Use ${use} in this project (never-say-it-twice rule ${r.id})')"`;
+  if (/"preinstall"\s*:/.test(src)) return manual(`package.json already has a preinstall script. Add this check to it by hand: ${script}`);
+  const at2 = /"scripts"\s*:\s*\{/.exec(src);
+  if (!at2 || src.split(at2[0]).length !== 2) return manual(`package.json has no single "scripts" block to extend. Add scripts.preinstall by hand: ${script}`);
+  const indent = /\n([ \t]+)"/.exec(src)?.[1] ?? "  ";
+  const last = /^\s*\}/.test(src.slice(at2.index + at2[0].length));
+  return [{ file: file3, kind: "edit", old_string: at2[0], new_string: `${at2[0]}
+${indent}${indent}"preinstall": ${JSON.stringify(script)}${last ? "" : ","}`, explain: `makes an install with anything but ${use} fail, for people and CI too` }];
+}
+function pushHook(r) {
+  const pushMain = bash(r, "git push origin main") && !bash(r, "git push origin feature-x");
+  const forceAny = bash(r, "git push --force origin feature-x");
+  const forceMain = !forceAny && bash(r, "git push --force origin main");
+  if (!pushMain && !forceAny && !forceMain) return [];
+  const say = (m2) => `echo "${m2} (never-say-it-twice rule ${r.id})" >&2; exit 1`;
+  const lines = [
+    "#!/bin/sh",
+    `# never-say-it-twice rule ${r.id}: ${r.text.replace(/\s+/g, " ")}`,
+    "zero=0000000000000000000000000000000000000000",
+    "while read local_ref local_sha remote_ref remote_sha; do",
+    '  case "$remote_ref" in refs/heads/main|refs/heads/master) main=1 ;; *) main=0 ;; esac',
+    ...pushMain ? [`  [ "$main" = 1 ] && { ${say("Do not push to main")}; }`] : [],
+    ...forceAny || forceMain ? [`  ${forceMain ? '[ "$main" = 1 ] && ' : ""}[ "$remote_sha" != "$zero" ] && [ "$local_sha" != "$zero" ] && ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null && { ${say(`Do not force push${forceMain ? " to main" : ""}`)}; }`] : [],
+    "done",
+    "exit 0",
+    ""
+  ];
+  return [{ file: ".githooks/pre-push", kind: "create", content: lines.join("\n"), explain: "refuses the push before it leaves the machine, for anyone who turns the hooks on", run: "chmod +x .githooks/pre-push && git config core.hooksPath .githooks" }];
+}
+function envIgnore(root, r) {
+  if (!matchOf(r)?.paths?.some((p) => p === ".env" || p.startsWith(".env."))) return [];
+  const add = ".env\n.env.*\n!.env.example";
+  const src = existsSync10(join13(root, ".gitignore")) ? readFileSync12(join13(root, ".gitignore"), "utf8") : void 0;
+  const explain = "keeps env files out of every commit, for everyone";
+  if (src === void 0) return [{ file: ".gitignore", kind: "create", content: add + "\n", explain }];
+  if (src.split("\n").some((l) => l.trim() === ".env")) return [{ file: ".gitignore", kind: "manual", explain: ".gitignore already ignores .env: nothing to add." }];
+  if (src.length > 4e3) return [{ file: ".gitignore", kind: "manual", explain: `Add these lines to the end of .gitignore:
+${add}` }];
+  return [{ file: ".gitignore", kind: "edit", old_string: src.trimEnd(), new_string: `${src.trimEnd()}
+${add}`, explain }];
+}
+function proposals(root, r) {
+  return [...packageManager(root, r), ...pushHook(r), ...envIgnore(root, r)];
+}
+var usable = (ps) => ps.filter((p) => p.kind !== "manual");
+
 // src/enforce/violations.ts
 var SAVE_TOOLS = /* @__PURE__ */ new Set(["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"]);
 var escalates = (r) => !r.probation && (!r.enforce || r.enforce.mode === "remind" && !r.enforce.lowered);
@@ -2619,7 +2679,7 @@ function denyReason(root, payload, rules, a) {
   const reason = denied.map((r) => {
     const n = violationCount(stats[r.id]);
     const works = r.kind === "lesson" ? worksAs(r) : void 0;
-    return `Blocked by a project rule${n ? ` (broken ${n}\xD7 before)` : ""}: ${r.text.replace(/[.\s]+$/, "")}.${r.why ? ` why: ${r.why}` : ""}${works ? ` works: \`${works}\`` : ""} (${r.who}, ${r.when.slice(0, 10)}). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id ${r.id} and their reason.${origin(r) ? ` (from ${origin(r)})` : ""}`;
+    return `Blocked by a project rule${n ? ` (broken ${n}\xD7 before)` : ""}: ${r.text.replace(/[.\s]+$/, "")}.${r.why ? ` why: ${r.why}` : ""}${works ? ` works: \`${works}\`` : ""} (${r.who}, ${r.when.slice(0, 10)}). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id ${r.id} and their reason.${origin(r) ? ` (from ${origin(r)})` : ""}${!r.backedBy && usable(proposals(root, r)).length ? ` A check could enforce this outside Claude: propose_check rule_id ${r.id}` : ""}`;
   }).join("\n");
   return { reason, passed: [], denied: denied.map((r) => r.id) };
 }
@@ -3199,7 +3259,8 @@ var stop = (payload, root) => {
 import { createInterface } from "node:readline";
 
 // src/mcp/tools.ts
-import { isAbsolute as isAbsolute2 } from "node:path";
+import { existsSync as existsSync11 } from "node:fs";
+import { isAbsolute as isAbsolute2, join as join14 } from "node:path";
 
 // src/enforce/dryrun.ts
 var prog = (c) => c.split(/\s+/)[0].replace(/^.*\//, "");
@@ -3212,15 +3273,15 @@ function dryRun(root, r) {
     seen = [...seen, ...Object.values(readLog(root)).map((e) => e.command)];
   } catch {
   }
-  const bash = (command) => hits(r, { tool: "Bash", command, root });
-  const hit = seen.filter(bash);
+  const bash2 = (command) => hits(r, { tool: "Bash", command, root });
+  const hit = seen.filter(bash2);
   const rec = recommended(r.text);
   const family = /* @__PURE__ */ new Set([...hit.map(prog), ...rec]);
   const lines = [];
   if (hit.length) lines.push(`would have matched: ${some(hit)} (this session)`);
-  const miss = seen.filter((c) => !bash(c) && family.has(prog(c)));
+  const miss = seen.filter((c) => !bash2(c) && family.has(prog(c)));
   if (miss.length) lines.push(`would not match: ${some(miss)}`);
-  const bad = rec.find((w) => bash(`${w} install`) || hit.some((c) => prog(c) === w));
+  const bad = rec.find((w) => bash2(`${w} install`) || hit.some((c) => prog(c) === w));
   if (bad) lines.push(`\u26A0 this rule would also block ${bad}, which its text recommends. Narrow it: update_rule id ${r.id} with enforce.match.commands (or commands) for just the forbidden form.`);
   else if (!hit.length && session.length >= 5) lines.push(`\u26A0 matches no command seen yet (checked ${session.length}). If that is wrong, fix the pattern: update_rule id ${r.id} with commands.`);
   return lines;
@@ -3550,6 +3611,7 @@ var updateRule = {
       text: { type: "string" },
       why: { type: "string" },
       kind: { type: "string", enum: KINDS },
+      backed_by: { type: "string", description: "A project file that now enforces this rule (after propose_check was applied), e.g. .githooks/pre-push. It must exist." },
       confirm: { type: "boolean", description: "true when the user agrees to keep a rule you learned (one on probation): it can then block." },
       status: { type: "string", enum: ["active", "retired"], description: "active = confirm or reactivate (a stale or expired rule applies again); retired = no longer applies." },
       anchors: { type: "array", items: { type: "string" }, description: "Replace the things whose disappearance makes the rule stale. An empty list removes them." },
@@ -3575,6 +3637,8 @@ var updateRule = {
     const expires = parseExpiry(args.expires, root);
     const enf = parseEnforce(args.enforce, root);
     const status = args.status;
+    const backedBy = str(args.backed_by, "backed_by") && cleanPaths([str(args.backed_by, "backed_by")], root)[0];
+    if (backedBy && !existsSync11(join14(root, backedBy))) throw new InputError(`${backedBy} does not exist yet: apply the proposed check first, then call update_rule again.`);
     if (status !== void 0 && status !== "active" && status !== "retired") throw new InputError("status must be active or retired");
     const anchorsIn = cleanAnchors(strList(args.anchors, "anchors"), root);
     const wasStale = !!readLife(root).stale[id];
@@ -3601,6 +3665,7 @@ var updateRule = {
       }
       const prevAnchors = r.anchors;
       if (args.confirm === true || status === "active") delete r.probation;
+      if (backedBy) r.backedBy = backedBy;
       if (textIn) r.text = textIn;
       if (why) r.why = why;
       if (KINDS.includes(args.kind)) r.kind = args.kind;
@@ -3665,9 +3730,9 @@ function scorecard(root, stored) {
   rows.sort((a, b) => b.breaks - a.breaks || a.saves - b.saves || b.shown - a.shown);
   const lines = rows.map(({ r, x, breaks, saves, shown }) => {
     const age = Math.floor((Date.now() - Date.parse(r.when)) / 864e5);
-    const hint2 = shown >= 10 && !saves && !breaks ? ` \u2192 retire? shown ${shown}\xD7, never saved or broken: /forget ${r.id}` : !shown && !breaks && age >= RETIRE_AFTER_DAYS && (r.scope.paths?.length || r.scope.commands?.length) ? ` \u2192 retire? never shown in ${age} days: /forget ${r.id}` : r.probation ? ` \u2192 confirm? learned, not confirmed: update_rule id ${r.id} confirm true` : "";
+    const hint2 = breaks >= 2 && !r.backedBy && usable(proposals(root, r)).length ? ` \u2192 check it? broken ${breaks}\xD7: propose_check rule_id ${r.id}` : shown >= 10 && !saves && !breaks ? ` \u2192 retire? shown ${shown}\xD7, never saved or broken: /forget ${r.id}` : !shown && !breaks && age >= RETIRE_AFTER_DAYS && (r.scope.paths?.length || r.scope.commands?.length) ? ` \u2192 retire? never shown in ${age} days: /forget ${r.id}` : r.probation ? ` \u2192 confirm? learned, not confirmed: update_rule id ${r.id} confirm true` : "";
     const from = r.id.startsWith("md_") ? /written in (\S+:\d+)/.exec(r.why ?? "")?.[1] : void 0;
-    return `${r.id}  shown ${shown} \xB7 saves ${saves} \xB7 broken ${breaks} \xB7 ${r.enforce?.mode === "block" ? "block" : "remind"} \xB7 last ${day(x?.lastSurfaced)}  ${r.text}${from ? ` (${from})` : ""}${hint2}`;
+    return `${r.id}  shown ${shown} \xB7 saves ${saves} \xB7 broken ${breaks} \xB7 ${r.enforce?.mode === "block" ? "block" : "remind"} \xB7 last ${day(x?.lastSurfaced)}  ${r.text}${from ? ` (${from})` : ""}${r.backedBy ? ` \u2714 ${r.backedBy}` : ""}${hint2}`;
   });
   const sum = (f) => rows.reduce((n, v) => n + f(v), 0);
   const blocking = rows.filter((v) => v.r.enforce?.mode === "block").length;
@@ -3759,7 +3824,29 @@ var allowOnce2 = {
     return text2(`One pass for [${id}] ${r.text}: the next matching action in this session goes through. Run it now.`);
   }
 };
-var TOOLS = [remember, updateRule, forget, listRules, checkRules, curate2, allowOnce2];
+var proposeCheck = {
+  name: "propose_check",
+  description: "Propose a check that enforces a rule outside Claude (a package.json preinstall script, a git pre-push hook, a .gitignore entry), so people and CI keep it too. Returns exact edits: apply each with your own Edit or Write (the user approves), then call update_rule with backed_by. Offer it when a rule keeps being broken or has just started blocking.",
+  inputSchema: { type: "object", properties: { rule_id: { type: "string", description: "The rule's id." } }, required: ["rule_id"], additionalProperties: false },
+  handler(args, root) {
+    const id = str(args.rule_id, "rule_id", true);
+    const store = load(root);
+    const r = [...store.rules, ...mdRules(root, store.rules)].find((x) => x.id === id);
+    if (!r) return text2(`No rule with id ${id}.`, true);
+    const ps = proposals(root, r);
+    if (!ps.length) return text2(`No ready-made check fits [${id}]. Supported: use one package manager (not another), no push to main, no force push, keep .env out of git.`);
+    const lines = [`Checks for [${id}] ${r.text}. Paths are relative to the project root. Apply one at a time with your own Edit/Write; the user approves each:`];
+    ps.forEach((p, i) => {
+      lines.push(`${i + 1}. ${p.kind === "manual" ? p.explain : `${p.kind} ${p.file}: ${p.explain}`}`);
+      if (p.kind !== "manual") lines.push(JSON.stringify({ file: p.file, ...p.content !== void 0 ? { content: p.content } : { old_string: p.old_string, new_string: p.new_string } }));
+      if (p.run) lines.push(`   Then ask the user to run (do not run it yourself): ${p.run}`);
+    });
+    const files = usable(ps).map((p) => p.file);
+    if (files.length) lines.push(`After it is applied: update_rule id ${id} backed_by "${files[0]}". Then tell the user in one line what the check does.`);
+    return text2(lines.join("\n"));
+  }
+};
+var TOOLS = [remember, updateRule, forget, listRules, checkRules, curate2, allowOnce2, proposeCheck];
 function runTool(tool2, args, root) {
   try {
     return tool2.handler(args, root);
