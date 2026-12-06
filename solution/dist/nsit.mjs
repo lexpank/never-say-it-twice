@@ -2717,6 +2717,7 @@ import { createInterface } from "node:readline";
 // src/mcp/tools.ts
 import { isAbsolute as isAbsolute2 } from "node:path";
 var text2 = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...isError ? { isError } : {} });
+var ABSOLUTE = /\b(never ever|under no circumstances|must never|do not ever|don'?t ever|absolutely (never|not))\b/i;
 var InputError = class extends Error {
 };
 var str = (v, name, required = false) => {
@@ -2890,8 +2891,10 @@ var remember = {
     if (topics.length) scope.topics = topics;
     const expires = parseExpiry(args.expires, root);
     const enf = parseEnforce(args.enforce, root);
-    const enforce = enf && { mode: enf.mode ?? "remind", ...enf.match ? { match: enf.match } : {} };
+    let enforce = enf && { mode: enf.mode ?? "remind", ...enf.match ? { match: enf.match } : {} };
     if (enforce) needMatch({ kind, text: textIn, scope, enforce });
+    const absolute = !enforce && who === "user" && ABSOLUTE.test(textIn) && !!matchOf({ kind, text: textIn, scope });
+    if (absolute) enforce = { mode: "block" };
     const replaces = strList(args.replaces, "replaces") ?? [];
     const anchors = deriveAnchors(root, textIn, paths, cleanAnchors(strList(args.anchors, "anchors"), root));
     const waits = expires?.type === "until-merged" && branchTips(newG(root))?.has(expires.branch) === false ? expires.branch : void 0;
@@ -2956,6 +2959,7 @@ var remember = {
     if (res.value.unknown.length) lines.push(`Unknown ids, not replaced: ${res.value.unknown.join(", ")}.`);
     const clash = res.value.updated ? "" : conflictsSection(root, saved.id, saved.text, saved.why, res.rules.filter((r) => r.id !== saved.id));
     if (clash) lines.push(clash);
+    if (absolute && !res.value.updated) lines.push("\u26D4 blocking from the start (worded as absolute)");
     lines.push("Tell the user in one short line what you remembered.");
     return text2(lines.join("\n"));
   }

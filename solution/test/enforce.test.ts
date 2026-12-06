@@ -397,3 +397,14 @@ test("S6.2 remember with enforce block blocks from the start", () => {
   const p = runHook("pre-tool-use", { session_id: "sy", cwd: root, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "npm ls" }, tool_use_id: "ty" }, root, { CLAUDE_PLUGIN_DATA: data });
   assert.equal(p.json.hookSpecificOutput.permissionDecision, "deny");
 });
+
+test("S9 T2 absolute user wording with a derivable form starts at block; plain never and no form do not", () => {
+  const { root } = session();
+  const a = call("remember", { text: "Do not ever use npm here.", why: "w", kind: "constraint", commands: ["\\bnpm\\b"], source: "user" }, root);
+  assert.match(a.text, /⛔ blocking from the start \(worded as absolute\)/);
+  assert.equal(load(root).rules[0]!.enforce?.mode, "block");
+  call("remember", { text: "Never use yarn here.", why: "w", kind: "constraint", commands: ["\\byarn\\b"], source: "user" }, root);
+  assert.equal(load(root).rules[1]!.enforce, undefined);
+  call("remember", { text: "We must never be rude to the client.", why: "w", kind: "constraint", source: "user" }, root);
+  assert.equal(load(root).rules[2]!.enforce, undefined);
+});

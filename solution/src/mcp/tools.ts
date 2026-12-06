@@ -27,6 +27,8 @@ export type Tool = {
 
 export const text = (t: string, isError = false): ToolResult => ({ content: [{ type: "text", text: t }], ...(isError ? { isError } : {}) });
 
+const ABSOLUTE = /\b(never ever|under no circumstances|must never|do not ever|don'?t ever|absolutely (never|not))\b/i;
+
 class InputError extends Error {}
 
 const str = (v: unknown, name: string, required = false): string | undefined => {
@@ -230,8 +232,11 @@ const remember: Tool = {
     if (topics.length) scope.topics = topics;
     const expires = parseExpiry(args.expires, root);
     const enf = parseEnforce(args.enforce, root);
-    const enforce: Enforce | undefined = enf && { mode: enf.mode ?? "remind", ...(enf.match ? { match: enf.match } : {}) };
+    let enforce: Enforce | undefined = enf && { mode: enf.mode ?? "remind", ...(enf.match ? { match: enf.match } : {}) };
     if (enforce) needMatch({ kind, text: textIn, scope, enforce } as Rule);
+    // A user's absolute wording blocks from the start, when a forbidden form can be derived.
+    const absolute = !enforce && who === "user" && ABSOLUTE.test(textIn) && !!matchOf({ kind, text: textIn, scope } as Rule);
+    if (absolute) enforce = { mode: "block" };
     const replaces = strList(args.replaces, "replaces") ?? [];
     // Only what exists now is recorded: a typo or a planned file must not make the rule "stale" later.
     const anchors = deriveAnchors(root, textIn, paths, cleanAnchors(strList(args.anchors, "anchors"), root));
@@ -300,6 +305,7 @@ const remember: Tool = {
     // A merge into an existing rule is not new wording, so only a fresh rule is checked for collisions.
     const clash = res.value.updated ? "" : conflictsSection(root, saved.id, saved.text, saved.why, res.rules.filter((r) => r.id !== saved.id));
     if (clash) lines.push(clash);
+    if (absolute && !res.value.updated) lines.push("⛔ blocking from the start (worded as absolute)");
     lines.push("Tell the user in one short line what you remembered.");
     return text(lines.join("\n"));
   },
