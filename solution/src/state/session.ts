@@ -10,7 +10,7 @@ import { contextFor, scrubDeep } from "../secrets/scrub.ts";
 
 export type Signal = "strong" | "weak" | null;
 /** broken: ids of rules already counted as broken in this turn (one violation per rule per turn). */
-export type Turn = { signal: Signal; snippet?: string; captured: boolean; broken: string[]; /** ids of live rules the turn's successful actions hit, for a user correction that follows (last 10) */ ran?: string[]; /** ids of live rules whose forbidden form the turn's prompt names: the user asked for it, so it is no break */ asked?: string[] };
+export type Turn = { signal: Signal; snippet?: string; captured: boolean; broken: string[]; /** ids of live rules the turn's successful actions hit, for a user correction that follows (last 10) */ ran?: string[]; /** ids of live rules whose forbidden form the turn's prompt names: the user asked for it, so it is no break */ asked?: string[]; /** ids of rules this turn's tool calls showed (last 20): an affirmation next turn answers them */ shown?: string[] };
 /** What PreToolUse knew about one tool call, for its PostToolUse (keyed by tool_use_id): rules it matched that this context had seen, passes it used, rules it showed. */
 export type Pending = { shown: string[]; passed: string[]; showing: string[] };
 /** "talk": the briefing and prompt-time recall. "action": PreToolUse, just before a tool touches something. */

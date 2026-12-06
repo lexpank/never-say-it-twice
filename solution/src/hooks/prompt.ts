@@ -34,6 +34,8 @@ export function asked(prompt: string, rules: Rule[]): string[] {
     .map((r) => r.id);
 }
 
+const AFFIRM = /^\s*(yes|yep|yeah|y|ok(ay)?|sure|go ahead|do it|proceed|fine|please do|confirmed?)\b/i;
+
 export const NUDGE = `never-say-it-twice: if this message sets a lasting rule or decision, save it with ${tool("remember")} (narrowest scope; "until …" goes in expires; include why). Also when you edit CLAUDE.md. Ignore if it only concerns this task.`;
 
 export const userPromptSubmit: Handler = (payload, root) => {
@@ -53,11 +55,13 @@ export const userPromptSubmit: Handler = (payload, root) => {
       broken = hit.map((r) => r.id);
       broke = hit.filter((r) => !last.broken.includes(r.id));
       askedIds = asked(prompt, all);
+      // "yes, go ahead" answers a reminder Claude just raised: those rules' actions are the user's say-so (a blocking rule still needs allow_once)
+      if (prompt.length < 80 && AFFIRM.test(prompt)) askedIds.push(...all.filter((r) => last.shown?.includes(r.id) && isLive(r) && r.enforce?.mode !== "block" && !askedIds.includes(r.id)).map((r) => r.id));
     }
   } catch {
     /* no correction counted */
   }
-  if (tier || last.signal || last.broken.length || last.ran?.length || last.asked?.length || broken.length || askedIds.length) {
+  if (tier || last.signal || last.broken.length || last.ran?.length || last.asked?.length || last.shown?.length || broken.length || askedIds.length) {
     try {
       updateSession(root, sid, (s) => {
         s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false, broken, asked: askedIds } : { signal: null, captured: false, broken, asked: askedIds };

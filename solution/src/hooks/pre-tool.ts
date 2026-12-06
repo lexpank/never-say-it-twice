@@ -5,7 +5,7 @@ import { approveMode } from "../config.ts";
 import type { Rule } from "../store/schema.ts";
 import { load } from "../store/store.ts";
 import { markShown, recall, ruleBlock } from "./recall.ts";
-import { agentKey, countCall } from "../state/session.ts";
+import { agentKey, countCall, updateSession } from "../state/session.ts";
 import { relativeTo } from "../store/paths.ts";
 import type { Action } from "../enforce/match.ts";
 import { mdRules } from "../enforce/mdrules.ts";
@@ -73,7 +73,15 @@ export const preToolUse: Handler = (payload, root) => {
     rules.length ? ruleBlock(`never-say-it-twice: project rules for ${label}:`, rules) : "",
   ].filter(Boolean).join("\n");
   const out = context("PreToolUse", text);
-  markShown(root, payload, [...stickyIds, ...rules.map((r) => r.id)], "action");
+  const ids = [...stickyIds, ...rules.map((r) => r.id)];
+  markShown(root, payload, ids, "action");
+  try {
+    updateSession(root, payload.session_id ?? "unknown", (s) => {
+      s.turn.shown = [...new Set([...(s.turn.shown ?? []), ...ids])].slice(-20);
+    });
+  } catch {
+    /* an affirmation just counts as before */
+  }
   return out;
 };
 

@@ -145,7 +145,7 @@ test("S9.3 G2 undoing after a correction is not a new break", () => {
   s.ask("I told you not to use npm, undo that");
   s.bash("npm uninstall left-pad");
   assert.equal(s.count(), 1);
-  s.ask("fine, carry on");
+  s.ask("carry on");
   s.bash("npm install");
   assert.equal(s.count(), 2);
 });
@@ -199,4 +199,33 @@ test("S9.4 H1 a path-prefixed script is blocked on the second break", () => {
   const msg = s.bash("bash scripts/deploy.sh");
   assert.equal(s.count(), 2);
   assert.match(JSON.stringify(msg.json) + JSON.stringify(readStats(s.root)), /deploy/);
+});
+
+test("S9.5 J1 an affirmation after a reminder is the user's say-so", () => {
+  const s = npmSession();
+  s.ask("go");
+  s.bash("npm install");
+  assert.equal(s.count(), 1);
+  s.ask("yes, go ahead");
+  s.bash("npm install");
+  assert.equal(s.count(), 1);
+});
+
+test("S9.5 J1 another prompt is no say-so", () => {
+  const s = npmSession();
+  s.ask("go");
+  s.bash("npm install");
+  s.ask("update the readme");
+  s.bash("npm install");
+  assert.equal(s.count(), 2);
+});
+
+test("S9.5 J1 a rule already blocking stays denied after yes", () => {
+  const s = npmSession();
+  s.ask("go");
+  s.bash("npm install");
+  s.ask("again");
+  s.bash("npm install");
+  s.ask("yes, go ahead");
+  assert.equal(s.bash("npm install").json?.hookSpecificOutput?.permissionDecision, "deny");
 });

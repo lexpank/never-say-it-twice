@@ -2493,6 +2493,7 @@ function asked(prompt, rules) {
     }) || !!m2.paths?.some((g) => prefix(g) && prompt.includes(prefix(g)));
   }).map((r) => r.id);
 }
+var AFFIRM = /^\s*(yes|yep|yeah|y|ok(ay)?|sure|go ahead|do it|proceed|fine|please do|confirmed?)\b/i;
 var NUDGE = `never-say-it-twice: if this message sets a lasting rule or decision, save it with ${tool("remember")} (narrowest scope; "until \u2026" goes in expires; include why). Also when you edit CLAUDE.md. Ignore if it only concerns this task.`;
 var userPromptSubmit = (payload, root) => {
   const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
@@ -2510,10 +2511,11 @@ var userPromptSubmit = (payload, root) => {
       broken = hit.map((r) => r.id);
       broke = hit.filter((r) => !last.broken.includes(r.id));
       askedIds = asked(prompt, all);
+      if (prompt.length < 80 && AFFIRM.test(prompt)) askedIds.push(...all.filter((r) => last.shown?.includes(r.id) && isLive(r) && r.enforce?.mode !== "block" && !askedIds.includes(r.id)).map((r) => r.id));
     }
   } catch {
   }
-  if (tier || last.signal || last.broken.length || last.ran?.length || last.asked?.length || broken.length || askedIds.length) {
+  if (tier || last.signal || last.broken.length || last.ran?.length || last.asked?.length || last.shown?.length || broken.length || askedIds.length) {
     try {
       updateSession(root, sid, (s) => {
         s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false, broken, asked: askedIds } : { signal: null, captured: false, broken, asked: askedIds };
@@ -2595,7 +2597,14 @@ var preToolUse = (payload, root) => {
     rules.length ? ruleBlock(`never-say-it-twice: project rules for ${label}:`, rules) : ""
   ].filter(Boolean).join("\n");
   const out = context("PreToolUse", text3);
-  markShown(root, payload, [...stickyIds, ...rules.map((r) => r.id)], "action");
+  const ids = [...stickyIds, ...rules.map((r) => r.id)];
+  markShown(root, payload, ids, "action");
+  try {
+    updateSession(root, payload.session_id ?? "unknown", (s) => {
+      s.turn.shown = [.../* @__PURE__ */ new Set([...s.turn.shown ?? [], ...ids])].slice(-20);
+    });
+  } catch {
+  }
   return out;
 };
 function searchRecall(root, payload, tool2, input) {
