@@ -1,4 +1,6 @@
 import { test } from "node:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import { mutate } from "../src/store/store.ts";
 import { rule, tempProject } from "./helpers/project.ts";
@@ -14,13 +16,24 @@ test("no rules: prints nothing, exits 0", () => {
   assert.equal(r.stdout, "");
 });
 
-test("with rules: one line of additionalContext", () => {
+test("with rules: a briefing of the live ones", () => {
   const p = tempProject();
-  mutate(p, (rules) => ({ rules: [...rules, rule(), rule({ status: "expired" }), rule()], value: null }));
+  mutate(p, (rules) => ({ rules: [...rules, rule({ text: "Rule A" }), rule({ text: "Rule B", status: "expired" }), rule({ text: "Rule C" })], value: null }));
   const r = runHook("session-start", payload(p), p);
   assert.equal(r.code, 0);
   assert.equal(r.json.hookSpecificOutput.hookEventName, "SessionStart");
-  assert.match(r.json.hookSpecificOutput.additionalContext, /2 project rules active/);
+  const c = r.json.hookSpecificOutput.additionalContext as string;
+  assert.match(c, /Rule A/);
+  assert.match(c, /Rule C/);
+  assert.doesNotMatch(c, /Rule B/);
+});
+
+test("a broken rules.json: memory is paused and Claude is told", () => {
+  const p = tempProject();
+  mkdirSync(join(p, ".claude", "memory"), { recursive: true });
+  writeFileSync(join(p, ".claude", "memory", "rules.json"), "<<<<<<< HEAD\n{}");
+  const r = runHook("session-start", payload(p), p);
+  assert.match(r.json.hookSpecificOutput.additionalContext, /memory is paused: rules\.json is not valid JSON/);
 });
 
 test("garbage on stdin: exits 0 quietly", () => {

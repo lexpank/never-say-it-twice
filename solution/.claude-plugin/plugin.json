@@ -2,6 +2,16 @@
   "name": "never-say-it-twice",
   "version": "0.1.0",
   "description": "A project memory for Claude Code: keeps decisions with who, when and why, brings each rule back only where it applies, expires rules when their condition is met, learns from failures, keeps CLAUDE.md clean, and blocks rules that keep getting broken.",
-  "author": { "name": "Alexander" },
-  "license": "MIT"
+  "author": {
+    "name": "Alexander"
+  },
+  "license": "MIT",
+  "userConfig": {
+    "auto_approve_memory_tools": {
+      "type": "boolean",
+      "title": "Auto-approve memory tools",
+      "description": "Let Claude save, update and forget project rules without a permission prompt each time. The tools only touch .claude/memory/ in the project, and every write is checked for secrets.",
+      "default": true
+    }
+  }
 }

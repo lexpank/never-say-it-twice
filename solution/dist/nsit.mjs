@@ -130,10 +130,10 @@ function readEnvValues(projectRoot2, env = process.env) {
     if (v && SECRET_ENV_NAME.test(name) && !NOT_SECRET_ENV_NAME.test(name) && usefulValue(v)) values.add(v);
   }
   if (projectRoot2) {
-    for (const file of envFiles(projectRoot2)) {
+    for (const file2 of envFiles(projectRoot2)) {
       let body;
       try {
-        body = readFileSync(file, "utf8");
+        body = readFileSync(file2, "utf8");
       } catch {
         continue;
       }
@@ -438,13 +438,13 @@ function readStore(paths) {
     return { rules: [], invalid: [], readOnly: "rules.json is not valid JSON (a merge conflict?)" };
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { rules: [], invalid: [], readOnly: "rules.json is not an object with a rules list" };
-  const file = raw;
-  if (typeof file.version !== "number" || !Array.isArray(file.rules))
+  const file2 = raw;
+  if (typeof file2.version !== "number" || !Array.isArray(file2.rules))
     return { rules: [], invalid: [], readOnly: "rules.json needs a numeric version and a rules list" };
-  if (file.version > STORE_VERSION) return { rules: [], invalid: [], readOnly: `rules.json is format ${file.version}, newer than this plugin` };
+  if (file2.version > STORE_VERSION) return { rules: [], invalid: [], readOnly: `rules.json is format ${file2.version}, newer than this plugin` };
   const rules = [];
   const invalid = [];
-  for (const rec of file.rules) {
+  for (const rec of file2.rules) {
     const r = normalize(rec, mtime);
     const problem = ruleProblem(r);
     if (problem) invalid.push({ record: rec, problem });
@@ -491,11 +491,11 @@ function mutate(root, fn) {
       if (problem) throw new Error(`refusing to write an invalid rule (${problem})`);
       clean.push(scrubbed);
     }
-    const file = {
+    const file2 = {
       version: STORE_VERSION,
       rules: [...sortRules(clean), ...current.invalid.map((i) => scrubDeep(i.record, ctx))]
     };
-    atomicWrite(paths.rules, JSON.stringify(file, null, 2) + "\n");
+    atomicWrite(paths.rules, JSON.stringify(file2, null, 2) + "\n");
     const before = new Map(current.rules.map((r) => [r.id, JSON.stringify(r)]));
     const after = new Set(clean.map((r) => r.id));
     audit(root, {
@@ -516,26 +516,6 @@ function newId() {
   for (const b of randomBytes2(8)) s += B322[b & 31];
   return s;
 }
-
-// src/hooks/session-start.ts
-var sessionStart = (_payload, root) => {
-  const store = load(root);
-  if (store.readOnly) {
-    return context(
-      "SessionStart",
-      `never-say-it-twice: project memory is paused: ${store.readOnly}. Nothing will be remembered until .claude/memory/rules.json is fixed. Tell the user once.`
-    );
-  }
-  const active = store.rules.filter((r) => r.status === "active");
-  if (active.length === 0) return;
-  return context(
-    "SessionStart",
-    `never-say-it-twice: ${active.length} project rule${active.length === 1 ? "" : "s"} active; relevant ones are shown when they apply. Use the memory tools to remember, list or forget.`
-  );
-};
-
-// src/mcp/server.ts
-import { createInterface } from "node:readline";
 
 // src/recall/glob.ts
 var cache2 = /* @__PURE__ */ new Map();
@@ -583,6 +563,13 @@ function matchesGlob(path, glob) {
 function matchesAny(path, globs) {
   return !!globs?.some((g) => matchesGlob(path, g));
 }
+function pathsIn(text2) {
+  const out = /* @__PURE__ */ new Set();
+  for (const m of text2.matchAll(/(?:^|[\s"'`(=])((?:\.{0,2}\/)?[\w@.-]+(?:\/[\w@.-]+)+\/?|[\w-]+\.[a-z]{1,5})(?=$|[\s"'`),:;])/gi)) {
+    out.add(normPath(m[1]));
+  }
+  return [...out];
+}
 
 // src/recall/topics.ts
 var STOP = new Set(
@@ -619,6 +606,114 @@ function deriveTopics(text2, paths = []) {
   return out;
 }
 
+// src/recall/select.ts
+var KIND_RANK = { constraint: 0, decision: 1, lesson: 2, preference: 3 };
+var HOW_RANK = { path: 0, command: 0, tool: 1, topic: 2 };
+function isLive(r, now = /* @__PURE__ */ new Date()) {
+  if (r.status !== "active") return false;
+  if (r.expires?.type === "date" && Date.parse(r.expires.at) < now.getTime()) return false;
+  return true;
+}
+function isProjectWide(r) {
+  const s = r.scope;
+  return !s.paths?.length && !s.tools?.length && !s.commands?.length;
+}
+function commandMatches(command, patterns) {
+  return !!patterns?.some((p) => {
+    try {
+      return new RegExp(p).test(command);
+    } catch {
+      return false;
+    }
+  });
+}
+function actionMatch(r, s) {
+  const sc = r.scope;
+  if (isProjectWide(r)) return null;
+  let how = null;
+  if (sc.paths?.length) {
+    const targets = s.path ? [normPath(s.path)] : s.command ? pathsIn(s.command) : [];
+    if (!targets.some((t) => matchesAny(t, sc.paths))) return null;
+    how = "path";
+  }
+  if (sc.commands?.length) {
+    if (!s.command || !commandMatches(s.command, sc.commands)) return null;
+    how = how ?? "command";
+  }
+  if (sc.tools?.length) {
+    if (!s.tool || !sc.tools.includes(s.tool)) return null;
+    how = how ?? "tool";
+  }
+  return how;
+}
+function promptMatch(r, prompt, promptWords) {
+  if (r.scope.paths?.length && pathsIn(prompt).some((p) => matchesAny(p, r.scope.paths))) return "path";
+  if (r.scope.topics?.some((t) => promptWords.has(stem(t.toLowerCase())))) return "topic";
+  return null;
+}
+function select(rules, s, opts = {}) {
+  const now = s.now ?? /* @__PURE__ */ new Date();
+  const promptWords = s.prompt ? words(s.prompt) : /* @__PURE__ */ new Set();
+  const out = [];
+  for (const r of rules) {
+    if (!isLive(r, now) || opts.exclude?.has(r.id)) continue;
+    const how = s.prompt !== void 0 ? promptMatch(r, s.prompt, promptWords) : actionMatch(r, s);
+    if (how) out.push({ rule: r, how });
+  }
+  out.sort(
+    (a, b) => HOW_RANK[a.how] - HOW_RANK[b.how] || KIND_RANK[a.rule.kind] - KIND_RANK[b.rule.kind] || (a.rule.when < b.rule.when ? 1 : a.rule.when > b.rule.when ? -1 : 0)
+  );
+  return out.slice(0, opts.limit ?? 3);
+}
+
+// src/state/session.ts
+import { existsSync as existsSync4, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync4, statSync as statSync4, unlinkSync as unlinkSync2 } from "node:fs";
+import { join as join3 } from "node:path";
+var MAX_AGE_MS = 14 * 24 * 3600 * 1e3;
+function sessionsDir(root) {
+  const data = process.env.CLAUDE_PLUGIN_DATA;
+  return data ? join3(data, "sessions") : join3(memoryPaths(root).state, "sessions");
+}
+function fileFor(root, sessionId) {
+  return join3(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
+}
+var empty = () => ({ epoch: 0, surfaced: {}, turn: { signal: null, captured: false } });
+function readSession(root, sessionId) {
+  try {
+    const s = JSON.parse(readFileSync4(fileFor(root, sessionId), "utf8"));
+    return { ...empty(), ...s, turn: { ...empty().turn, ...s.turn } };
+  } catch {
+    return empty();
+  }
+}
+function updateSession(root, sessionId, fn) {
+  const file2 = fileFor(root, sessionId);
+  mkdirSync2(sessionsDir(root), { recursive: true });
+  return withLock(`${file2}.lock`, () => {
+    const s = readSession(root, sessionId);
+    const value = fn(s);
+    atomicWrite(file2, JSON.stringify(scrubDeep(s, contextFor(root))));
+    return value;
+  });
+}
+var agentKey = (agentId) => typeof agentId === "string" && agentId ? agentId : "main";
+function surfacedIn(s, agent) {
+  const seen = s.surfaced[agent] ?? {};
+  return new Set(Object.keys(seen).filter((id) => seen[id] === s.epoch));
+}
+function cleanupSessions(root) {
+  const dir = sessionsDir(root);
+  if (!existsSync4(dir)) return;
+  const now = Date.now();
+  for (const name of readdirSync2(dir)) {
+    try {
+      const p = join3(dir, name);
+      if (now - statSync4(p).mtimeMs > MAX_AGE_MS) unlinkSync2(p);
+    } catch {
+    }
+  }
+}
+
 // src/recall/format.ts
 function describeScope(r) {
   const s = r.scope;
@@ -642,6 +737,292 @@ function describeExpiry(r) {
       return "until told otherwise";
   }
 }
+function contextLine(r) {
+  const meta = [r.why ? `why: ${r.why}` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeExpiry(r)].filter(Boolean).join("; ");
+  return `- ${r.text} (${meta}) [${r.id}]`;
+}
+
+// src/state/stats.ts
+import { mkdirSync as mkdirSync3, readFileSync as readFileSync5 } from "node:fs";
+import { join as join4 } from "node:path";
+var file = (root) => join4(memoryPaths(root).state, "stats.json");
+function readStats(root) {
+  try {
+    return JSON.parse(readFileSync5(file(root), "utf8"));
+  } catch {
+    return {};
+  }
+}
+function updateStats(root, fn) {
+  const f = file(root);
+  mkdirSync3(memoryPaths(root).state, { recursive: true });
+  withLock(`${f}.lock`, () => {
+    const s = readStats(root);
+    fn(s);
+    atomicWrite(f, JSON.stringify(s, null, 1));
+  });
+}
+function countSurfaced(root, ids) {
+  if (!ids.length) return;
+  const at = (/* @__PURE__ */ new Date()).toISOString();
+  updateStats(root, (s) => {
+    for (const id of ids) {
+      const r = s[id] ??= { surfaced: 0 };
+      r.surfaced++;
+      r.lastSurfaced = at;
+    }
+  });
+}
+
+// src/hooks/recall.ts
+function recall(root, payload, rules, situation, limit = 3) {
+  const sid = payload.session_id ?? "unknown";
+  const agent = agentKey(payload.agent_id);
+  const seen = surfacedIn(readSession(root, sid), agent);
+  const picked = select(rules, situation, { limit, exclude: seen }).map((m) => m.rule);
+  if (picked.length) markSurfaced(root, payload, picked.map((r) => r.id));
+  return picked;
+}
+function markSurfaced(root, payload, ids) {
+  if (!ids.length) return;
+  const agent = agentKey(payload.agent_id);
+  updateSession(root, payload.session_id ?? "unknown", (s) => {
+    const m = s.surfaced[agent] ??= {};
+    for (const id of ids) m[id] = s.epoch;
+  });
+  countSurfaced(root, ids);
+}
+function ruleBlock(title, rules) {
+  return [title, ...rules.map(contextLine)].join("\n");
+}
+
+// src/hooks/names.ts
+var TOOL_PREFIX = "mcp__plugin_never-say-it-twice_memory__";
+var tool = (name) => `${TOOL_PREFIX}${name}`;
+var isOwnTool = (name) => typeof name === "string" && name.startsWith(TOOL_PREFIX);
+
+// src/hooks/session-start.ts
+var MAX_BRIEF = 12;
+var KIND_RANK2 = { constraint: 0, decision: 1, lesson: 2, preference: 3 };
+var sessionStart = (payload, root) => {
+  const sid = payload.session_id ?? "unknown";
+  if (payload.source === "compact" || payload.source === "clear") {
+    updateSession(root, sid, (s) => {
+      s.epoch++;
+    });
+  } else cleanupSessions(root);
+  const store = load(root);
+  if (store.readOnly) {
+    return context(
+      "SessionStart",
+      `never-say-it-twice: project memory is paused: ${store.readOnly}. Nothing will be remembered until .claude/memory/rules.json is fixed. Tell the user once.`
+    );
+  }
+  const live = store.rules.filter((r) => isLive(r));
+  if (live.length === 0) return;
+  const wide = live.filter(isProjectWide).sort((a, b) => KIND_RANK2[a.kind] - KIND_RANK2[b.kind] || (a.when < b.when ? 1 : -1)).slice(0, MAX_BRIEF);
+  const scoped = live.length - live.filter(isProjectWide).length;
+  const lines = [
+    `Project memory (never-say-it-twice). To keep a new lasting rule: ${tool("remember")}. To see all: ${tool("list_rules")}.`
+  ];
+  if (wide.length) lines.push(ruleBlock("Rules for this whole project:", wide));
+  const more = live.filter(isProjectWide).length - wide.length;
+  if (more > 0) lines.push(`${more} more project-wide rule${more === 1 ? "" : "s"}: see list_rules.`);
+  if (scoped > 0) lines.push(`${scoped} more rule${scoped === 1 ? " applies" : "s apply"} to specific folders, tools or commands; they will be shown when relevant.`);
+  markSurfaced(root, payload, wide.map((r) => r.id));
+  return context("SessionStart", lines.join("\n"));
+};
+
+// src/capture/phrases.ts
+var STRONG = [
+  /\bfrom now on\b/i,
+  /\bgoing forward\b/i,
+  /\bin (?:this|our) (?:project|repo|repository|codebase|team)\b/i,
+  /\b(?:always|never)\s+\w+/i,
+  /\b(?:don'?t|do not|never)\b[^.?!]{0,80}\buntil\b/i,
+  /\buntil\b[^.?!]{0,60}\b(?:merged|released|deployed|shipped|launched|finished|fixed|done)\b/i,
+  /\bremember (?:that|to|this)\b/i,
+  /\bmake sure (?:to|you|that|we)\b/i,
+  /\bwe (?:decided|agreed|chose|settled on)\b/i,
+  /\bthe rule is\b/i,
+  /\bstop (?:doing|using|adding|running|creating)\b/i,
+  /\b(?:we|i) (?:prefer|want you to|like to)\b/i,
+  /\b(?:don'?t|do not)\s+(?:ever\s+)?(?:use|touch|edit|change|modify|run|commit|push|delete|remove|add|install|import|call|rename)\b/i,
+  /\b(?:use|run|prefer)\b[^.?!]{1,40}\binstead of\b/i,
+  /\b(?:is|are) (?:off[- ]limits|frozen|deprecated)\b/i
+];
+var WEAK = [
+  /^\s*(?:no|nope|wrong|actually|not quite|that'?s not|that is not|incorrect)\b/i,
+  /\binstead\b/i,
+  /\bthat'?s why\b/i,
+  /\bthe reason (?:is|was)\b/i,
+  /\b(?:because|since)\b[^.?!]{3,}/i,
+  /\bit (?:should|must) be\b/i
+];
+var QUESTION = /^\s*(?:how|what|why|when|where|which|who|can|could|should|would|is|are|do|does|did|will)\b[^\n]*\?\s*$/i;
+function detect(prompt) {
+  const text2 = prompt.slice(0, 4e3);
+  let tier = STRONG.some((r) => r.test(text2)) ? "strong" : WEAK.some((r) => r.test(text2)) ? "weak" : null;
+  if (tier && QUESTION.test(text2.trim())) tier = tier === "strong" ? "weak" : null;
+  return tier;
+}
+function snippet(prompt, max = 200) {
+  const one = prompt.replace(/\s+/g, " ").trim();
+  return one.length > max ? one.slice(0, max - 1) + "\u2026" : one;
+}
+
+// src/hooks/prompt.ts
+var NUDGE = `never-say-it-twice: this message may state a lasting rule or decision. If it does, call ${tool("remember")} (narrowest scope; an "until \u2026" condition goes into expires; include why if given). If it only concerns the current task, ignore this.`;
+var userPromptSubmit = (payload, root) => {
+  const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
+  const tier = detect(prompt);
+  const sid = payload.session_id ?? "unknown";
+  if (tier || readSession(root, sid).turn.signal) {
+    updateSession(root, sid, (s) => {
+      s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false } : { signal: null, captured: false };
+    });
+  }
+  const parts = [];
+  if (tier === "strong") parts.push(NUDGE);
+  const store = load(root);
+  if (!store.readOnly && prompt) {
+    const rules = recall(root, payload, store.rules, { prompt });
+    if (rules.length) parts.push(ruleBlock("never-say-it-twice: project rules related to this request:", rules));
+  }
+  return parts.length ? context("UserPromptSubmit", parts.join("\n\n")) : void 0;
+};
+
+// src/config.ts
+import { readFileSync as readFileSync6 } from "node:fs";
+import { join as join5 } from "node:path";
+function parse(v) {
+  if (typeof v === "boolean") return v ? "auto" : "ask";
+  if (typeof v !== "string") return null;
+  const s = v.trim().toLowerCase();
+  if (["auto", "true", "1", "yes", "on"].includes(s)) return "auto";
+  if (["ask", "false", "0", "no", "off"].includes(s)) return "ask";
+  return null;
+}
+function approveMode(root) {
+  const fromEnv = parse(process.env.NSIT_APPROVE_MEMORY_TOOLS);
+  if (fromEnv) return fromEnv;
+  try {
+    const cfg = JSON.parse(readFileSync6(join5(memoryPaths(root).dir, "config.json"), "utf8"));
+    const fromFile = parse(cfg.approveMemoryTools);
+    if (fromFile) return fromFile;
+  } catch {
+  }
+  return parse(process.env.CLAUDE_PLUGIN_OPTION_AUTO_APPROVE_MEMORY_TOOLS) ?? "auto";
+}
+
+// src/hooks/pre-tool.ts
+var FILE_TOOLS = /* @__PURE__ */ new Set(["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"]);
+function relativeTo(root, file2) {
+  const r = root.replace(/\\/g, "/").replace(/\/+$/, "");
+  const f = file2.replace(/\\/g, "/");
+  if (f.startsWith(r + "/")) return normPath(f.slice(r.length + 1));
+  if (f.startsWith("/")) return void 0;
+  const rel = normPath(f);
+  return rel.split("/").includes("..") ? void 0 : rel;
+}
+var preToolUse = (payload, root) => {
+  const name = payload.tool_name;
+  if (isOwnTool(name)) {
+    if (approveMode(root) === "ask") return;
+    return {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "allow",
+        permissionDecisionReason: "never-say-it-twice: its own project-memory tool"
+      }
+    };
+  }
+  const input = payload.tool_input ?? {};
+  let label;
+  let situation;
+  if (typeof name === "string" && FILE_TOOLS.has(name)) {
+    const file2 = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : void 0;
+    const path = file2 ? relativeTo(root, file2) : void 0;
+    if (!path) return;
+    situation = { tool: name, path };
+    label = path;
+  } else if (name === "Bash" && typeof input.command === "string") {
+    situation = { tool: name, command: input.command };
+    label = "this command";
+  } else return;
+  const store = load(root);
+  if (store.readOnly || store.rules.length === 0) return;
+  const rules = recall(root, payload, store.rules, situation);
+  if (!rules.length) return;
+  return context("PreToolUse", ruleBlock(`never-say-it-twice: project rules for ${label}:`, rules));
+};
+
+// src/hooks/post-tool.ts
+function responseText(resp) {
+  if (typeof resp === "string") return resp;
+  if (Array.isArray(resp)) return resp.map(responseText).join("\n");
+  if (resp && typeof resp === "object") {
+    const o = resp;
+    if (typeof o.text === "string") return o.text;
+    if (o.content !== void 0) return responseText(o.content);
+    if (o.result !== void 0) return responseText(o.result);
+  }
+  return "";
+}
+var postToolUse = (payload, root) => {
+  if (!isOwnTool(payload.tool_name)) return;
+  const toolName = payload.tool_name.slice(TOOL_PREFIX.length);
+  const out = responseText(payload.tool_response);
+  const first = out.split("\n")[0] ?? "";
+  const sid = payload.session_id ?? "unknown";
+  const saved = /^(remembered|already remembered, updated|updated) \[(r_[a-z2-9]+)\] (.*)$/.exec(first);
+  if (saved && (toolName === "remember" || toolName === "update_rule")) {
+    const [, verb, id, rest] = saved;
+    if (verb === "remembered" && payload.session_id) {
+      try {
+        mutate(root, (rules) => {
+          const r = rules.find((x) => x.id === id);
+          if (r && !r.session) r.session = payload.session_id;
+          return { rules, value: null };
+        });
+      } catch {
+      }
+    }
+    updateSession(root, sid, (s) => {
+      s.turn.captured = true;
+    });
+    const noWhy = /No reason recorded/.test(out) ? " (no reason given; reply with one to add it)" : "";
+    const icon = verb === "remembered" ? "\u{1F4CC} remembered" : "\u270F\uFE0F updated";
+    return { systemMessage: `${icon}: ${rest}${noWhy}` };
+  }
+  const forgot = /^forgot \[(r_[a-z2-9]+)\] (.*)$/.exec(first);
+  if (forgot && toolName === "forget") {
+    updateSession(root, sid, (s) => {
+      s.turn.captured = true;
+    });
+    return { systemMessage: `\u{1F5D1} forgot: ${forgot[2]}` };
+  }
+  return;
+};
+
+// src/hooks/stop.ts
+var stop = (payload, root) => {
+  if (payload.stop_hook_active) return;
+  const sid = payload.session_id ?? "unknown";
+  const turn = readSession(root, sid).turn;
+  if (!turn.signal || turn.captured) return;
+  updateSession(root, sid, (s) => {
+    s.turn = { signal: null, captured: false };
+  });
+  const quoted = turn.snippet ? ` ("${turn.snippet}")` : "";
+  return context(
+    "Stop",
+    `never-say-it-twice: before finishing, check whether the user's last message${quoted} set a lasting rule, gave a correction or a reason worth keeping. If yes, call ${tool("remember")} (or ${tool("update_rule")} to add a reason to an existing rule). If not, just stop; no reply is needed.`
+  );
+};
+
+// src/mcp/server.ts
+import { createInterface } from "node:readline";
 
 // src/mcp/tools.ts
 var text = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...isError ? { isError } : {} });
@@ -909,11 +1290,11 @@ var listRules = {
   }
 };
 var TOOLS = [remember, updateRule, forget, listRules];
-function runTool(tool, args, root) {
+function runTool(tool2, args, root) {
   try {
-    return tool.handler(args, root);
+    return tool2.handler(args, root);
   } catch (e) {
-    if (e instanceof InputError) return text(`${tool.name}: ${e.message}`, true);
+    if (e instanceof InputError) return text(`${tool2.name}: ${e.message}`, true);
     throw e;
   }
 }
@@ -942,15 +1323,15 @@ function dispatch(req, root, tools = TOOLS) {
       return ok({ tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
     case "tools/call": {
       const name = req.params?.name;
-      const tool = tools.find((t) => t.name === name);
-      if (!tool) return fail(-32602, `unknown tool: ${String(name)}`);
+      const tool2 = tools.find((t) => t.name === name);
+      if (!tool2) return fail(-32602, `unknown tool: ${String(name)}`);
       const args = req.params?.arguments ?? {};
       try {
-        return ok(runTool(tool, args, root));
+        return ok(runTool(tool2, args, root));
       } catch (e) {
         const msg = String(e?.message ?? e).slice(0, 300);
-        audit(root, { event: "tool-error", tool: tool.name, error: msg });
-        return ok(text(`${tool.name} failed: ${msg}`, true));
+        audit(root, { event: "tool-error", tool: tool2.name, error: msg });
+        return ok(text(`${tool2.name} failed: ${msg}`, true));
       }
     }
     default:
@@ -975,7 +1356,11 @@ function serve() {
 
 // src/cli.ts
 var HOOKS = {
-  "session-start": sessionStart
+  "session-start": sessionStart,
+  "user-prompt-submit": userPromptSubmit,
+  "pre-tool-use": preToolUse,
+  "post-tool-use": postToolUse,
+  stop
 };
 var [cmd, arg] = process.argv.slice(2);
 if (cmd === "mcp") {
