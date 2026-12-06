@@ -2122,7 +2122,10 @@ function forbidden(text3) {
   const { paths, vcs } = forbiddenPaths(text3);
   const found = paths.length ? [] : forbiddenCommands(text3, candidates);
   const commands = found.filter((c) => ticked.includes(c) || !found.some((t2) => ticked.includes(t2) && new RegExp(c).test(t2)));
-  return { commands, paths, vcs };
+  let rest = text3;
+  for (const m2 of [...text3.matchAll(FORBID)].reverse()) rest = rest.slice(0, m2.index + m2[0].length) + rest.slice(m2.index + m2[0].length + CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0].length);
+  const use = [...rest.matchAll(/\b(?:use|run|prefer|with|via)\s+`?([\w.-]+)/gi)].map((m2) => m2[1]);
+  return { commands: commands.filter((c) => !use.some((w) => c === `(?<![\\w-])${esc(w)}(?![\\w-])` || c === esc(w))), paths, vcs };
 }
 function derive(root) {
   const rules = [];

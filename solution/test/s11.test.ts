@@ -69,3 +69,11 @@ test("S11 U4 templates for well-known rules", () => {
   assert.ok(!bash(env, "cat .env"));
   assert.deepEqual(scope("Never run migrations against prod"), []);
 });
+
+test("S11 U5 a line never bans the program it recommends", () => {
+  assert.deepEqual(scope("Don't use yarn — we use pnpm"), [{ commands: [nre("yarn")] }]);
+  assert.deepEqual(scope("Use uv, not pip"), [{ commands: [nre("pip")] }]);
+  // the net drops a bare recommended program only: "pnpm dlx" is the forbidden form, so it stays
+  assert.deepEqual(scope("Use pnpm. Never pnpm dlx"), [{ commands: ["(?<![\\w-])pnpm\\s+dlx(?![\\w-])"] }]);
+  assert.ok(!bash("Use pnpm. Never pnpm dlx", "pnpm install"));
+});

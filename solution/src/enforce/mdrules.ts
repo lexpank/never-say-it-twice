@@ -77,7 +77,11 @@ function forbidden(text: string): { commands: string[]; paths: string[]; vcs: bo
   const found = paths.length ? [] : forbiddenCommands(text, candidates);
   // a backticked form is the precise one: its bare program word ("npm" in `npm ci`) would ban more than the line says
   const commands = found.filter((c) => ticked.includes(c) || !found.some((t) => ticked.includes(t) && new RegExp(c).test(t)));
-  return { commands, paths, vcs };
+  // safety net: the bare program a line says to use is never banned, whatever the wording
+  let rest = text;
+  for (const m of [...text.matchAll(FORBID)].reverse()) rest = rest.slice(0, m.index + m[0].length) + rest.slice(m.index + m[0].length + CLAUSE.exec(text.slice(m.index + m[0].length))![0].length);
+  const use = [...rest.matchAll(/\b(?:use|run|prefer|with|via)\s+`?([\w.-]+)/gi)].map((m) => m[1]!);
+  return { commands: commands.filter((c) => !use.some((w) => c === `(?<![\\w-])${esc(w)}(?![\\w-])` || c === esc(w))), paths, vcs };
 }
 
 function derive(root: string): Rule[] {
