@@ -58,7 +58,7 @@ export const preToolUse: Handler = (payload, root) => {
   let sticky: Rule[] = [];
   try {
     ({ reason, passed } = denyReason(root, payload, all, action));
-    if (!reason) sticky = stickyRules(root, all, action);
+    if (!reason) sticky = stickyRules(root, all, action).filter((r) => !passed.includes(r.id)); // a pass was the user's say-so
   } catch {
     /* enforcing is on top of reminding: fall back to the reminder */
   }

@@ -160,7 +160,7 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
       if (!failed) s.turn.ran = [...(s.turn.ran ?? []), ...hit.map((r) => r.id).filter((x) => !p?.passed.includes(x))].slice(-10); // a pass was the user's say-so: no blame
       if (!p) return [];
       for (const rid of p.showing) (s.delivered[agent] ??= {})[rid] = s.epoch;
-      const mine = hit.filter((r) => p.shown.includes(r.id) && !p.passed.includes(r.id) && !s.turn.broken.includes(r.id));
+      const mine = hit.filter((r) => p.shown.includes(r.id) && !p.passed.includes(r.id) && !s.turn.broken.includes(r.id) && !s.turn.asked?.includes(r.id));
       s.turn.broken.push(...mine.map((r) => r.id));
       return mine;
     });

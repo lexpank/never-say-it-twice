@@ -9,7 +9,7 @@ import { corrected } from "../src/hooks/prompt.ts";
 import { detect } from "../src/capture/phrases.ts";
 import { TOOLS, runTool } from "../src/mcp/tools.ts";
 import { load, mutate } from "../src/store/store.ts";
-import { readStats, violationCount } from "../src/state/stats.ts";
+import { readStats, updateStats, violationCount } from "../src/state/stats.ts";
 import { rule, tempProject } from "./helpers/project.ts";
 import { runHook } from "./helpers/run.ts";
 
@@ -114,4 +114,72 @@ test("S9.3 G1 a dotted name or backtick span stays inside the forbid clause", ()
   assert.deepEqual(forbiddenCommands("Never touch yarn.lock with npm", ["\\bnpm\\b"]), ["\\bnpm\\b"]);
   assert.deepEqual(forbiddenCommands("Use pnpm. Never npm.", ["\\bpnpm\\b", "\\bnpm\\b"]), ["\\bnpm\\b"]);
   assert.deepEqual(derived("- Never run `./deploy.sh`\n"), [{ commands: ["\\./deploy\\.sh"] }]);
+});
+
+/** A session against a CLAUDE.md "never use npm" rule: ask(prompt), then bash(cmd) runs the hooks and returns the violation count. */
+function npmSession(extra: (root: string) => void = () => {}) {
+  const root = project("- Never use npm; use pnpm.\n");
+  extra(root);
+  const data = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  const run = (event: string, payload: Record<string, unknown>) => runHook(event, { session_id: "g", cwd: root, ...payload }, root, { CLAUDE_PLUGIN_DATA: data });
+  let n = 0;
+  const count = () => Object.values(readStats(root)).reduce((t, s) => t + violationCount(s), 0);
+  return {
+    root,
+    count,
+    ask: (prompt: string) => run("user-prompt-submit", { prompt }),
+    bash: (command: string) => {
+      const e = { tool_use_id: `t${n++}`, tool_name: "Bash", tool_input: { command } };
+      const pre = run("pre-tool-use", { hook_event_name: "PreToolUse", ...e });
+      run("post-tool-use", { hook_event_name: "PostToolUse", tool_response: { stdout: "ok" }, ...e });
+      return pre;
+    },
+  };
+}
+
+test("S9.3 G2 undoing after a correction is not a new break", () => {
+  const s = npmSession();
+  s.ask("go");
+  s.bash("npm install");
+  assert.equal(s.count(), 1);
+  s.ask("I told you not to use npm, undo that");
+  s.bash("npm uninstall left-pad");
+  assert.equal(s.count(), 1);
+  s.ask("fine, carry on");
+  s.bash("npm install");
+  assert.equal(s.count(), 2);
+});
+
+test("S9.3 G3 an action the prompt asks for is not a break", () => {
+  const s = npmSession();
+  s.ask("just run npm install");
+  s.bash("npm install");
+  assert.equal(s.count(), 0);
+  s.ask("go on");
+  s.bash("npm install");
+  assert.equal(s.count(), 1);
+});
+
+test("S9.3 G3 asked(): commands and path prefixes, not a rule already blocking", async () => {
+  const { asked } = await import("../src/hooks/prompt.ts");
+  const cmd = rule({ id: "r_c", kind: "constraint", text: "Use pnpm, not npm", scope: { commands: ["(?<![\\w-])npm(?![\\w-])"] } });
+  const path = rule({ id: "r_p", kind: "constraint", text: "Never touch src/legacy/", scope: { paths: ["src/legacy", "src/legacy/**"] } });
+  assert.deepEqual(asked("edit src/legacy/old.js please", [cmd, path]), ["r_p"]);
+  assert.deepEqual(asked("run npm install", [cmd, path]), ["r_c"]);
+  assert.deepEqual(asked("run npm install", [{ ...cmd, enforce: { mode: "block" } }]), []);
+});
+
+test("S9.3 G4 a call that used a pass is not told it broke the rule before", () => {
+  const root = tempProject();
+  const data = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  const run = (event: string, payload: Record<string, unknown>) => runHook(event, { session_id: "p4", cwd: root, ...payload }, root, { CLAUDE_PLUGIN_DATA: data });
+  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_b", kind: "constraint", text: "Use pnpm, not npm", scope: { commands: ["(?<![\\w-])npm(?![\\w-])"] }, enforce: { mode: "block" } })], value: 0 }));
+  updateStats(root, (st) => {
+    st["r_b"] = { surfaced: 0, violations: [{ at: "2026-01-01T00:00:00Z", session: "x", action: "npm i" }] };
+  });
+  run("user-prompt-submit", { prompt: "go" });
+  run("post-tool-use", { hook_event_name: "PostToolUse", tool_name: "mcp__plugin_never-say-it-twice_memory__allow_once", tool_input: { rule_id: "r_b", reason: "ok" }, tool_use_id: "a", tool_response: { content: [{ type: "text", text: "One pass for [r_b] x" }] } });
+  const pre = run("pre-tool-use", { hook_event_name: "PreToolUse", tool_use_id: "n1", tool_name: "Bash", tool_input: { command: "npm install" } });
+  assert.equal(pre.json?.hookSpecificOutput?.permissionDecision, undefined);
+  assert.ok(!JSON.stringify(pre.json ?? "").includes("broke this rule before"));
 });

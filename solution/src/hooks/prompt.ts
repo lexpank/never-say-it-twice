@@ -9,16 +9,29 @@ import { tool } from "./names.ts";
 import { isLive } from "../recall/select.ts";
 import { words } from "../recall/topics.ts";
 import { mdRules } from "../enforce/mdrules.ts";
+import { matchOf } from "../enforce/match.ts";
 import { countBreaks } from "../enforce/violations.ts";
 
 const CORRECTION = /^\s*(no,|stop using\b|don'?t use\b|i (told|said|asked) you|i said|we don'?t|why did you|you (used|ran)|not \w+[,!]? (use|run))|\b(i told you|we said)\b/i;
 
 /** A user correction right after an action that hit a rule: the live rules of the last turn's actions it is about, not yet counted that turn. */
-export function corrected(prompt: string, last: { ran?: string[]; broken: string[] }, rules: Rule[]): Rule[] {
+export function corrected(prompt: string, last: { ran?: string[]; broken: string[] }, rules: Rule[], counted = false): Rule[] {
   if (!last.ran?.length || !CORRECTION.test(prompt)) return [];
-  const ran = rules.filter((r) => isLive(r) && last.ran!.includes(r.id) && !last.broken.includes(r.id));
+  const ran = rules.filter((r) => isLive(r) && last.ran!.includes(r.id) && (counted || !last.broken.includes(r.id)));
   const w = words(prompt);
   return ran.filter((r) => [...words(r.text)].some((x) => w.has(x)));
+}
+
+/** Live rules not yet blocking whose forbidden command or path the prompt names: the user asks for that action. */
+export function asked(prompt: string, rules: Rule[]): string[] {
+  return rules
+    .filter((r) => {
+      const m = isLive(r) && r.enforce?.mode !== "block" ? matchOf(r) : undefined;
+      if (!m) return false;
+      const prefix = (g: string) => g.split(/[*?{]/)[0]!.replace(/\/$/, "");
+      return !!m.commands?.some((c) => { try { return new RegExp(c).test(prompt); } catch { return false; } }) || !!m.paths?.some((g) => prefix(g) && prompt.includes(prefix(g)));
+    })
+    .map((r) => r.id);
 }
 
 export const NUDGE = `never-say-it-twice: if this message sets a lasting rule or decision, save it with ${tool("remember")} (narrowest scope; "until …" goes in expires; include why). Also when you edit CLAUDE.md. Ignore if it only concerns this task.`;
@@ -31,16 +44,23 @@ export const userPromptSubmit: Handler = (payload, root) => {
   const last = readSession(root, sid).turn;
   const store = load(root);
   let broke: Rule[] = [];
+  let broken: string[] = []; // the new turn's pass: the correction's rules (counted now or before) are not counted again for the revert
+  let askedIds: string[] = [];
   try {
-    if (!store.readOnly) broke = corrected(prompt, last, [...store.rules, ...mdRules(root, store.rules)]);
+    if (!store.readOnly) {
+      const all = [...store.rules, ...mdRules(root, store.rules)];
+      const hit = corrected(prompt, last, all, true);
+      broken = hit.map((r) => r.id);
+      broke = hit.filter((r) => !last.broken.includes(r.id));
+      askedIds = asked(prompt, all);
+    }
   } catch {
     /* no correction counted */
   }
-  const broken = broke.map((r) => r.id);
-  if (tier || last.signal || last.broken.length || last.ran?.length) {
+  if (tier || last.signal || last.broken.length || last.ran?.length || last.asked?.length || broken.length || askedIds.length) {
     try {
       updateSession(root, sid, (s) => {
-        s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false, broken } : { signal: null, captured: false, broken };
+        s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false, broken, asked: askedIds } : { signal: null, captured: false, broken, asked: askedIds };
       });
     } catch {
       /* a failed write must not swallow the rest of the answer */

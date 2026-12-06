@@ -2454,7 +2454,7 @@ function recordViolations(root, payload, failed2 = false) {
       if (!failed2) s.turn.ran = [...s.turn.ran ?? [], ...hit.map((r) => r.id).filter((x) => !p?.passed.includes(x))].slice(-10);
       if (!p) return [];
       for (const rid of p.showing) (s.delivered[agent] ??= {})[rid] = s.epoch;
-      const mine = hit.filter((r) => p.shown.includes(r.id) && !p.passed.includes(r.id) && !s.turn.broken.includes(r.id));
+      const mine = hit.filter((r) => p.shown.includes(r.id) && !p.passed.includes(r.id) && !s.turn.broken.includes(r.id) && !s.turn.asked?.includes(r.id));
       s.turn.broken.push(...mine.map((r) => r.id));
       return mine;
     });
@@ -2469,11 +2469,25 @@ function recordViolations(root, payload, failed2 = false) {
 
 // src/hooks/prompt.ts
 var CORRECTION = /^\s*(no,|stop using\b|don'?t use\b|i (told|said|asked) you|i said|we don'?t|why did you|you (used|ran)|not \w+[,!]? (use|run))|\b(i told you|we said)\b/i;
-function corrected(prompt, last, rules) {
+function corrected(prompt, last, rules, counted = false) {
   if (!last.ran?.length || !CORRECTION.test(prompt)) return [];
-  const ran = rules.filter((r) => isLive(r) && last.ran.includes(r.id) && !last.broken.includes(r.id));
+  const ran = rules.filter((r) => isLive(r) && last.ran.includes(r.id) && (counted || !last.broken.includes(r.id)));
   const w = words(prompt);
   return ran.filter((r) => [...words(r.text)].some((x) => w.has(x)));
+}
+function asked(prompt, rules) {
+  return rules.filter((r) => {
+    const m2 = isLive(r) && r.enforce?.mode !== "block" ? matchOf(r) : void 0;
+    if (!m2) return false;
+    const prefix = (g) => g.split(/[*?{]/)[0].replace(/\/$/, "");
+    return !!m2.commands?.some((c) => {
+      try {
+        return new RegExp(c).test(prompt);
+      } catch {
+        return false;
+      }
+    }) || !!m2.paths?.some((g) => prefix(g) && prompt.includes(prefix(g)));
+  }).map((r) => r.id);
 }
 var NUDGE = `never-say-it-twice: if this message sets a lasting rule or decision, save it with ${tool("remember")} (narrowest scope; "until \u2026" goes in expires; include why). Also when you edit CLAUDE.md. Ignore if it only concerns this task.`;
 var userPromptSubmit = (payload, root) => {
@@ -2483,15 +2497,22 @@ var userPromptSubmit = (payload, root) => {
   const last = readSession(root, sid).turn;
   const store = load(root);
   let broke = [];
+  let broken = [];
+  let askedIds = [];
   try {
-    if (!store.readOnly) broke = corrected(prompt, last, [...store.rules, ...mdRules(root, store.rules)]);
+    if (!store.readOnly) {
+      const all = [...store.rules, ...mdRules(root, store.rules)];
+      const hit = corrected(prompt, last, all, true);
+      broken = hit.map((r) => r.id);
+      broke = hit.filter((r) => !last.broken.includes(r.id));
+      askedIds = asked(prompt, all);
+    }
   } catch {
   }
-  const broken = broke.map((r) => r.id);
-  if (tier || last.signal || last.broken.length || last.ran?.length) {
+  if (tier || last.signal || last.broken.length || last.ran?.length || last.asked?.length || broken.length || askedIds.length) {
     try {
       updateSession(root, sid, (s) => {
-        s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false, broken } : { signal: null, captured: false, broken };
+        s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false, broken, asked: askedIds } : { signal: null, captured: false, broken, asked: askedIds };
       });
     } catch {
     }
@@ -2557,7 +2578,7 @@ var preToolUse = (payload, root) => {
   let sticky = [];
   try {
     ({ reason, passed } = denyReason(root, payload, all, action));
-    if (!reason) sticky = stickyRules(root, all, action);
+    if (!reason) sticky = stickyRules(root, all, action).filter((r) => !passed.includes(r.id));
   } catch {
   }
   if (reason) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
@@ -3364,8 +3385,8 @@ function dispatch(req, root, tools = TOOLS) {
   const fail = (code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
   switch (req.method) {
     case "initialize": {
-      const asked = req.params?.protocolVersion;
-      const version = typeof asked === "string" && KNOWN_PROTOCOLS.includes(asked) ? asked : PROTOCOL;
+      const asked2 = req.params?.protocolVersion;
+      const version = typeof asked2 === "string" && KNOWN_PROTOCOLS.includes(asked2) ? asked2 : PROTOCOL;
       return ok2({ protocolVersion: version, capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: INSTRUCTIONS });
     }
     case "notifications/initialized":
