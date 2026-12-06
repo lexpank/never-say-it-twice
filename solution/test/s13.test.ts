@@ -376,3 +376,43 @@ test("S13 T7 backed_by: the file must exist; a backed rule is not briefed, still
   assert.equal(cmd("npm i").pre.json.hookSpecificOutput.permissionDecision, "deny");
   assert.equal(ruleProblem({ ...load(root).rules[0], backedBy: 3 }), "bad backedBy");
 });
+
+const npmRule = (root: string, over: Partial<Parameters<typeof rule>[0]> = {}) =>
+  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_pm", text: "Use pnpm, not npm", scope: { commands: ["\\bnpm\\b"] }, ...over })], value: 0 }));
+
+test("S13 T8 subagents: each has its own reminders; a break counts once that agent has seen the rule", () => {
+  const { root, turn, cmd } = session();
+  npmRule(root);
+  turn();
+  assert.match(cmd("npm i").pre.json.hookSpecificOutput.additionalContext, /Use pnpm/); // the main agent is told
+  assert.equal(cmd("npm i", { agent_id: "sub1" }).pre.json?.hookSpecificOutput?.additionalContext?.includes("Use pnpm"), true, "the subagent is told at its first matching call");
+  turn();
+  assert.equal(cmd("npm i", { agent_id: "sub1" }).post!.json.systemMessage.startsWith("⚠ broke a rule"), true, "a break by a subagent that was told counts");
+  assert.equal(cmd("npm i", { agent_id: "sub2" }).post!.json, null, "a subagent that was never told is not blamed");
+});
+
+test("S13 T8 subagents and passes: a block denies in a subagent; allow_once from the main agent is used by whoever acts next", () => {
+  const { root, turn, cmd, act } = session();
+  npmRule(root, { enforce: { mode: "block" } });
+  turn();
+  assert.equal(cmd("npm i", { agent_id: "sub1" }).pre.json.hookSpecificOutput.permissionDecision, "deny");
+  act("mcp__plugin_never-say-it-twice_memory__allow_once", { rule_id: "r_pm", reason: "the user said so" }, { tool_response: { content: [{ type: "text", text: "One pass for [r_pm] Use pnpm, not npm: go" }] } });
+  const used = cmd("npm i", { agent_id: "sub1" }); // the pass is session-wide (documented)
+  assert.equal(used.pre.json?.hookSpecificOutput?.permissionDecision, undefined);
+  assert.equal(cmd("npm i").pre.json.hookSpecificOutput.permissionDecision, "deny", "one pass, one action");
+});
+
+test("S13 T8 compaction: the briefing comes back and rules shown before are shown again", () => {
+  const { root, run, turn, act } = session();
+  npmRule(root);
+  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_g", text: "Never edit src/gen/", kind: "constraint", scope: { paths: ["src/gen/**"] } })], value: 0 }));
+  const read = () => act("Read", { file_path: join(root, "src/gen/a.ts") }).pre.json;
+  assert.match(run("session-start", { source: "startup" }).json.hookSpecificOutput.additionalContext, /Use pnpm/);
+  turn();
+  assert.match(read().hookSpecificOutput.additionalContext, /Never edit src\/gen/);
+  assert.equal(read(), null, "shown once per context");
+  for (const source of ["compact", "clear"]) {
+    assert.match(run("session-start", { source }).json.hookSpecificOutput.additionalContext, /Use pnpm/, `${source}: the briefing`);
+    assert.match(read().hookSpecificOutput.additionalContext, /Never edit src\/gen/, `${source}: shown again at the next matching call`);
+  }
+});

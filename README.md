@@ -64,6 +64,8 @@ MCP server `memory` (tools are namespaced `mcp__plugin_never-say-it-twice_memory
 | `curate` | Proposed `CLAUDE.md` and memory clean-ups, including retire candidates. |
 | `allow_once` | Let one blocked action through after you explicitly agreed. |
 
+Works in subagents (each subagent gets its own reminders; blocks apply everywhere; a pass from `allow_once` is session-wide) and after `/compact` or `/clear` (the briefing and reminders come back).
+
 Commands: `/remember <rule>`, `/forget <id or words>`, `/rules [filter]`, `/tidy`.
 
 ## What it writes, and where
