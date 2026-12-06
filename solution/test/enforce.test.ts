@@ -358,7 +358,7 @@ function viaSessions(root: string, data: string, n: number, from = 0) {
     };
     run("user-prompt-submit", { prompt: "run npm ls" });
     one(`t${i}a`);
-    run("user-prompt-submit", { prompt: "again" });
+    run("user-prompt-submit", { prompt: "go on" });
     out.push({ msg: one(`t${i}b`).o?.json?.systemMessage });
   }
   return out;
@@ -407,4 +407,28 @@ test("S9 T2 absolute user wording with a derivable form starts at block; plain n
   assert.equal(load(root).rules[1]!.enforce, undefined);
   call("remember", { text: "We must never be rude to the client.", why: "w", kind: "constraint", source: "user" }, root);
   assert.equal(load(root).rules[2]!.enforce, undefined);
+});
+
+test("S9 T4 a user correction right after a forbidden action counts as a break", () => {
+  const { root, data } = session();
+  npmRule(root);
+  const sess = (sid: string) => {
+    const run = (event: string, payload: Record<string, unknown>) => runHook(event, { session_id: sid, cwd: root, ...payload }, root, { CLAUDE_PLUGIN_DATA: data });
+    const e = { tool_use_id: `u_${sid}`, tool_name: "Bash", tool_input: { command: "npm install" } };
+    run("user-prompt-submit", { prompt: "install it" });
+    run("pre-tool-use", { hook_event_name: "PreToolUse", ...e });
+    const post = run("post-tool-use", { hook_event_name: "PostToolUse", tool_response: { stdout: "ok" }, ...e });
+    return { run, post };
+  };
+  const a = sess("c1");
+  assert.equal(a.post.json, null, "first touch: not shown before, not counted");
+  assert.equal(sess("c0").run("user-prompt-submit", { prompt: "please add a test" }).json, null);
+  assert.equal(count(root), 0);
+  const o = a.run("user-prompt-submit", { prompt: "I told you not to use npm" });
+  assert.match(o.json.systemMessage, /⚠ broke a rule: Use pnpm, not npm \(1×\)/);
+  assert.match(o.json.hookSpecificOutput.additionalContext, /Use pnpm, not npm/);
+  assert.equal(a.run("user-prompt-submit", { prompt: "I told you again" }).json, null, "no action since: nothing to blame");
+  const b = sess("c2");
+  assert.match(b.run("user-prompt-submit", { prompt: "no, stop using npm" }).json.systemMessage, /⛔ now blocking.*\(broken 2×\)/);
+  assert.equal(load(root).rules[0]!.enforce?.mode, "block");
 });

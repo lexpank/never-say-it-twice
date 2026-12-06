@@ -1887,68 +1887,10 @@ function snippet(prompt, max = 200) {
   return one.length > max ? one.slice(0, max - 1) + "\u2026" : one;
 }
 
-// src/hooks/prompt.ts
-var NUDGE = `never-say-it-twice: this message may state a lasting rule or decision. If it does, call ${tool("remember")} (narrowest scope; an "until \u2026" condition goes into expires; include why if given). Call it even when you also edit CLAUDE.md: memory keeps who, when and why; a rule matching a CLAUDE.md line is kept as its record and not shown twice. If it only concerns the current task, ignore this.`;
-var userPromptSubmit = (payload, root) => {
-  const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
-  const tier = detect(prompt);
-  const sid = payload.session_id ?? "unknown";
-  const last = readSession(root, sid).turn;
-  if (tier || last.signal || last.broken.length) {
-    try {
-      updateSession(root, sid, (s) => {
-        s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false, broken: [] } : { signal: null, captured: false, broken: [] };
-      });
-    } catch {
-    }
-  }
-  const parts = [];
-  if (tier === "strong") parts.push(NUDGE);
-  const store = load(root);
-  let shown = [];
-  if (!store.readOnly && prompt) {
-    const rules = recall(root, payload, store.rules, { prompt }, "talk");
-    if (rules.length) parts.push(ruleBlock("never-say-it-twice: project rules related to this request:", rules));
-    shown = rules.map((r) => r.id);
-  }
-  const out = parts.length ? context("UserPromptSubmit", parts.join("\n\n")) : void 0;
-  markShown(root, payload, shown, "talk");
-  return out;
-};
-
-// src/config.ts
-import { readFileSync as readFileSync10 } from "node:fs";
-import { join as join10 } from "node:path";
-function parse(v) {
-  if (typeof v === "boolean") return v ? "auto" : "ask";
-  if (typeof v !== "string") return null;
-  const s = v.trim().toLowerCase();
-  if (["auto", "true", "1", "yes", "on"].includes(s)) return "auto";
-  if (["ask", "false", "0", "no", "off"].includes(s)) return "ask";
-  return null;
-}
-function setting(root, envName, key, optionName) {
-  const fromEnv = parse(process.env[envName]);
-  if (fromEnv) return fromEnv;
-  try {
-    const cfg = JSON.parse(readFileSync10(join10(memoryPaths(root).dir, "config.json"), "utf8"));
-    const fromFile = parse(cfg[key]);
-    if (fromFile) return fromFile;
-  } catch {
-  }
-  return parse(process.env[optionName]);
-}
-function approveMode(root) {
-  return setting(root, "NSIT_APPROVE_MEMORY_TOOLS", "approveMemoryTools", "CLAUDE_PLUGIN_OPTION_AUTO_APPROVE_MEMORY_TOOLS") ?? "auto";
-}
-function shareFailures(root) {
-  return setting(root, "NSIT_SHARE_FAILURES", "shareFailures", "CLAUDE_PLUGIN_OPTION_SHARE_FAILURES") === "auto";
-}
-
 // src/enforce/mdrules.ts
 import { createHash as createHash2 } from "node:crypto";
 import { statSync as statSync7 } from "node:fs";
-import { join as join11 } from "node:path";
+import { join as join10 } from "node:path";
 
 // src/enforce/match.ts
 var EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
@@ -2138,7 +2080,7 @@ function derive(root) {
     if (!commands.length && !paths.length) continue;
     let when = (/* @__PURE__ */ new Date(0)).toISOString();
     try {
-      when = statSync7(join11(root, l.file)).mtime.toISOString();
+      when = statSync7(join10(root, l.file)).mtime.toISOString();
     } catch {
     }
     rules.push({
@@ -2178,6 +2120,35 @@ function mdRules(root, rules) {
 import { createHash as createHash3 } from "node:crypto";
 import { existsSync as existsSync9, mkdirSync as mkdirSync6, readFileSync as readFileSync11 } from "node:fs";
 import { join as join12 } from "node:path";
+
+// src/config.ts
+import { readFileSync as readFileSync10 } from "node:fs";
+import { join as join11 } from "node:path";
+function parse(v) {
+  if (typeof v === "boolean") return v ? "auto" : "ask";
+  if (typeof v !== "string") return null;
+  const s = v.trim().toLowerCase();
+  if (["auto", "true", "1", "yes", "on"].includes(s)) return "auto";
+  if (["ask", "false", "0", "no", "off"].includes(s)) return "ask";
+  return null;
+}
+function setting(root, envName, key, optionName) {
+  const fromEnv = parse(process.env[envName]);
+  if (fromEnv) return fromEnv;
+  try {
+    const cfg = JSON.parse(readFileSync10(join11(memoryPaths(root).dir, "config.json"), "utf8"));
+    const fromFile = parse(cfg[key]);
+    if (fromFile) return fromFile;
+  } catch {
+  }
+  return parse(process.env[optionName]);
+}
+function approveMode(root) {
+  return setting(root, "NSIT_APPROVE_MEMORY_TOOLS", "approveMemoryTools", "CLAUDE_PLUGIN_OPTION_AUTO_APPROVE_MEMORY_TOOLS") ?? "auto";
+}
+function shareFailures(root) {
+  return setting(root, "NSIT_SHARE_FAILURES", "shareFailures", "CLAUDE_PLUGIN_OPTION_SHARE_FAILURES") === "auto";
+}
 
 // src/learn/command.ts
 import { basename as basename3 } from "node:path";
@@ -2418,6 +2389,43 @@ function notePending(root, payload, rules, a, passed, showing) {
   } catch {
   }
 }
+function countBreaks(root, sid, broken, action) {
+  const at2 = (/* @__PURE__ */ new Date()).toISOString();
+  const counts = {};
+  updateStats(root, (st) => {
+    for (const r of broken) {
+      const x = st[r.id] ??= { surfaced: 0 };
+      x.violations = [...x.violations ?? [], { at: at2, session: sid, action }].slice(-KEEP);
+      counts[r.id] = x.violations.length;
+    }
+  });
+  const lines = [];
+  for (const r of broken) {
+    const n = counts[r.id];
+    if (n >= BLOCK_AFTER && escalates(r)) {
+      let changed = false;
+      try {
+        mutate(root, (rules) => {
+          let x = rules.find((y) => y.id === r.id);
+          if (!x && r.id.startsWith("md_")) rules.push(x = { ...r });
+          if (x && escalates(x)) {
+            x.enforce = { ...x.enforce, mode: "block" };
+            changed = true;
+          }
+          return { rules, value: 0 };
+        });
+      } catch {
+      }
+      if (changed) {
+        audit(root, { event: "enforce-block", rule: r.id, violations: n });
+        lines.push(`\u26D4 now blocking: ${r.text} (broken ${n}\xD7)`);
+        continue;
+      }
+    }
+    lines.push(`\u26A0 broke a rule: ${r.text} (${n}\xD7)`);
+  }
+  return lines;
+}
 function recordViolations(root, payload, failed2 = false) {
   try {
     const id = payload.tool_use_id;
@@ -2430,6 +2438,7 @@ function recordViolations(root, payload, failed2 = false) {
     const broken = updateSession(root, sid, (s) => {
       const p = s.pending[id];
       delete s.pending[id];
+      if (!failed2) s.turn.ran = [...s.turn.ran ?? [], ...hit.map((r) => r.id)].slice(-10);
       if (!p) return [];
       for (const rid of p.showing) (s.delivered[agent] ??= {})[rid] = s.epoch;
       const mine = hit.filter((r) => p.shown.includes(r.id) && !p.passed.includes(r.id) && !s.turn.broken.includes(r.id));
@@ -2437,46 +2446,62 @@ function recordViolations(root, payload, failed2 = false) {
       return mine;
     });
     if (!broken.length || !a) return;
-    const at2 = (/* @__PURE__ */ new Date()).toISOString();
     const action = (a.command ? cleanCommand(root, a.command) : `${a.tool} ${a.path}`).slice(0, 200);
-    const counts = {};
-    updateStats(root, (st) => {
-      for (const r of broken) {
-        const x = st[r.id] ??= { surfaced: 0 };
-        x.violations = [...x.violations ?? [], { at: at2, session: sid, action }].slice(-KEEP);
-        counts[r.id] = x.violations.length;
-      }
-    });
-    const lines = [];
-    for (const r of broken) {
-      const n = counts[r.id];
-      if (n >= BLOCK_AFTER && escalates(r)) {
-        let changed = false;
-        try {
-          mutate(root, (rules) => {
-            let x = rules.find((y) => y.id === r.id);
-            if (!x && r.id.startsWith("md_")) rules.push(x = { ...r });
-            if (x && escalates(x)) {
-              x.enforce = { ...x.enforce, mode: "block" };
-              changed = true;
-            }
-            return { rules, value: 0 };
-          });
-        } catch {
-        }
-        if (changed) {
-          audit(root, { event: "enforce-block", rule: r.id, violations: n });
-          lines.push(`\u26D4 now blocking: ${r.text} (broken ${n}\xD7)`);
-          continue;
-        }
-      }
-      lines.push(`\u26A0 broke a rule: ${r.text} (${n}\xD7)`);
-    }
+    const lines = countBreaks(root, sid, broken, action);
     return { systemMessage: lines.join("\n") };
   } catch {
     return;
   }
 }
+
+// src/hooks/prompt.ts
+var CORRECTION = /^\s*(no\b|stop\b|don'?t\b|i (told|said|asked) you|i said|we don'?t|why did you|you (used|ran)|again\b|not \w+[,!]? (use|run))|\b(i told you|i said|we said|as i said|again!?)\b/i;
+function corrected(prompt, last, rules) {
+  if (!last.ran?.length || !CORRECTION.test(prompt)) return [];
+  const ran = rules.filter((r) => isLive(r) && last.ran.includes(r.id) && !last.broken.includes(r.id));
+  const w = words(prompt);
+  const named = ran.filter((r) => [...words(r.text)].some((x) => w.has(x)));
+  return ran.length === 1 ? ran : named;
+}
+var NUDGE = `never-say-it-twice: this message may state a lasting rule or decision. If it does, call ${tool("remember")} (narrowest scope; an "until \u2026" condition goes into expires; include why if given). Call it even when you also edit CLAUDE.md: memory keeps who, when and why; a rule matching a CLAUDE.md line is kept as its record and not shown twice. If it only concerns the current task, ignore this.`;
+var userPromptSubmit = (payload, root) => {
+  const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
+  const tier = detect(prompt);
+  const sid = payload.session_id ?? "unknown";
+  const last = readSession(root, sid).turn;
+  const store = load(root);
+  let broke = [];
+  try {
+    if (!store.readOnly) broke = corrected(prompt, last, [...store.rules, ...mdRules(root, store.rules)]);
+  } catch {
+  }
+  const broken = broke.map((r) => r.id);
+  if (tier || last.signal || last.broken.length || last.ran?.length) {
+    try {
+      updateSession(root, sid, (s) => {
+        s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false, broken } : { signal: null, captured: false, broken };
+      });
+    } catch {
+    }
+  }
+  const parts = [];
+  let lines = [];
+  try {
+    if (broke.length) lines = countBreaks(root, sid, broke, "user correction");
+  } catch {
+  }
+  if (lines.length) parts.push(lines.join("\n"));
+  if (tier === "strong") parts.push(NUDGE);
+  let shown = [];
+  if (!store.readOnly && prompt) {
+    const rules = recall(root, payload, store.rules, { prompt }, "talk");
+    if (rules.length) parts.push(ruleBlock("never-say-it-twice: project rules related to this request:", rules));
+    shown = rules.map((r) => r.id);
+  }
+  const out = parts.length ? { ...context("UserPromptSubmit", parts.join("\n\n")), ...lines.length ? { systemMessage: lines.join("\n") } : {} } : void 0;
+  markShown(root, payload, shown, "talk");
+  return out;
+};
 
 // src/hooks/pre-tool.ts
 var FILE_TOOLS = /* @__PURE__ */ new Set(["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"]);

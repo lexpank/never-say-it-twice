@@ -99,6 +99,47 @@ export function notePending(root: string, payload: HookPayload, rules: Rule[], a
   }
 }
 
+/** Count one violation for each rule, escalate the ones that reach BLOCK_AFTER, and return the ⚠/⛔ lines for the user. Never throws past its callers' try/catch. */
+export function countBreaks(root: string, sid: string, broken: Rule[], action: string): string[] {
+  const at = new Date().toISOString();
+  const counts: Record<string, number> = {};
+  updateStats(root, (st) => {
+    for (const r of broken) {
+      const x = (st[r.id] ??= { surfaced: 0 });
+      x.violations = [...(x.violations ?? []), { at, session: sid, action }].slice(-KEEP);
+      counts[r.id] = x.violations.length;
+    }
+  });
+  const lines: string[] = [];
+  for (const r of broken) {
+    const n = counts[r.id]!;
+    if (n >= BLOCK_AFTER && escalates(r)) {
+      // Only a deliberate lowering (update_rule) keeps a rule at remind; a remind from remember is the default.
+      let changed = false;
+      try {
+        mutate(root, (rules) => {
+          let x = rules.find((y) => y.id === r.id);
+          if (!x && r.id.startsWith("md_")) rules.push((x = { ...r })); // a CLAUDE.md line becomes a stored rule, same id
+          if (x && escalates(x)) {
+            x.enforce = { ...x.enforce, mode: "block" };
+            changed = true;
+          }
+          return { rules, value: 0 };
+        });
+      } catch {
+        /* still counted: it reminds until the next violation tries again */
+      }
+      if (changed) {
+        audit(root, { event: "enforce-block", rule: r.id, violations: n });
+        lines.push(`⛔ now blocking: ${r.text} (broken ${n}×)`);
+        continue;
+      }
+    }
+    lines.push(`⚠ broke a rule: ${r.text} (${n}×)`);
+  }
+  return lines;
+}
+
 /**
  * After a tool ran (or failed): note what it showed, and count it against each live rule it broke that this context had seen
  * before the call (and that no pass covered), at most once per rule per turn. On a failed call only a lesson's command counts:
@@ -116,6 +157,7 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
     const broken = updateSession(root, sid, (s) => {
       const p = s.pending[id];
       delete s.pending[id];
+      if (!failed) s.turn.ran = [...(s.turn.ran ?? []), ...hit.map((r) => r.id)].slice(-10);
       if (!p) return [];
       for (const rid of p.showing) (s.delivered[agent] ??= {})[rid] = s.epoch;
       const mine = hit.filter((r) => p.shown.includes(r.id) && !p.passed.includes(r.id) && !s.turn.broken.includes(r.id));
@@ -123,43 +165,8 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
       return mine;
     });
     if (!broken.length || !a) return;
-    const at = new Date().toISOString();
     const action = (a.command ? cleanCommand(root, a.command) : `${a.tool} ${a.path}`).slice(0, 200);
-    const counts: Record<string, number> = {};
-    updateStats(root, (st) => {
-      for (const r of broken) {
-        const x = (st[r.id] ??= { surfaced: 0 });
-        x.violations = [...(x.violations ?? []), { at, session: sid, action }].slice(-KEEP);
-        counts[r.id] = x.violations.length;
-      }
-    });
-    const lines: string[] = [];
-    for (const r of broken) {
-      const n = counts[r.id]!;
-      if (n >= BLOCK_AFTER && escalates(r)) {
-        // Only a deliberate lowering (update_rule) keeps a rule at remind; a remind from remember is the default.
-        let changed = false;
-        try {
-          mutate(root, (rules) => {
-            let x = rules.find((y) => y.id === r.id);
-            if (!x && r.id.startsWith("md_")) rules.push((x = { ...r })); // a CLAUDE.md line becomes a stored rule, same id
-            if (x && escalates(x)) {
-              x.enforce = { ...x.enforce, mode: "block" };
-              changed = true;
-            }
-            return { rules, value: 0 };
-          });
-        } catch {
-          /* still counted: it reminds until the next violation tries again */
-        }
-        if (changed) {
-          audit(root, { event: "enforce-block", rule: r.id, violations: n });
-          lines.push(`⛔ now blocking: ${r.text} (broken ${n}×)`);
-          continue;
-        }
-      }
-      lines.push(`⚠ broke a rule: ${r.text} (${n}×)`);
-    }
+    const lines = countBreaks(root, sid, broken, action);
     return { systemMessage: lines.join("\n") };
   } catch {
     return;
