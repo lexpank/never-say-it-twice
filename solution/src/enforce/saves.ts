@@ -2,7 +2,8 @@
 import type { Rule } from "../store/schema.ts";
 import { readStats, updateStats, type SaveHow } from "../state/stats.ts";
 import { readLife } from "../store/lifestate.ts";
-import { writeLife } from "../store/store.ts";
+import { load, mutate, writeLife } from "../store/store.ts";
+import { audit } from "../util/log.ts";
 import { hits, matchOf, type Action } from "./match.ts";
 import { recommended } from "./mdrules.ts";
 
@@ -22,14 +23,23 @@ export function recordSaves(root: string, sid: string, saves: { rule: Rule; how:
   if (!saves.length) return [];
   const at = new Date().toISOString();
   const lines: string[] = [];
+  const proven: string[] = [];
   updateStats(root, (st) => {
     for (const { rule, how } of saves) {
       const x = (st[rule.id] ??= { surfaced: 0 });
       if (!x.saves?.some((v) => v.session === sid)) lines.push(`🛡 rule kept: ${rule.text} (${how === "recommended" ? "used the recommended tool" : how === "deny" ? "turned away by a block" : "reminded, left it alone"})`);
       x.saves = [...(x.saves ?? []), { at, session: sid, how, action }].slice(-10);
       x.savesTotal = (x.savesTotal ?? 0) + 1;
+      if (rule.probation && x.savesTotal >= 2) proven.push(rule.id);
     }
   });
+  if (proven.length) {
+    try {
+      mutate(root, (rules) => ({ rules: rules.map((r) => (proven.includes(r.id) ? (({ probation: _p, ...rest }) => rest)(r) : r)), value: 0 })); // proved useful twice: confirmed
+    } catch {
+      /* still on probation: the next save tries again */
+    }
+  }
   return lines;
 }
 
@@ -47,4 +57,21 @@ export function sinceLast(root: string): string[] {
   writeLife(root, { ...life, summaryAt: new Date().toISOString() });
   const n = (k: number, w: string) => `${k} ${w}${k === 1 ? "" : "s"}`;
   return [`🛡 last session: ${[saves ? n(saves, "save") : "", breaks ? n(breaks, "break") : ""].filter(Boolean).join(", ")} (details: /rules score)`];
+}
+
+export const PROBATION_DAYS = 30;
+
+/** Learned rules that did nothing for 30 days (no show, save or break since they were saved) are retired. Returns how many. */
+export function decayProbation(root: string, now = Date.now()): number {
+  const stats = readStats(root);
+  const last = (r: Rule) => Math.max(Date.parse(r.when), Date.parse(stats[r.id]?.lastSurfaced ?? ""), ...(stats[r.id]?.saves ?? []).map((v) => Date.parse(v.at)), ...(stats[r.id]?.violations ?? []).map((v) => Date.parse(v.at)));
+  const old = load(root).rules.filter((r) => r.probation && r.status === "active" && now - (last(r) || 0) >= PROBATION_DAYS * 86_400_000).map((r) => r.id);
+  if (!old.length) return 0;
+  const at = new Date(now).toISOString();
+  mutate(root, (rules) => {
+    for (const r of rules) if (old.includes(r.id) && r.status === "active") Object.assign(r, { status: "retired", ended: { at, why: "never came up while on probation" } });
+    return { rules, value: 0 };
+  });
+  for (const id of old) audit(root, { event: "probation-retired", rule: id });
+  return old.length;
 }

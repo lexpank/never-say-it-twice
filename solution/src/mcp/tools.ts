@@ -262,6 +262,7 @@ const remember: Tool = {
         if (expires) same.expires = expires;
         if (anchors.length) same.anchors = anchors;
         if (enforce) same.enforce = enforce;
+        if (who === "user") delete same.probation; // the user saying it again confirms it
         return { rules, value: { id: same.id, updated: true, replaced: [] as string[], unknown: [] as string[] } };
       }
       const id = newId();
@@ -288,6 +289,7 @@ const remember: Tool = {
         ...(enforce ? { enforce } : {}),
         status: "active",
         ...(replaced.length ? { supersedes: replaced } : {}),
+        ...(who !== "user" ? { probation: true } : {}),
       };
       return { rules: [...rules, rule], value: { id, updated: false, replaced, unknown } };
     });
@@ -309,6 +311,7 @@ const remember: Tool = {
     const clash = res.value.updated ? "" : conflictsSection(root, saved.id, saved.text, saved.why, res.rules.filter((r) => r.id !== saved.id));
     if (clash) lines.push(clash);
     lines.push(...dryRun(root, saved));
+    if (saved.probation) lines.push(`On probation: it reminds but will not block until the user confirms it (update_rule id ${saved.id} confirm true) or it proves useful twice.`);
     if (absolute && !res.value.updated) lines.push("⛔ blocking from the start (worded as absolute)");
     lines.push("Tell the user in one short line what you remembered.");
     return text(lines.join("\n"));
@@ -392,6 +395,7 @@ const updateRule: Tool = {
       text: { type: "string" },
       why: { type: "string" },
       kind: { type: "string", enum: KINDS },
+      confirm: { type: "boolean", description: "true when the user agrees to keep a rule you learned (one on probation): it can then block." },
       status: { type: "string", enum: ["active", "retired"], description: "active = confirm or reactivate (a stale or expired rule applies again); retired = no longer applies." },
       anchors: { type: "array", items: { type: "string" }, description: "Replace the things whose disappearance makes the rule stale. An empty list removes them." },
       ...SCOPE_PROPS,
@@ -444,6 +448,7 @@ const updateRule: Tool = {
         return { rules, value: r.id };
       }
       const prevAnchors = r.anchors;
+      if (args.confirm === true || status === "active") delete r.probation;
       if (textIn) r.text = textIn;
       if (why) r.why = why;
       if (KINDS.includes(args.kind as Kind)) r.kind = args.kind as Kind;
@@ -516,6 +521,7 @@ export function scorecard(root: string, stored: Rule[]): string {
     const hint =
       shown >= 10 && !saves && !breaks ? ` → retire? shown ${shown}×, never saved or broken: /forget ${r.id}`
       : !shown && !breaks && age >= RETIRE_AFTER_DAYS && (r.scope.paths?.length || r.scope.commands?.length) ? ` → retire? never shown in ${age} days: /forget ${r.id}`
+      : r.probation ? ` → confirm? learned, not confirmed: update_rule id ${r.id} confirm true`
       : "";
     const from = r.id.startsWith("md_") ? /written in (\S+:\d+)/.exec(r.why ?? "")?.[1] : undefined;
     return `${r.id}  shown ${shown} · saves ${saves} · broken ${breaks} · ${r.enforce?.mode === "block" ? "block" : "remind"} · last ${day(x?.lastSurfaced)}  ${r.text}${from ? ` (${from})` : ""}${hint}`;
@@ -564,7 +570,7 @@ const listRules: Tool = {
     const stats = readStats(root);
     const lines = rules.map((r) => {
       const n = violationCount(stats[r.id]);
-      const meta = [r.enforce?.mode === "block" ? "⛔ block" : "", n ? `⚠ broken ${n}×` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
+      const meta = [r.probation ? "🌱 learned, unconfirmed" : "", r.enforce?.mode === "block" ? "⛔ block" : "", n ? `⚠ broken ${n}×` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
       return `- [${r.id}] ${r.text}${r.why ? ` (why: ${r.why})` : ""} — ${meta.join(" · ")}`;
     });
     return text(lines.join("\n"));

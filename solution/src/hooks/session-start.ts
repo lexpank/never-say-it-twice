@@ -9,7 +9,7 @@ import { readable } from "../recall/format.ts";
 import { markShown, ruleBlock } from "./recall.ts";
 import { tool } from "./names.ts";
 import { hint, inClaudeMd, prune } from "../curate/report.ts";
-import { sinceLast } from "../enforce/saves.ts";
+import { decayProbation, PROBATION_DAYS, sinceLast } from "../enforce/saves.ts";
 import { report, staleBlock, sweep, type Change } from "../lifecycle/sweep.ts";
 
 const MAX_BRIEF = 12;
@@ -34,11 +34,18 @@ export const sessionStart: Handler = (payload, root) => {
   // Startup and resume re-check expiry and anchors (the work context of a compact or clear has not changed).
   let changes: Change[] = [];
   let lost: string[] = [];
+  let faded = "";
   if (payload.source !== "compact" && payload.source !== "clear") {
     try {
       ({ changes, notes: lost } = sweep(root));
     } catch {
       /* a failed sweep must not cost the briefing */
+    }
+    try {
+      const n = decayProbation(root);
+      if (n) faded = `🍂 retired ${n} unused learned rule${n === 1 ? "" : "s"} (they never came up in ${PROBATION_DAYS} days)`;
+    } catch {
+      /* decays next time */
     }
     try {
       prune(root);
@@ -68,10 +75,10 @@ export const sessionStart: Handler = (payload, root) => {
     }
   }
   let tidy = "";
-  let kept: string[] = [];
+  let kept: string[] = faded ? [faded] : [];
   if (payload.source !== "compact" && payload.source !== "clear") {
     try {
-      kept = sinceLast(root);
+      kept.push(...sinceLast(root));
     } catch {
       /* told next time */
     }

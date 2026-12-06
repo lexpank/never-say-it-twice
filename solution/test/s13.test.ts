@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { mutate } from "../src/store/store.ts";
+import { load, mutate } from "../src/store/store.ts";
+import { decayProbation } from "../src/enforce/saves.ts";
 import { readStats, updateStats } from "../src/state/stats.ts";
 import { readSession, updateSession } from "../src/state/session.ts";
 import { TOOLS, runTool } from "../src/mcp/tools.ts";
@@ -204,4 +205,64 @@ test("S13 T5 dry run: what the new rule would and would not match; the recommend
   fresh.cmd("ls");
   assert.doesNotMatch(call("remember", { text: "Never run yarn", commands: ["\\byarn\\b"] }, fresh.root).text, /⚠|would/);
   delete process.env.CLAUDE_PLUGIN_DATA;
+});
+
+test("S13 T6 probation: learned rules start on it, never block, and leave it by confirm, a user re-remember or 2 saves", () => {
+  const { root, turn, cmd } = session();
+  const learned = call("remember", { text: "Use pnpm, not npm", source: "claude", commands: ["\\bnpm\\b"] }, root).text;
+  const id = /\[(r_\w+)\]/.exec(learned)![1]!;
+  assert.match(learned, new RegExp(`On probation: .*update_rule id ${id} confirm true`));
+  assert.equal(load(root).rules[0]!.probation, true);
+  assert.equal(call("remember", { text: "Never run `rm -rf dist`", source: "failure" }, root).text.includes("On probation"), true);
+  assert.equal(load(root).rules.find((r) => r.who === "failure")!.probation, true);
+  assert.equal(call("remember", { text: "Always use tabs", commands: [] }, root).text.includes("probation"), false);
+  assert.match(call("list_rules", {}, root).text, /🌱 learned, unconfirmed/);
+  assert.match(call("list_rules", { view: "score" }, root).text, new RegExp(`→ confirm\\? learned, not confirmed: update_rule id ${id} confirm true`));
+  // breaks are counted, never escalated
+  turn();
+  assert.match(cmd("npm i").pre.json.hookSpecificOutput.additionalContext, /\(.*learned.*\)/);
+  for (let i = 0; i < 3; i++) {
+    turn();
+    const a = cmd("npm i");
+    assert.match(a.post!.json.systemMessage, /⚠ broke a rule: Use pnpm, not npm \(\d×; on probation: not blocking\)/);
+  }
+  assert.equal(load(root).rules.find((r) => r.id === id)!.enforce, undefined);
+  assert.equal(cmd("npm i").pre.json?.hookSpecificOutput?.permissionDecision, undefined);
+  // confirm, status active, a user saying it again
+  call("update_rule", { id, confirm: true }, root);
+  assert.equal(load(root).rules.find((r) => r.id === id)!.probation, undefined);
+  const again = call("remember", { text: "Never run `rm -rf dist`", source: "claude" }, root).text;
+  assert.match(again, /already remembered/);
+  call("remember", { text: "never run rm -rf dist" }, root);
+  assert.equal(load(root).rules.find((r) => r.who === "failure")!.probation, undefined);
+});
+
+test("S13 T6 probation: two saves confirm a learned rule", () => {
+  const { root, turn, cmd } = session();
+  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_l", text: "Use pnpm, not npm", who: "claude", probation: true, scope: { commands: ["\\bnpm\\b"] } })], value: 0 }));
+  turn();
+  cmd("npm --version"); // a hit (not forbidden-form specific): shows the rule, so it is seen
+  turn();
+  cmd("pnpm i");
+  assert.equal(load(root).rules[0]!.probation, true, "one save is not enough");
+  turn();
+  cmd("pnpm i");
+  assert.equal(load(root).rules[0]!.probation, undefined);
+});
+
+test("S13 T6 probation: a learned rule that never came up for 30 days is retired; user rules and busy ones stay", () => {
+  const root = tempProject();
+  const old = "2026-01-01T00:00:00Z";
+  mutate(root, (rules) => ({
+    rules: [...rules, rule({ id: "r_u", text: "User rule", when: old }), rule({ id: "r_l", text: "Quiet learned rule", who: "claude", probation: true, when: old }), rule({ id: "r_b", text: "Busy learned rule", who: "failure", probation: true, when: old })],
+    value: 0,
+  }));
+  updateStats(root, (st) => void (st.r_b = { surfaced: 3, lastSurfaced: "2026-12-01T00:00:00Z" }));
+  assert.equal(decayProbation(root, Date.parse("2026-12-06T00:00:00Z")), 1);
+  const [b, l, u] = ["r_b", "r_l", "r_u"].map((id) => load(root).rules.find((r) => r.id === id)!);
+  assert.equal(l!.status, "retired");
+  assert.equal(l!.ended!.why, "never came up while on probation");
+  assert.equal(b!.status, "active");
+  assert.equal(u!.status, "active");
+  assert.equal(decayProbation(root, Date.parse("2026-12-06T00:00:00Z")), 0);
 });

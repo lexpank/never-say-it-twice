@@ -380,6 +380,7 @@ function ruleProblem(r) {
   if (r.expires !== void 0 && (!isObj(r.expires) || !isStr(r.expires.type) || !EXPIRY.includes(r.expires.type)))
     return "bad expires";
   if (r.ended !== void 0 && (!isObj(r.ended) || !isStr(r.ended.at) || !isStr(r.ended.why))) return "bad ended";
+  if (r.probation !== void 0 && typeof r.probation !== "boolean") return "bad probation";
   if (!optStrArr(r.anchors) || !optStrArr(r.supersedes)) return "bad anchors/supersedes";
   if (r.enforce !== void 0) {
     const e = r.enforce;
@@ -442,7 +443,7 @@ function describeExpiry(r) {
   }
 }
 function contextLine(r) {
-  const meta = [r.why ? `why: ${r.why}` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeExpiry(r)].filter(Boolean).join("; ");
+  const meta = [r.why ? `why: ${r.why}` : "", r.probation ? "learned" : "", `${r.who}, ${r.when.slice(0, 10)}`, describeExpiry(r)].filter(Boolean).join("; ");
   return `- ${r.text} (${meta}) [${r.id}]`;
 }
 
@@ -593,7 +594,7 @@ function mutate(root, fn) {
     return { value, rules: clean2, rejected, redactions };
   });
 }
-var ORDER = ["id", "text", "why", "who", "when", "kind", "scope", "expires", "anchors", "enforce", "status", "ended", "supersedes", "supersededBy", "session"];
+var ORDER = ["id", "text", "why", "who", "when", "kind", "scope", "expires", "anchors", "enforce", "status", "ended", "supersedes", "supersededBy", "probation", "session"];
 function ordered(r) {
   const out = {};
   for (const k of ORDER) if (r[k] !== void 0) out[k] = r[k];
@@ -1947,14 +1948,22 @@ function recordSaves(root, sid, saves, action) {
   if (!saves.length) return [];
   const at2 = (/* @__PURE__ */ new Date()).toISOString();
   const lines = [];
+  const proven = [];
   updateStats(root, (st) => {
     for (const { rule, how } of saves) {
       const x = st[rule.id] ??= { surfaced: 0 };
       if (!x.saves?.some((v) => v.session === sid)) lines.push(`\u{1F6E1} rule kept: ${rule.text} (${how === "recommended" ? "used the recommended tool" : how === "deny" ? "turned away by a block" : "reminded, left it alone"})`);
       x.saves = [...x.saves ?? [], { at: at2, session: sid, how, action }].slice(-10);
       x.savesTotal = (x.savesTotal ?? 0) + 1;
+      if (rule.probation && x.savesTotal >= 2) proven.push(rule.id);
     }
   });
+  if (proven.length) {
+    try {
+      mutate(root, (rules) => ({ rules: rules.map((r) => proven.includes(r.id) ? (({ probation: _p, ...rest }) => rest)(r) : r), value: 0 }));
+    } catch {
+    }
+  }
   return lines;
 }
 var pathRuleIds = (rules) => rules.filter((r) => matchOf(r)?.paths?.length).map((r) => r.id);
@@ -1968,6 +1977,20 @@ function sinceLast(root) {
   writeLife2(root, { ...life, summaryAt: (/* @__PURE__ */ new Date()).toISOString() });
   const n = (k, w) => `${k} ${w}${k === 1 ? "" : "s"}`;
   return [`\u{1F6E1} last session: ${[saves ? n(saves, "save") : "", breaks ? n(breaks, "break") : ""].filter(Boolean).join(", ")} (details: /rules score)`];
+}
+var PROBATION_DAYS = 30;
+function decayProbation(root, now = Date.now()) {
+  const stats = readStats(root);
+  const last = (r) => Math.max(Date.parse(r.when), Date.parse(stats[r.id]?.lastSurfaced ?? ""), ...(stats[r.id]?.saves ?? []).map((v) => Date.parse(v.at)), ...(stats[r.id]?.violations ?? []).map((v) => Date.parse(v.at)));
+  const old = load(root).rules.filter((r) => r.probation && r.status === "active" && now - (last(r) || 0) >= PROBATION_DAYS * 864e5).map((r) => r.id);
+  if (!old.length) return 0;
+  const at2 = new Date(now).toISOString();
+  mutate(root, (rules) => {
+    for (const r of rules) if (old.includes(r.id) && r.status === "active") Object.assign(r, { status: "retired", ended: { at: at2, why: "never came up while on probation" } });
+    return { rules, value: 0 };
+  });
+  for (const id of old) audit(root, { event: "probation-retired", rule: id });
+  return old.length;
 }
 
 // src/lifecycle/sweep.ts
@@ -2197,9 +2220,15 @@ var sessionStart = (payload, root) => {
   } else cleanupSessions(root);
   let changes = [];
   let lost = [];
+  let faded = "";
   if (payload.source !== "compact" && payload.source !== "clear") {
     try {
       ({ changes, notes: lost } = sweep(root));
+    } catch {
+    }
+    try {
+      const n = decayProbation(root);
+      if (n) faded = `\u{1F342} retired ${n} unused learned rule${n === 1 ? "" : "s"} (they never came up in ${PROBATION_DAYS} days)`;
     } catch {
     }
     try {
@@ -2227,10 +2256,10 @@ var sessionStart = (payload, root) => {
     }
   }
   let tidy2 = "";
-  let kept = [];
+  let kept = faded ? [faded] : [];
   if (payload.source !== "compact" && payload.source !== "clear") {
     try {
-      kept = sinceLast(root);
+      kept.push(...sinceLast(root));
     } catch {
     }
     try {
@@ -2546,7 +2575,7 @@ function recordFailure(root, sig, command, error) {
 
 // src/enforce/violations.ts
 var SAVE_TOOLS = /* @__PURE__ */ new Set(["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"]);
-var escalates = (r) => !r.enforce || r.enforce.mode === "remind" && !r.enforce.lowered;
+var escalates = (r) => !r.probation && (!r.enforce || r.enforce.mode === "remind" && !r.enforce.lowered);
 var BLOCK_AFTER = 2;
 var KEEP = 10;
 function actionOf(payload, root) {
@@ -2650,7 +2679,7 @@ function countBreaks(root, sid, broken, action) {
         continue;
       }
     }
-    lines.push(`\u26A0 broke a rule: ${r.text} (${n}\xD7)`);
+    lines.push(`\u26A0 broke a rule: ${r.text} (${n}\xD7${r.probation ? "; on probation: not blocking" : ""})`);
   }
   return lines;
 }
@@ -3396,6 +3425,7 @@ var remember = {
         if (expires) same2.expires = expires;
         if (anchors.length) same2.anchors = anchors;
         if (enforce) same2.enforce = enforce;
+        if (who === "user") delete same2.probation;
         return { rules, value: { id: same2.id, updated: true, replaced: [], unknown: [] } };
       }
       const id = newId();
@@ -3421,7 +3451,8 @@ var remember = {
         ...expires ? { expires } : {},
         ...enforce ? { enforce } : {},
         status: "active",
-        ...replaced.length ? { supersedes: replaced } : {}
+        ...replaced.length ? { supersedes: replaced } : {},
+        ...who !== "user" ? { probation: true } : {}
       };
       return { rules: [...rules, rule], value: { id, updated: false, replaced, unknown } };
     });
@@ -3442,6 +3473,7 @@ var remember = {
     const clash = res.value.updated ? "" : conflictsSection(root, saved.id, saved.text, saved.why, res.rules.filter((r) => r.id !== saved.id));
     if (clash) lines.push(clash);
     lines.push(...dryRun(root, saved));
+    if (saved.probation) lines.push(`On probation: it reminds but will not block until the user confirms it (update_rule id ${saved.id} confirm true) or it proves useful twice.`);
     if (absolute && !res.value.updated) lines.push("\u26D4 blocking from the start (worded as absolute)");
     lines.push("Tell the user in one short line what you remembered.");
     return text2(lines.join("\n"));
@@ -3518,6 +3550,7 @@ var updateRule = {
       text: { type: "string" },
       why: { type: "string" },
       kind: { type: "string", enum: KINDS },
+      confirm: { type: "boolean", description: "true when the user agrees to keep a rule you learned (one on probation): it can then block." },
       status: { type: "string", enum: ["active", "retired"], description: "active = confirm or reactivate (a stale or expired rule applies again); retired = no longer applies." },
       anchors: { type: "array", items: { type: "string" }, description: "Replace the things whose disappearance makes the rule stale. An empty list removes them." },
       ...SCOPE_PROPS,
@@ -3567,6 +3600,7 @@ var updateRule = {
         return { rules, value: r.id };
       }
       const prevAnchors = r.anchors;
+      if (args.confirm === true || status === "active") delete r.probation;
       if (textIn) r.text = textIn;
       if (why) r.why = why;
       if (KINDS.includes(args.kind)) r.kind = args.kind;
@@ -3631,7 +3665,7 @@ function scorecard(root, stored) {
   rows.sort((a, b) => b.breaks - a.breaks || a.saves - b.saves || b.shown - a.shown);
   const lines = rows.map(({ r, x, breaks, saves, shown }) => {
     const age = Math.floor((Date.now() - Date.parse(r.when)) / 864e5);
-    const hint2 = shown >= 10 && !saves && !breaks ? ` \u2192 retire? shown ${shown}\xD7, never saved or broken: /forget ${r.id}` : !shown && !breaks && age >= RETIRE_AFTER_DAYS && (r.scope.paths?.length || r.scope.commands?.length) ? ` \u2192 retire? never shown in ${age} days: /forget ${r.id}` : "";
+    const hint2 = shown >= 10 && !saves && !breaks ? ` \u2192 retire? shown ${shown}\xD7, never saved or broken: /forget ${r.id}` : !shown && !breaks && age >= RETIRE_AFTER_DAYS && (r.scope.paths?.length || r.scope.commands?.length) ? ` \u2192 retire? never shown in ${age} days: /forget ${r.id}` : r.probation ? ` \u2192 confirm? learned, not confirmed: update_rule id ${r.id} confirm true` : "";
     const from = r.id.startsWith("md_") ? /written in (\S+:\d+)/.exec(r.why ?? "")?.[1] : void 0;
     return `${r.id}  shown ${shown} \xB7 saves ${saves} \xB7 broken ${breaks} \xB7 ${r.enforce?.mode === "block" ? "block" : "remind"} \xB7 last ${day(x?.lastSurfaced)}  ${r.text}${from ? ` (${from})` : ""}${hint2}`;
   });
@@ -3678,7 +3712,7 @@ var listRules = {
     const stats = readStats(root);
     const lines = rules.map((r) => {
       const n = violationCount(stats[r.id]);
-      const meta = [r.enforce?.mode === "block" ? "\u26D4 block" : "", n ? `\u26A0 broken ${n}\xD7` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
+      const meta = [r.probation ? "\u{1F331} learned, unconfirmed" : "", r.enforce?.mode === "block" ? "\u26D4 block" : "", n ? `\u26A0 broken ${n}\xD7` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
       return `- [${r.id}] ${r.text}${r.why ? ` (why: ${r.why})` : ""} \u2014 ${meta.join(" \xB7 ")}`;
     });
     return text2(lines.join("\n"));

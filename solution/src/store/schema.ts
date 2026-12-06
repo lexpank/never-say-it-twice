@@ -46,6 +46,8 @@ export type Rule = {
   ended?: { at: string; why: string };
   supersedes?: string[];
   supersededBy?: string;
+  /** A rule Claude inferred (not the user): it reminds but never blocks until confirmed, and fades if it never comes up. */
+  probation?: boolean;
 };
 
 export type StoreFile = { version: number; rules: Rule[] };
@@ -76,6 +78,7 @@ export function ruleProblem(r: unknown): string | null {
   if (r.expires !== undefined && (!isObj(r.expires) || !isStr(r.expires.type) || !EXPIRY.includes(r.expires.type)))
     return "bad expires";
   if (r.ended !== undefined && (!isObj(r.ended) || !isStr(r.ended.at) || !isStr(r.ended.why))) return "bad ended";
+  if (r.probation !== undefined && typeof r.probation !== "boolean") return "bad probation";
   if (!optStrArr(r.anchors) || !optStrArr(r.supersedes)) return "bad anchors/supersedes";
   if (r.enforce !== undefined) {
     const e = r.enforce;

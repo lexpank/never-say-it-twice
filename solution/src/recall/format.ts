@@ -30,6 +30,6 @@ export function describeExpiry(r: Rule): string {
 
 /** One line for context injection: text, why, who and when, id. */
 export function contextLine(r: Rule): string {
-  const meta = [r.why ? `why: ${r.why}` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeExpiry(r)].filter(Boolean).join("; ");
+  const meta = [r.why ? `why: ${r.why}` : "", r.probation ? "learned" : "", `${r.who}, ${r.when.slice(0, 10)}`, describeExpiry(r)].filter(Boolean).join("; ");
   return `- ${r.text} (${meta}) [${r.id}]`;
 }

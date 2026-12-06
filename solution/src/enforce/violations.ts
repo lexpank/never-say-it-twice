@@ -16,7 +16,7 @@ import type { SaveHow } from "../state/stats.ts";
 
 const SAVE_TOOLS = new Set(["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
-const escalates = (r: Rule) => !r.enforce || (r.enforce.mode === "remind" && !r.enforce.lowered);
+const escalates = (r: Rule) => !r.probation && (!r.enforce || (r.enforce.mode === "remind" && !r.enforce.lowered));
 
 /** Violations after which a rule is blocked. */
 export const BLOCK_AFTER = 2;
@@ -145,7 +145,7 @@ export function countBreaks(root: string, sid: string, broken: Rule[], action: s
         continue;
       }
     }
-    lines.push(`⚠ broke a rule: ${r.text} (${n}×)`);
+    lines.push(`⚠ broke a rule: ${r.text} (${n}×${r.probation ? "; on probation: not blocking" : ""})`);
   }
   return lines;
 }
