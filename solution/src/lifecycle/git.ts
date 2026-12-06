@@ -58,6 +58,13 @@ export function branchTips(g: G): Map<string, Tip> | undefined {
   return tips;
 }
 
+/** A deleted branch's last tip, from HEAD's reflog: the commit HEAD was on just before the latest checkout away from it. */
+export function reflogTip(g: G, branch: string): string | undefined {
+  const lines = ok(g, ["reflog", "HEAD", "--format=%H %gs"])?.split("\n") ?? [];
+  const i = lines.findIndex((l) => l.slice(41).startsWith(`checkout: moving from ${branch} to `));
+  return i < 0 ? undefined : lines[i + 1]?.slice(0, 40);
+}
+
 /** Refs (full names) whose tip is an ancestor of `sha`. One git call for all branches. */
 export function mergedInto(g: G, sha: string): Set<string> | undefined {
   const r = ok(g, ["for-each-ref", `--merged=${sha}`, "--format=%(refname)", "refs/heads", "refs/remotes/origin"]);

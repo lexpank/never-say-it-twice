@@ -106,6 +106,38 @@ test("until-merged: a branch deleted without being merged stays active, with one
   assert.equal((out.hookSpecificOutput.additionalContext.match(/feature\/x is gone/g) ?? []).length, 1);
 });
 
+test("until-merged: work, merge and branch delete all between sweeps (reflog); unmerged and never-existed cases", () => {
+  const work = (d: string) => (git(d, "switch", "-q", "feature/x"), write(d, "x.txt"), git(d, "add", "x.txt"), git(d, "commit", "-q", "-m", "x"), git(d, "switch", "-q", "main"));
+  const cases: [string, (d: string) => void, string][] = [
+    ["squash", (d) => (git(d, "merge", "-q", "--squash", "feature/x"), git(d, "commit", "-q", "-m", "Redesign (#42)")), "expired"],
+    ["merge commit", (d) => git(d, "merge", "-q", "--no-ff", "-m", "Merge", "feature/x"), "expired"],
+    ["fast-forward", (d) => git(d, "merge", "-q", "--ff-only", "feature/x"), "expired"],
+    ["unmerged", (d) => (write(d, "m.txt"), git(d, "add", "m.txt"), git(d, "commit", "-q", "-m", "other")), "gone"],
+  ];
+  for (const [name, act, want] of cases) {
+    const d = tempRepo();
+    put(d, until(d, "r_x", "feature/x"));
+    git(d, "branch", "feature/x");
+    assert.deepEqual(sweep(d).changes, []);
+    work(d);
+    act(d);
+    git(d, "branch", "-D", "feature/x");
+    const { changes, notes } = sweep(d);
+    if (want === "expired") assert.deepEqual(changes.map((c) => c.to), ["expired"], name);
+    else (assert.deepEqual(changes, [], name), assert.match(notes[0]!, /feature\/x is gone/), assert.equal(get(d, "r_x").status, "active"));
+  }
+  const d = tempRepo(); // never existed: waiting while main is at base, a briefing line once main moved
+  put(d, until(d, "r_x", "feature/x"));
+  assert.deepEqual(sweep(d).notes, []);
+  write(d, "m.txt");
+  git(d, "add", "m.txt");
+  git(d, "commit", "-q", "-m", "other");
+  const { changes, notes } = sweep(d);
+  assert.deepEqual(changes, []);
+  assert.match(notes[0]!, /Can't find branch feature\/x and main has new commits.*\[r_x\]/);
+  assert.equal(get(d, "r_x").status, "active");
+});
+
 test("until-merged: a rule saved without base takes the default branch's sha when first seen", () => {
   const d = tempRepo();
   put(d, rule({ id: "r_old", expires: { type: "until-merged", branch: "feature/x" } }));

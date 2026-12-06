@@ -12,7 +12,7 @@ import { matchesGlob } from "../recall/glob.ts";
 import { contextFor, scrub } from "../secrets/scrub.ts";
 import { audit } from "../util/log.ts";
 import { anchorMissing } from "./anchors.ts";
-import { branchTips, defaultBranch, hasGit, holdsWork, isAncestor, lsFiles, mergedInto, newG, renamedTo, renames, type G, type Tip } from "./git.ts";
+import { branchTips, defaultBranch, hasGit, holdsWork, isAncestor, lsFiles, mergedInto, newG, reflogTip, renamedTo, renames, type G, type Tip } from "./git.ts";
 
 export type Change = { id: string; text: string; from: Status; to: "active" | "expired" | "stale"; why: string };
 type Verdict = { status: "active" | "expired" | "stale"; why: string };
@@ -88,9 +88,9 @@ function squashed(c: Ctx, def: string, tip: string, base: string): boolean | und
 
 /**
  * merged = the branch has work of its own and the default branch has it; open = not (yet); waiting = the branch was
- * never seen; lost = it was seen, is gone and was not merged. undefined = git can't say. Never "stale".
+ * never seen (and the default branch has not moved); unresolved = gone, never traced, but the default branch moved; lost = it was seen, is gone and was not merged. undefined = git can't say. Never "stale".
  */
-function branchState(c: Ctx, e: Extract<Expiry, { type: "until-merged" }>): "merged" | "open" | "waiting" | "lost" | undefined {
+function branchState(c: Ctx, e: Extract<Expiry, { type: "until-merged" }>): "merged" | "open" | "waiting" | "lost" | "unresolved" | undefined {
   if (!c.defDone) {
     c.defDone = true;
     c.def = defaultBranch(c.g);
@@ -113,8 +113,13 @@ function branchState(c: Ctx, e: Extract<Expiry, { type: "until-merged" }>): "mer
     const done = inDef || squashed(c, def.sha, t.sha, base);
     return done === undefined ? undefined : done ? "merged" : "open";
   }
-  const seen = c.life.tips[e.branch];
-  if (!seen) return "waiting";
+  // Gone: work done and merged between sweeps leaves no seen tip, so recover it from the HEAD reflog.
+  let seen = c.life.tips[e.branch];
+  if (!seen) {
+    const r = reflogTip(c.g, e.branch);
+    if (r && isAncestor(c.g, r, base) === false) seen = r;
+  }
+  if (!seen) return def.sha === base ? "waiting" : "unresolved";
   const done = isAncestor(c.g, seen, def.sha) || squashed(c, def.sha, seen, base);
   return done === undefined ? undefined : done ? "merged" : "lost";
 }
@@ -133,6 +138,8 @@ function checkExpiry(r: Rule, c: Ctx): Verdict | "ok" | "unknown" {
   if (s === "merged") return { status: "expired", why: `${e.branch} merged into ${c.def!.name}` };
   if (s === "lost")
     c.notes.push(`Branch ${e.branch} is gone and git can't show it merged, so "${short(r.text)}" [${r.id}] still applies. Ask the user whether it was merged; if so, retire it (update_rule status "retired").`);
+  if (s === "unresolved")
+    c.notes.push(`Can't find branch ${e.branch} and ${c.def!.name} has new commits since the rule was saved, so "${short(r.text)}" [${r.id}] still applies. Ask the user whether it was merged; if so, update_rule expires: null or forget it.`);
   return s === undefined ? "unknown" : "ok";
 }
 

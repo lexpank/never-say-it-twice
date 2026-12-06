@@ -982,6 +982,11 @@ function branchTips(g) {
   }
   return tips;
 }
+function reflogTip(g, branch) {
+  const lines = ok(g, ["reflog", "HEAD", "--format=%H %gs"])?.split("\n") ?? [];
+  const i = lines.findIndex((l) => l.slice(41).startsWith(`checkout: moving from ${branch} to `));
+  return i < 0 ? void 0 : lines[i + 1]?.slice(0, 40);
+}
 function mergedInto(g, sha) {
   const r = ok(g, ["for-each-ref", `--merged=${sha}`, "--format=%(refname)", "refs/heads", "refs/remotes/origin"]);
   return r === void 0 ? void 0 : new Set(r.split("\n").filter(Boolean));
@@ -1132,8 +1137,12 @@ function branchState(c, e) {
     const done2 = inDef || squashed(c, def.sha, t.sha, base);
     return done2 === void 0 ? void 0 : done2 ? "merged" : "open";
   }
-  const seen = c.life.tips[e.branch];
-  if (!seen) return "waiting";
+  let seen = c.life.tips[e.branch];
+  if (!seen) {
+    const r = reflogTip(c.g, e.branch);
+    if (r && isAncestor(c.g, r, base) === false) seen = r;
+  }
+  if (!seen) return def.sha === base ? "waiting" : "unresolved";
   const done = isAncestor(c.g, seen, def.sha) || squashed(c, def.sha, seen, base);
   return done === void 0 ? void 0 : done ? "merged" : "lost";
 }
@@ -1150,6 +1159,8 @@ function checkExpiry(r, c) {
   if (s === "merged") return { status: "expired", why: `${e.branch} merged into ${c.def.name}` };
   if (s === "lost")
     c.notes.push(`Branch ${e.branch} is gone and git can't show it merged, so "${short(r.text)}" [${r.id}] still applies. Ask the user whether it was merged; if so, retire it (update_rule status "retired").`);
+  if (s === "unresolved")
+    c.notes.push(`Can't find branch ${e.branch} and ${c.def.name} has new commits since the rule was saved, so "${short(r.text)}" [${r.id}] still applies. Ask the user whether it was merged; if so, update_rule expires: null or forget it.`);
   return s === void 0 ? "unknown" : "ok";
 }
 function checkAnchors(r, c) {
