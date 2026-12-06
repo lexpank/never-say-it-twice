@@ -1,0 +1,19 @@
+{
+  "name": "never-say-it-twice",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Claude Code plugin: a project memory that learns, expires, scopes and enforces rules.",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "esbuild src/cli.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/nsit.mjs --legal-comments=none --log-level=warning",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-reporter=dot \"test/**/*.test.ts\"",
+    "check": "npm run typecheck && npm run build && npm test && node scripts/check-dist.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  }
+}
