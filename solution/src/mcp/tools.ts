@@ -16,7 +16,7 @@ import { matchOf } from "../enforce/match.ts";
 import { mdRules } from "../enforce/mdrules.ts";
 import { isLive } from "../recall/select.ts";
 import { readStats, updateStats, violationCount } from "../state/stats.ts";
-import { conflictsSection, curate as curateReport } from "../curate/report.ts";
+import { conflictsSection, curate as curateReport, RETIRE_AFTER_DAYS } from "../curate/report.ts";
 
 export type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 export type Tool = {
@@ -497,6 +497,30 @@ const updateRule: Tool = {
   },
 };
 
+const day = (iso?: string) => (iso ? iso.slice(0, 10) : "not yet");
+
+/** One line per rule that has a record: shown, saves, breaks, mode, last shown; worst first; with the next step where there is one. */
+export function scorecard(root: string, stored: Rule[]): string {
+  const stats = readStats(root);
+  const md = mdRules(root, stored).filter((r) => stats[r.id]);
+  const rows = [...stored.filter((r) => r.status === "active"), ...md].map((r) => ({ r, x: stats[r.id], breaks: violationCount(stats[r.id]), saves: stats[r.id]?.savesTotal ?? 0, shown: stats[r.id]?.surfaced ?? 0 }));
+  if (!rows.length) return "No rules to score yet.";
+  rows.sort((a, b) => b.breaks - a.breaks || a.saves - b.saves || b.shown - a.shown);
+  const lines = rows.map(({ r, x, breaks, saves, shown }) => {
+    const age = Math.floor((Date.now() - Date.parse(r.when)) / 86_400_000);
+    const hint =
+      shown >= 10 && !saves && !breaks ? ` → retire? shown ${shown}×, never saved or broken: /forget ${r.id}`
+      : !shown && !breaks && age >= RETIRE_AFTER_DAYS && (r.scope.paths?.length || r.scope.commands?.length) ? ` → retire? never shown in ${age} days: /forget ${r.id}`
+      : "";
+    const from = r.id.startsWith("md_") ? /written in (\S+:\d+)/.exec(r.why ?? "")?.[1] : undefined;
+    return `${r.id}  shown ${shown} · saves ${saves} · broken ${breaks} · ${r.enforce?.mode === "block" ? "block" : "remind"} · last ${day(x?.lastSurfaced)}  ${r.text}${from ? ` (${from})` : ""}${hint}`;
+  });
+  const sum = (f: (v: (typeof rows)[number]) => number) => rows.reduce((n, v) => n + f(v), 0);
+  const blocking = rows.filter((v) => v.r.enforce?.mode === "block").length;
+  lines.push(`Totals: ${sum((v) => v.shown)} shown, ${sum((v) => v.saves)} saves, ${sum((v) => v.breaks)} breaks, ${blocking} blocking`);
+  return lines.join("\n");
+}
+
 const listRules: Tool = {
   name: "list_rules",
   description: "List this project's remembered rules (decisions, constraints, lessons, preferences), with who said them, when and why.",
@@ -506,12 +530,14 @@ const listRules: Tool = {
       status: { type: "string", enum: ["active", "all"], description: "active (default) or all, including expired, stale and superseded" },
       path: { type: "string", description: "Only rules that apply to this project-relative path (plus project-wide ones)" },
       query: { type: "string", description: "Only rules containing these words" },
+      view: { type: "string", enum: ["list", "score"], description: "score: a scorecard per rule (shown, saves, breaks), worst first, with what to do about each. Print it as is." },
     },
     additionalProperties: false,
   },
   handler(args, root) {
     const store = load(root);
     if (store.readOnly) return text(`Project memory is paused: ${store.readOnly}.`, true);
+    if (args.view === "score") return text(scorecard(root, store.rules));
     const all = args.status === "all";
     let rules = store.rules.filter((r) => all || r.status === "active");
     const path = str(args.path, "path");

@@ -3,10 +3,13 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mutate } from "../src/store/store.ts";
-import { readStats } from "../src/state/stats.ts";
+import { readStats, updateStats } from "../src/state/stats.ts";
+import { TOOLS, runTool } from "../src/mcp/tools.ts";
+import { tempProject } from "./helpers/project.ts";
 import { rule } from "./helpers/project.ts";
 import { session } from "./helpers/session.ts";
 
+const call = (name: string, args: Record<string, unknown>, root: string) => ({ text: runTool(TOOLS.find((t) => t.name === name)!, args, root).content[0]!.text });
 const claudeMd = (root: string, ...lines: string[]) => writeFileSync(join(root, "CLAUDE.md"), lines.map((l) => `- ${l}\n`).join(""));
 const saves = (root: string, id: string) => readStats(root)[id]?.saves ?? [];
 const only = (root: string) => Object.entries(readStats(root)).filter(([, x]) => x.saves?.length);
@@ -84,4 +87,26 @@ test("S13 T1 session start: one line on what the rules did since last time", () 
   const first = run("session-start", { source: "startup" });
   assert.match(first.json.systemMessage, /🛡 last session: 1 save$/);
   assert.equal(run("session-start", { source: "startup" }).json?.systemMessage, undefined, "told once");
+});
+
+test("S13 T2 scorecard: worst first, hints, an md rule row, totals", () => {
+  const { root, turn, cmd } = session();
+  claudeMd(root, "Use pnpm, never npm");
+  mutate(root, (rules) => ({
+    rules: [...rules, rule({ id: "r_a", text: "Always write tests", scope: { commands: ["\\bjest\\b"] } }), rule({ id: "r_b", text: "Use make build", enforce: { mode: "block" }, scope: {} }), rule({ id: "r_old", text: "Old thing", scope: { paths: ["x/**"] }, when: "2026-01-01T00:00:00Z" })],
+    value: 0,
+  }));
+  updateStats(root, (st) => {
+    st.r_a = { surfaced: 12 };
+    st.r_b = { surfaced: 4, savesTotal: 2, violations: [{ at: "2026-12-01T00:00:00Z", session: "s", action: "x" }, { at: "2026-12-01T00:00:00Z", session: "s", action: "x" }] };
+  });
+  turn();
+  cmd("pnpm install"); // a save for the md rule
+  const out = call("list_rules", { view: "score" }, root).text.split("\n");
+  assert.match(out[0]!, /^r_b {2}shown 4 · saves 2 · broken 2 · block · last not yet {2}Use make build$/);
+  assert.match(out.find((l) => l.startsWith("r_a"))!, /shown 12 · saves 0 · broken 0 · remind .*→ retire\? shown 12×, never saved or broken: \/forget r_a$/);
+  assert.match(out.find((l) => l.startsWith("md_"))!, /saves 1 · broken 0 .* Use pnpm, never npm \(CLAUDE\.md:1\)$/);
+  assert.match(out.find((l) => l.startsWith("r_old"))!, /→ retire\? never shown in \d+ days: \/forget r_old$/);
+  assert.match(out.at(-1)!, /^Totals: 16 shown, 3 saves, 2 breaks, 1 blocking$/);
+  assert.equal(call("list_rules", { view: "score" }, tempProject()).text, "No rules to score yet.");
 });
