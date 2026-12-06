@@ -2280,7 +2280,7 @@ function hits(r, a) {
 
 // src/enforce/violations.ts
 var escalates = (r) => !r.enforce || r.enforce.mode === "remind" && !r.enforce.lowered;
-var BLOCK_AFTER = 3;
+var BLOCK_AFTER = 2;
 var KEEP = 10;
 function actionOf(payload, root) {
   const name = payload.tool_name;
@@ -2824,7 +2824,7 @@ function resetViolations(root, id) {
 }
 var ENFORCE_PROP = {
   type: "object",
-  description: "Back the rule with a check. mode block: refuse the forbidden action (the user can allow it once). mode remind: only remind (remember: the default, the plugin escalates to block by itself after 3 breaks; update_rule: lowers the rule so it never escalates). match: the forbidden action (tools, paths globs, commands regexes); derived from the rule's scope when omitted. Use block only when the user asks for it.",
+  description: "Back the rule with a check. mode block: refuse the forbidden action (the user can allow it once). mode remind: only remind (remember: the default, the plugin escalates to block by itself after 2 breaks; update_rule: lowers the rule so it never escalates). match: the forbidden action (tools, paths globs, commands regexes); derived from the rule's scope when omitted. Use block only when the user asks for it.",
   properties: {
     mode: { type: "string", enum: ["remind", "block"] },
     match: {

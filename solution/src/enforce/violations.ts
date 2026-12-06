@@ -14,7 +14,7 @@ import { hits, type Action } from "./match.ts";
 const escalates = (r: Rule) => !r.enforce || (r.enforce.mode === "remind" && !r.enforce.lowered);
 
 /** Violations after which a rule is blocked. */
-export const BLOCK_AFTER = 3;
+export const BLOCK_AFTER = 2;
 const KEEP = 10;
 
 export function actionOf(payload: HookPayload, root: string): Action | undefined {

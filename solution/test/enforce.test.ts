@@ -137,7 +137,7 @@ function session() {
 const npmRule = (root: string) => mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_pnpm", text: "Use pnpm, not npm", why: "npm breaks the workspace", scope: { commands: ["\\bnpm\\b"] } })], value: 0 }));
 const count = (root: string, id = "r_pnpm") => violationCount(readStats(root)[id]);
 
-test("T2-T4 count only after it was shown, remind every time, block at 3, deny, allow_once", () => {
+test("T2-T4 count only after it was shown, remind every time, block at 2, deny, allow_once", () => {
   const { root, run, turn, pre, post, cmd } = session();
   npmRule(root);
   // first touch: the reminder arrives with the action, not counted
@@ -154,23 +154,19 @@ test("T2-T4 count only after it was shown, remind every time, block at 3, deny, 
   a = cmd("npm install lodash");
   assert.match(a.post!.json.systemMessage, /⚠ broke a rule: Use pnpm, not npm \(1×\)/);
   assert.equal(a.post!.json.hookSpecificOutput, undefined);
+  // violation 2: blocked, written to rules.json
   turn();
   a = cmd("npm install lodash");
   assert.match(a.pre.json.hookSpecificOutput.additionalContext, /You broke this rule before.*Use pnpm/s);
   assert.equal(a.pre.json.hookSpecificOutput.hookEventName, "PreToolUse");
-  assert.match(a.post!.json.systemMessage, /\(2×\)/);
-  assert.equal(load(root).rules[0]!.enforce, undefined);
-  // violation 3: blocked, written to rules.json
-  turn();
-  a = cmd("npm install lodash");
-  assert.match(a.post!.json.systemMessage, /⛔ now blocking: Use pnpm, not npm \(broken 3×\)/);
+  assert.match(a.post!.json.systemMessage, /⛔ now blocking: Use pnpm, not npm \(broken 2×\)/);
   assert.equal(load(root).rules[0]!.enforce?.mode, "block");
-  assert.equal(count(root), 3);
+  assert.equal(count(root), 2);
   // a later action is denied; the working form still runs; pnpm install is not touched
   a = cmd("echo x && npm install lodash");
   assert.equal(a.pre.json.hookSpecificOutput.permissionDecision, "deny");
   assert.equal(a.pre.json.hookSpecificOutput.hookEventName, "PreToolUse");
-  assert.match(a.pre.json.hookSpecificOutput.permissionDecisionReason, /Blocked by a project rule \(broken 3× before\): Use pnpm, not npm\. why: npm breaks the workspace \(user, \d{4}-\d\d-\d\d\)\..*allow_once.*r_pnpm/s);
+  assert.match(a.pre.json.hookSpecificOutput.permissionDecisionReason, /Blocked by a project rule \(broken 2× before\): Use pnpm, not npm\. why: npm breaks the workspace \(user, \d{4}-\d\d-\d\d\)\..*allow_once.*r_pnpm/s);
   assert.equal(cmd("pnpm install").pre.json, null);
   // our own tools are never denied
   assert.equal(pre(`${OWN}remember`, { text: "x" }).json.hookSpecificOutput.permissionDecision, "allow");
@@ -184,7 +180,7 @@ test("T2-T4 count only after it was shown, remind every time, block at 3, deny, 
   a = cmd("npm install lodash");
   assert.equal(a.pre.json?.hookSpecificOutput?.permissionDecision, undefined);
   assert.equal(a.post!.json, null);
-  assert.equal(count(root), 3);
+  assert.equal(count(root), 2);
   assert.equal(cmd("npm install lodash").pre.json.hookSpecificOutput.permissionDecision, "deny");
   void run;
 });
@@ -301,11 +297,11 @@ test("S6.1 row 3: Edit, Write and Bash on a checkout file are counted and then b
   mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_c", kind: "constraint", text: "Leave checkout alone", scope: { paths: ["src/checkout/**"] } })], value: 0 }));
   turn();
   assert.equal(act("Read", { file_path: join(root, "src/checkout/a.ts") }).post!.json, null);
-  for (const c of [() => act("Edit", { file_path: join(root, "src/checkout/a.ts") }), () => cmd(`rm ${root}/src/checkout/a.ts`), () => cmd("cp x src/checkout/a.ts")]) {
+  for (const c of [() => act("Edit", { file_path: join(root, "src/checkout/a.ts") }), () => cmd(`rm ${root}/src/checkout/a.ts`)]) {
     turn();
     assert.match(c().post!.json.systemMessage, /broke a rule|now blocking/);
   }
-  assert.equal(count(root, "r_c"), 3);
+  assert.equal(count(root, "r_c"), 2);
   assert.equal(load(root).rules[0]!.enforce?.mode, "block");
   assert.equal(act("Read", { file_path: join(root, "src/checkout/a.ts") }).pre.json?.hookSpecificOutput?.permissionDecision, undefined);
   assert.equal(cmd("sed -i s/a/b/ src/checkout/a.ts").pre.json.hookSpecificOutput.permissionDecision, "deny");
@@ -368,30 +364,29 @@ function viaSessions(root: string, data: string, n: number, from = 0) {
   return out;
 }
 
-test("S6.2 remember with enforce remind escalates after 3 violations in 3 sessions; the 4th is denied", () => {
+test("S6.2 remember with enforce remind escalates after 2 violations in 2 sessions; the 3rd is denied", () => {
   const { root, data } = session();
   const r = call("remember", REAL, root);
   assert.equal(r.isError, false, r.text);
   const id = /\[(r_\w+)\]/.exec(r.text)![1]!;
-  const msgs = viaSessions(root, data, 3).map((m) => m.msg);
+  const msgs = viaSessions(root, data, 2).map((m) => m.msg);
   assert.match(msgs[0]!, /⚠ broke a rule.*\(1×\)/);
-  assert.match(msgs[1]!, /⚠ broke a rule.*\(2×\)/);
-  assert.match(msgs[2]!, /⛔ now blocking.*\(broken 3×\)/);
-  assert.equal(count(root, id), 3);
+  assert.match(msgs[1]!, /⛔ now blocking.*\(broken 2×\)/);
+  assert.equal(count(root, id), 2);
   assert.equal(load(root).rules[0]!.enforce?.mode, "block");
   const p = runHook("pre-tool-use", { session_id: "sx9", cwd: root, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "npm ls" }, tool_use_id: "t9" }, root, { CLAUDE_PLUGIN_DATA: data });
   assert.equal(p.json.hookSpecificOutput.permissionDecision, "deny");
 });
 
-test("S6.2 update_rule remind on a blocked rule is a lowering: 3 more violations stay remind", () => {
+test("S6.2 update_rule remind on a blocked rule is a lowering: 2 more violations stay remind", () => {
   const { root, data } = session();
   const id = /\[(r_\w+)\]/.exec(call("remember", REAL, root).text)![1]!;
-  viaSessions(root, data, 3);
+  viaSessions(root, data, 2);
   assert.equal(load(root).rules[0]!.enforce?.mode, "block");
   assert.equal(call("update_rule", { id, enforce: { mode: "remind" } }, root).isError, false);
   assert.deepEqual(load(root).rules[0]!.enforce, { mode: "remind", lowered: true });
-  viaSessions(root, data, 3, 10);
-  assert.equal(count(root, id), 3);
+  viaSessions(root, data, 2, 10);
+  assert.equal(count(root, id), 2);
   assert.equal(load(root).rules[0]!.enforce?.mode, "remind");
 });
 

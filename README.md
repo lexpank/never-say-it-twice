@@ -1,6 +1,6 @@
 # never-say-it-twice
 
-A Claude Code plugin that gives a project a memory. It keeps what you agree in passing, with who said it, when and why, and brings each rule back only where it applies: the folder, the command, the moment. It ends rules when their condition is met, flags ones that went stale, learns from failed commands, replaces outdated `CLAUDE.md` lines instead of adding contradictions, and blocks an action once a written rule has been broken three times. Everything is plain JSON in the project, no model calls and no network.
+A Claude Code plugin that gives a project a memory. It keeps what you agree in passing, with who said it, when and why, and brings each rule back only where it applies: the folder, the command, the moment. It ends rules when their condition is met, flags ones that went stale, learns from failed commands, replaces outdated `CLAUDE.md` lines instead of adding contradictions, and blocks an action once a written rule has been broken twice. Everything is plain JSON in the project, no model calls and no network.
 
 ## The six jobs
 
@@ -11,7 +11,7 @@ A Claude Code plugin that gives a project a memory. It keeps what you agree in p
 | Apply a rule only where it belongs | Each rule has a scope: `paths` globs, `tools`, `commands` regexes, `topics`. A PreToolUse hook surfaces it when Claude touches a matching file or runs a matching command, and the prompt hook when you mention its topic. Unscoped rules go in the briefing. | The rule text appears as context only at that moment; elsewhere nothing. |
 | Learn from what went wrong | When a Bash command fails and a similar one then works, the hook hands Claude the pair. Claude judges it and saves a `lesson` (`who: failure`) naming the command that works. | A lesson rule such as "`npm test` fails here; use `npm run test:unit`", shown before that command runs next time. |
 | Keep the instructions clean | When a new rule overlaps a `CLAUDE.md` line or an older rule, the `remember` reply names it. Claude edits that line through its own `Edit` (you approve it), or retires the old rule. `/tidy` lists duplicates, contradictions, stale paths and temporary lines. | `CLAUDE.md:12 "use npm" may contradict the new rule r_ab12cd34. Check with the user, then replace that line (Edit).` |
-| Stop a rule being broken again | Each time Claude does what a rule forbids after the rule was shown, the violation is counted. The first breaks remind louder; the third turns the rule into a block. | `⚠ broke a rule: use pnpm, not npm (2×)`, then `⛔ now blocking: use pnpm, not npm (broken 3×)`. A blocked call is denied with: `Blocked by a project rule (broken 3× before): use pnpm, not npm. why: … (user, 2026-12-06). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id …` |
+| Stop a rule being broken again | Each time Claude does what a rule forbids after the rule was shown, the violation is counted. The first break reminds louder; the second turns the rule into a block. | `⚠ broke a rule: use pnpm, not npm (1×)`, then `⛔ now blocking: use pnpm, not npm (broken 2×)`. A blocked call is denied with: `Blocked by a project rule (broken 2× before): use pnpm, not npm. why: … (user, 2026-12-06). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id …` |
 
 ## Install
 
