@@ -14,7 +14,20 @@ export type Turn = { signal: Signal; snippet?: string; captured: boolean };
 export type Channel = "talk" | "action";
 export type ActionShown = { epoch: number; call: number };
 /** A failed Bash command, as remembered for pairing with what worked next. */
-export type FailedCommand = { command: string; program: string; base: string; family: string; sig: string; error: string; regex: string; call: number; at: string; resolved?: boolean };
+export type FailedCommand = {
+  /** Scrubbed. */
+  command: string;
+  sig: string;
+  error: string;
+  /** The error says how the command is to be run (not found, missing script...). */
+  how: boolean;
+  /** How often this signature has failed in the project, this time included. */
+  count: number;
+  /** Bash calls seen by PreToolUse so far. */
+  call: number;
+  at: string;
+  resolved?: boolean;
+};
 export type SessionState = {
   epoch: number;
   /** talk channel: agentKey -> ruleId -> epoch in which it was shown */
@@ -23,9 +36,11 @@ export type SessionState = {
   acted: Record<string, Record<string, ActionShown>>;
   /** agentKey -> tool calls seen by PreToolUse, for showing constraints again after a while */
   calls: Record<string, number>;
+  /** agentKey -> Bash calls only, to tell how far a working command is from the failure */
+  bashCalls: Record<string, number>;
   /** agentKey -> the last 10 failed Bash commands */
   failures: Record<string, FailedCommand[]>;
-  /** "agent:sig" of repeated failures already pointed out in this session */
+  /** "epoch:agent:sig" of repeated failures already pointed out in this session */
   noted: string[];
   turn: Turn;
 };
@@ -44,7 +59,7 @@ function fileFor(root: string, sessionId: string): string {
   return join(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
 }
 
-const empty = (): SessionState => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, failures: {}, noted: [], turn: { signal: null, captured: false } });
+const empty = (): SessionState => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], turn: { signal: null, captured: false } });
 
 export function readSession(root: string, sessionId: string): SessionState {
   try {
@@ -93,8 +108,11 @@ export function surfacedIn(s: SessionState, agent: string, channel: Channel = "t
 }
 
 /** Count one more tool call in this agent's context; returns the new count. */
-export function countCall(root: string, sessionId: string, agent: string): number {
-  return updateSession(root, sessionId, (s) => (s.calls[agent] = (s.calls[agent] ?? 0) + 1));
+export function countCall(root: string, sessionId: string, agent: string, bash = false): number {
+  return updateSession(root, sessionId, (s) => {
+    if (bash) s.bashCalls[agent] = (s.bashCalls[agent] ?? 0) + 1;
+    return (s.calls[agent] = (s.calls[agent] ?? 0) + 1);
+  });
 }
 
 export function cleanupSessions(root: string): void {

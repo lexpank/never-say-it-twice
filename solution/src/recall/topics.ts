@@ -17,7 +17,7 @@ const STOP = new Set(
 const DERIVE_STOP = new Set(
   (
     "src lib app apps test tests spec packages package components component pages page utils util index main dist build " +
-    "public assets edit add fix leave keep alone change update touch modify create delete remove write read next source code"
+    "fail failed failure error errors public assets edit add fix leave keep alone change update touch modify create delete remove write read next source code"
   ).split(" "),
 );
 

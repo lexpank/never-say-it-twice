@@ -1,21 +1,33 @@
 // What a failed command looks like to us: its key error line, a signature that is the same across
 // sessions, and the project's failure log (counts per signature).
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { shareFailures } from "../config.ts";
 import { withLock } from "../store/lock.ts";
 import { atomicWrite, ensureMemoryDir } from "../store/store.ts";
 import { memoryPaths } from "../store/paths.ts";
-import { contextFor, scrubDeep } from "../secrets/scrub.ts";
+import { contextFor, scrub, scrubDeep } from "../secrets/scrub.ts";
+import { squash } from "./command.ts";
 
+const BEST = /\S*Error\b|error[:\[]|npm ERR!|fatal:/;
 const KEY = /error|fail|not found|cannot|can't|unknown|missing|denied|refused|invalid|no such|unrecognized|requires?|must|not set|undefined/i;
+// Lines that are not the error: npm's echo of the script, the exit code, progress and test-runner summaries.
+const NOISE = /^(?:>|Exit code \d+|Error: Exit code \d+|[✓✔×❯]|PASS\b|FAIL\b|=+)/;
 
-/** The line that says what went wrong: the first that looks like an error, else the last one. */
+/** The line that says what went wrong: the first that names an error, else the first that looks like one, else the last line. */
 export function keyLine(text: string): string {
-  const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
-  return (lines.find((l) => KEY.test(l)) ?? lines.at(-1) ?? "").slice(0, 300);
+  const lines = text.split("\n").map((l) => l.trim()).filter((l) => l && !NOISE.test(l));
+  return (lines.find((l) => BEST.test(l)) ?? lines.find((l) => KEY.test(l)) ?? lines.at(-1) ?? "").slice(0, 300);
 }
+
+/** A command or error as we keep it: this project's folder as `.` and the home folder as `~` (done first: the scrubber takes long absolute paths for secrets), and no secrets. */
+export function cleanText(root: string, text: string): string {
+  let t = text;
+  for (const [dir, to] of [[root, "."], [process.env.HOME, "~"]] as const) if (dir && dir.length > 1) t = t.split(dir).join(to);
+  return scrub(t, contextFor(root)).text;
+}
+export const cleanCommand = (root: string, command: string) => squash(cleanText(root, command)).slice(0, 300);
 
 // Quoted strings, paths, hex and numbers vary between runs; the rest of the line does not.
 const normalise = (s: string) =>
@@ -75,21 +87,32 @@ export function tidy(log: FailureLog, now = Date.now()): void {
   for (const sig of sigs.slice(MAX_SIGS)) delete log[sig];
 }
 
-/** Change the log under a lock and write it (scrubbed) to the file the setting selects. */
+/**
+ * Change the log under a lock and write it (scrubbed). Entries seen once stay per machine; with sharing on,
+ * those seen twice or linked to a lesson go to the committed file, and only when it really changed.
+ */
 export function updateLog<T>(root: string, fn: (log: FailureLog) => T): T {
   const paths = memoryPaths(root);
   ensureMemoryDir(paths);
   mkdirSync(paths.state, { recursive: true });
   const files = logFiles(root);
-  const file = shareFailures(root) ? files.shared : files.local;
   // Hooks have a 1.5 s budget, so never wait long for the lock.
   return withLock(
-    `${file}.lock`,
+    join(paths.state, "failures.lock"),
     () => {
       const log = readLog(root);
       const value = fn(log);
       tidy(log);
-      atomicWrite(file, JSON.stringify(scrubDeep(log, contextFor(root)), null, 2) + "\n");
+      const share = shareFailures(root);
+      const mine: FailureLog = {};
+      const team: FailureLog = {};
+      for (const [sig, e] of Object.entries(log)) (share && (e.count >= 2 || e.lessonId) ? team : mine)[sig] = e;
+      const write = (file: string, part: FailureLog) => {
+        const text = JSON.stringify(scrubDeep(part, contextFor(root)), null, 2) + "\n";
+        if ((existsSync(file) ? readFileSync(file, "utf8") : undefined) !== text) atomicWrite(file, text);
+      };
+      write(files.local, mine);
+      if (share && (Object.keys(team).length || existsSync(files.shared))) write(files.shared, team);
       return value;
     },
     800,

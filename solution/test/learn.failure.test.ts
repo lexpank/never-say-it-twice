@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { logFiles, readLog, recordFailure, tidy, updateLog, type FailureLog } from "../src/learn/failure.ts";
+import { cleanText, logFiles, readLog, recordFailure, tidy, updateLog, type FailureLog } from "../src/learn/failure.ts";
 import { shareFailures } from "../src/config.ts";
 import { memoryPaths } from "../src/store/paths.ts";
 import { allBytes, tempProject } from "./helpers/project.ts";
@@ -44,9 +44,13 @@ test("share setting: env > project config > plugin option > false; flipping it m
 
     recordFailure(root, "f_a", "npm test", "boom"); // per machine
     withEnv({ NSIT_SHARE_FAILURES: "1" }, () => {
-      recordFailure(root, "f_b", "make", "bang"); // now shared, and f_a comes along
+      recordFailure(root, "f_b", "make", "bang");
+      assert.equal(existsSync(logFiles(root).shared), false, "seen once: stays on this machine");
+      recordFailure(root, "f_a", "npm test", "boom"); // second time: shared
       const shared = JSON.parse(readFileSync(logFiles(root).shared, "utf8"));
-      assert.deepEqual(Object.keys(shared).sort(), ["f_a", "f_b"]);
+      assert.deepEqual(Object.keys(shared), ["f_a"]);
+      recordFailure(root, "f_b", "make", "bang"); // f_b too now
+      assert.deepEqual(Object.keys(JSON.parse(readFileSync(logFiles(root).shared, "utf8"))).sort(), ["f_a", "f_b"]);
     });
     assert.deepEqual(Object.keys(readLog(root)).sort(), ["f_a", "f_b"]);
   });
@@ -79,4 +83,22 @@ test("secrets in a command or error never reach the log file", () => {
     });
   });
   assert.ok(!allBytes(memoryPaths(root).dir).includes(pw));
+});
+
+test("the project folder and the home folder are stored as . and ~", () => {
+  const root = tempProject();
+  const home = process.env.HOME!;
+  assert.equal(cleanText(root, `fail in ${root}/src/a.ts and ${home}/.npm/x`), "fail in ./src/a.ts and ~/.npm/x");
+});
+
+test("an unchanged shared file is not rewritten", () => {
+  const root = tempProject();
+  withEnv({ NSIT_SHARE_FAILURES: "1" }, () => {
+    recordFailure(root, "f_a", "npm test", "boom");
+    recordFailure(root, "f_a", "npm test", "boom");
+    const file = logFiles(root).shared;
+    const a = readFileSync(file, "utf8");
+    updateLog(root, () => 0);
+    assert.equal(readFileSync(file, "utf8"), a);
+  });
 });

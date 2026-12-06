@@ -6,8 +6,7 @@ import { matchesAny, normPath } from "../recall/glob.ts";
 import { relInside, relativeTo } from "../store/paths.ts";
 import { deriveTopics, words } from "../recall/topics.ts";
 import { contextFor, MARK, mostlySecret, scrub, scrubDeep } from "../secrets/scrub.ts";
-import { squash } from "../learn/command.ts";
-import { updateLog } from "../learn/failure.ts";
+import { cleanCommand, updateLog, type FailureEntry } from "../learn/failure.ts";
 import { describeExpiry, describeScope } from "../recall/format.ts";
 
 export type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
@@ -131,6 +130,7 @@ const remember: Tool = {
       source: { type: "string", enum: ["user", "claude", "failure"], description: "user = the user said it (default); claude = you inferred it; failure = learned from a failed command (kind defaults to lesson)." },
       failure_command: { type: "string", description: "For source failure: the command that failed, as given in the hint." },
       kind: { type: "string", enum: KINDS },
+      anchors: { type: "array", items: { type: "string" }, description: "Things whose disappearance makes the rule stale, e.g. package.json#scripts.test:unit ." },
       ...SCOPE_PROPS,
       replaces: { type: "array", items: { type: "string" }, description: "Ids of older rules this one replaces." },
     },
@@ -152,6 +152,7 @@ const remember: Tool = {
     if (topics.length) scope.topics = topics;
     const expires = parseExpiry(args.expires, root);
     const replaces = strList(args.replaces, "replaces") ?? [];
+    const anchors = strList(args.anchors, "anchors");
 
     const res = mutate(root, (rules) => {
       const now = new Date().toISOString();
@@ -164,6 +165,7 @@ const remember: Tool = {
         if (commands) same.scope.commands = commands;
         if (givenTopics) same.scope.topics = givenTopics;
         if (expires) same.expires = expires;
+        if (anchors) same.anchors = anchors;
         return { rules, value: { id: same.id, updated: true, replaced: [] as string[], unknown: [] as string[] } };
       }
       const id = newId();
@@ -184,6 +186,7 @@ const remember: Tool = {
         when: now,
         kind,
         scope,
+        ...(anchors ? { anchors } : {}),
         ...(expires ? { expires } : {}),
         status: "active",
         ...(replaced.length ? { supersedes: replaced } : {}),
@@ -210,7 +213,7 @@ const remember: Tool = {
 /** Tie the failure log's entries to the lesson, so a repeat of the failure is not called "new" again. Best effort. */
 function linkFailure(root: string, lesson: Rule, failureCommand: string | undefined): void {
   try {
-    const wanted = failureCommand && squash(scrub(failureCommand, contextFor(root)).text).slice(0, 300);
+    const wanted = failureCommand && cleanCommand(root, failureCommand);
     const regexes = (lesson.scope.commands ?? []).flatMap((c) => {
       try {
         return [new RegExp(c)];
@@ -219,7 +222,11 @@ function linkFailure(root: string, lesson: Rule, failureCommand: string | undefi
       }
     });
     updateLog(root, (log) => {
-      for (const e of Object.values(log)) if (e.command === wanted || regexes.some((re) => re.test(e.command))) e.lessonId = lesson.id;
+      // One failure is the lesson's: the named command's, else the latest the regexes match.
+      const latest = (es: [string, FailureEntry][]) => es.sort(([, a], [, b]) => (a.lastAt < b.lastAt ? 1 : -1))[0]?.[1];
+      const all = Object.entries(log);
+      const hit = latest(all.filter(([, e]) => e.command === wanted)) ?? latest(all.filter(([, e]) => regexes.some((re) => re.test(e.command))));
+      if (hit) hit.lessonId = lesson.id;
     });
   } catch {
     /* the rule is saved either way */

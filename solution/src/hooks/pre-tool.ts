@@ -39,7 +39,7 @@ export const preToolUse: Handler = (payload, root) => {
   } else return;
 
   try {
-    countCall(root, payload.session_id ?? "unknown", agentKey(payload.agent_id)); // lets constraints come back, and failures pair up
+    countCall(root, payload.session_id ?? "unknown", agentKey(payload.agent_id), name === "Bash"); // lets constraints come back, and failures pair up
   } catch {
     /* counting is a nicety */
   }

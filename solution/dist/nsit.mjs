@@ -635,7 +635,7 @@ var STOP = new Set(
   "a an the and or but if then else when while for to of in on at by with from into onto over under about after before this that these those it its is are was were be been being do does did done don't dont doesn't not no yes we you i they he she our your my their me us them can could should would will shall may might must always never ever from now on going forward until unless only also just still please make sure remember use using used run running file files code thing things stuff something anything everything here there project repo repository folder dir directory instead because rule rules want need like keep let lets every each all any some more most less very really much many new old good bad same other".split(" ")
 );
 var DERIVE_STOP = new Set(
-  "src lib app apps test tests spec packages package components component pages page utils util index main dist build public assets edit add fix leave keep alone change update touch modify create delete remove write read next source code".split(" ")
+  "src lib app apps test tests spec packages package components component pages page utils util index main dist build fail failed failure error errors public assets edit add fix leave keep alone change update touch modify create delete remove write read next source code".split(" ")
 );
 function stem(w) {
   if (w.length > 4 && w.endsWith("ies")) return w.slice(0, -3) + "y";
@@ -742,7 +742,7 @@ function sessionsDir(root) {
 function fileFor(root, sessionId) {
   return join3(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
 }
-var empty = () => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, failures: {}, noted: [], turn: { signal: null, captured: false } });
+var empty = () => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], turn: { signal: null, captured: false } });
 function readSession(root, sessionId) {
   try {
     const s = JSON.parse(readFileSync4(fileFor(root, sessionId), "utf8"));
@@ -779,8 +779,11 @@ function surfacedIn(s, agent, channel = "talk", constraints = /* @__PURE__ */ ne
     Object.keys(acted).filter((id) => acted[id].epoch === s.epoch && !(constraints.has(id) && now - acted[id].call >= RESHOW_AFTER_CALLS))
   );
 }
-function countCall(root, sessionId, agent) {
-  return updateSession(root, sessionId, (s) => s.calls[agent] = (s.calls[agent] ?? 0) + 1);
+function countCall(root, sessionId, agent, bash = false) {
+  return updateSession(root, sessionId, (s) => {
+    if (bash) s.bashCalls[agent] = (s.bashCalls[agent] ?? 0) + 1;
+    return s.calls[agent] = (s.calls[agent] ?? 0) + 1;
+  });
 }
 function cleanupSessions(root) {
   const dir = sessionsDir(root);
@@ -1090,7 +1093,7 @@ var preToolUse = (payload, root) => {
     label = "this command";
   } else return;
   try {
-    countCall(root, payload.session_id ?? "unknown", agentKey(payload.agent_id));
+    countCall(root, payload.session_id ?? "unknown", agentKey(payload.agent_id), name === "Bash");
   } catch {
   }
   const store = load(root);
@@ -1118,31 +1121,63 @@ var FAMILIES = {
 };
 var FAMILY = new Map(Object.entries(FAMILIES).flatMap(([f, ps]) => ps.map((p) => [p, f])));
 var PACKAGE_MANAGERS = /* @__PURE__ */ new Set(["npm", "pnpm", "yarn", "bun"]);
-var WRAPPERS = /* @__PURE__ */ new Set(["sudo", "time", "env", "npx", "bunx"]);
 var INSPECTION = /* @__PURE__ */ new Set(["ls", "cat", "which", "test", "[", "grep"]);
 var squash = (command) => command.trim().replace(/\s+/g, " ");
-function parseCommand(command) {
-  const segment = command.split(/&&|\|\||;|\n/).map((s) => s.trim()).filter(Boolean).pop() ?? "";
-  const t = segment.split("|")[0].trim().split(/\s+/).filter(Boolean);
-  for (; ; ) {
-    const w = t[0];
-    if (w === void 0) return void 0;
-    if (/^[A-Za-z_]\w*=/.test(w) || WRAPPERS.has(w)) t.shift();
-    else if ((w === "pnpm" || w === "yarn") && (t[1] === "exec" || t[1] === "dlx")) t.splice(0, 2);
-    else break;
+var TOKEN = /&&|\|\||[;|\n]|(?:[^\s'"&|;]|&(?!&)|'[^']*'|"[^"]*")+/g;
+var FILTERS = /* @__PURE__ */ new Set(["tail", "head", "grep", "less", "more", "wc", "sort", "uniq", "cut", "tee", "awk", "sed", "cat"]);
+var esc = (w) => w.replace(/[.*+?^${}()|[\]\\\/-]/g, "\\$&");
+function chain(command) {
+  const out = [[[]]];
+  for (const t of command.match(TOKEN) ?? []) {
+    if (t === "&&" || t === "||" || t === ";" || t === "\n") out.push([[]]);
+    else if (t === "|") out.at(-1).push([]);
+    else out.at(-1).at(-1).push(t);
   }
-  const base = basename2(t[0]);
-  const words2 = [base];
-  if (t[1] === "-m" && t[2]) words2.push("-m", t[2]);
-  else if (t[1] && /^[a-z][\w:-]*$/.test(t[1])) {
-    words2.push(t[1]);
-    if (t[1] === "run" && t[2] && /^[\w:.-]+$/.test(t[2])) words2.push(t[2]);
-  }
-  const program = PACKAGE_MANAGERS.has(base) && words2[1] ? `${base} ${words2[1]}` : base;
-  const esc = (w) => w.replace(/[.*+?^${}()|[\]\\\/-]/g, "\\$&");
-  const regex = `(?<![\\w-])${words2.map(esc).join("\\s+")}(?=\\s|$)`;
-  return { program, base, family: FAMILY.get(base) ?? base, regex };
+  return out.filter((c) => c[0].length);
 }
+function parseCommand(command, error = "") {
+  const found = chain(command).flatMap((stages) => {
+    const t = [...stages[0]];
+    const lead = [];
+    for (; ; ) {
+      const w = t[0];
+      if (w === void 0) return [];
+      if (/^[A-Za-z_]\w*=/.test(w) || w === "time" || w === "env") t.shift();
+      else if (w === "sudo") {
+        t.shift();
+        while (t[0]?.startsWith("-")) t.splice(0, /^-[ug]$/.test(t[0]) ? 2 : 1);
+      } else if (w === "npx" || w === "bunx") lead.push(t.shift());
+      else if ((w === "pnpm" || w === "yarn") && (t[1] === "exec" || t[1] === "dlx")) lead.push(...t.splice(0, 2));
+      else break;
+    }
+    const base = basename2(t[0]);
+    const words2 = [base];
+    if (t[1] === "-m" && t[2]) words2.push("-m", t[2]);
+    else if (t[1] && /^[a-z][\w:-]*$/.test(t[1])) {
+      words2.push(t[1]);
+      if (t[1] === "run" && t[2] && /^[\w:.-]+$/.test(t[2])) words2.push(t[2]);
+    }
+    const last = stages.length > 1 ? basename2(stages.at(-1)[0] ?? "") : "";
+    return [{ lead, words: words2, base, filtered: FILTERS.has(last) }];
+  });
+  const x = found.length === 1 ? found[0] : found.find((f) => error.toLowerCase().includes(f.words.join(" ").toLowerCase()));
+  const pick = x ?? found.at(-1);
+  if (!pick) return void 0;
+  const program = pick.words.join(" ");
+  const prefix = `(?:^|&&|\\|\\||[;|\\n])\\s*(?:(?:sudo|time|env|[A-Za-z_]\\w*=(?:'[^']*'|"[^"]*"|\\S*))\\s+)*(?:\\S*\\/)?`;
+  const regex = x && prefix + [...pick.lead, ...pick.words].map(esc).join("\\s+") + "(?=\\s|$)";
+  const script = PACKAGE_MANAGERS.has(pick.base) && pick.words[1] === "run" ? pick.words[2] : void 0;
+  return { program, base: pick.base, family: FAMILY.get(pick.base) ?? pick.base, filtered: pick.filtered, ...regex ? { regex } : {}, ...script ? { script } : {} };
+}
+function distinguish(regex, working) {
+  const m = new RegExp(regex).exec(working);
+  if (!m) return regex;
+  const next = (working.slice(m.index + m[0].length).match(TOKEN) ?? [])[0];
+  if (!next || /^(?:&&|\|\||[;|\n])$/.test(next)) return void 0;
+  const out = `${regex}(?!\\s+${esc(next)}(?=\\s|$))`;
+  return new RegExp(out).test(working) ? void 0 : out;
+}
+var isLookup = (p, command) => INSPECTION.has(p.base) || /(?:^|\s)(?:-v|-V|--version|-h|--help)(?:\s|$)/.test(command);
 function distance(a, b) {
   let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) {
@@ -1154,16 +1189,25 @@ function distance(a, b) {
 }
 var isTypo = (failed2, worked) => failed2 !== worked && distance(failed2, worked) <= 2 && !(FAMILY.has(failed2) && FAMILY.has(worked));
 var isTransient = (error) => /ETIMEDOUT|ECONNRESET|EAI_AGAIN|socket hang up|\b5\d\d\s|rate limit|429/i.test(error);
+var isHowTo = (text2) => /command not found|not recognized as|Missing script|No module named|no test specified|not set\b|is undefined|unbound variable|unknown (?:command|option|flag)|unrecognized (?:command|option|arguments?)|No rule to make target|No targets specified|no makefile|ENOENT/i.test(text2);
 
 // src/learn/failure.ts
 import { createHash } from "node:crypto";
-import { mkdirSync as mkdirSync4, readFileSync as readFileSync7 } from "node:fs";
+import { existsSync as existsSync5, mkdirSync as mkdirSync4, readFileSync as readFileSync7 } from "node:fs";
 import { join as join6 } from "node:path";
+var BEST = /\S*Error\b|error[:\[]|npm ERR!|fatal:/;
 var KEY = /error|fail|not found|cannot|can't|unknown|missing|denied|refused|invalid|no such|unrecognized|requires?|must|not set|undefined/i;
+var NOISE = /^(?:>|Exit code \d+|Error: Exit code \d+|[✓✔×❯]|PASS\b|FAIL\b|=+)/;
 function keyLine(text2) {
-  const lines = text2.split("\n").map((l) => l.trim()).filter(Boolean);
-  return (lines.find((l) => KEY.test(l)) ?? lines.at(-1) ?? "").slice(0, 300);
+  const lines = text2.split("\n").map((l) => l.trim()).filter((l) => l && !NOISE.test(l));
+  return (lines.find((l) => BEST.test(l)) ?? lines.find((l) => KEY.test(l)) ?? lines.at(-1) ?? "").slice(0, 300);
 }
+function cleanText(root, text2) {
+  let t = text2;
+  for (const [dir, to] of [[root, "."], [process.env.HOME, "~"]]) if (dir && dir.length > 1) t = t.split(dir).join(to);
+  return scrub(t, contextFor(root)).text;
+}
+var cleanCommand = (root, command) => squash(cleanText(root, command)).slice(0, 300);
 var normalise = (s) => s.replace(/"[^"]*"|'[^']*'|`[^`]*`/g, "Q").replace(/\S*\/\S*/g, "P").replace(/\b0x[0-9a-f]+\b|\b[0-9a-f]{7,}\b/gi, "H").replace(/\d+/g, "N").toLowerCase();
 var signature = (program, error) => "f_" + createHash("sha1").update(`${program}
 ${normalise(error)}`).digest("hex").slice(0, 12);
@@ -1205,14 +1249,22 @@ function updateLog(root, fn) {
   ensureMemoryDir(paths);
   mkdirSync4(paths.state, { recursive: true });
   const files = logFiles(root);
-  const file2 = shareFailures(root) ? files.shared : files.local;
   return withLock(
-    `${file2}.lock`,
+    join6(paths.state, "failures.lock"),
     () => {
       const log = readLog(root);
       const value = fn(log);
       tidy(log);
-      atomicWrite(file2, JSON.stringify(scrubDeep(log, contextFor(root)), null, 2) + "\n");
+      const share = shareFailures(root);
+      const mine = {};
+      const team = {};
+      for (const [sig, e] of Object.entries(log)) (share && (e.count >= 2 || e.lessonId) ? team : mine)[sig] = e;
+      const write = (file2, part) => {
+        const text2 = JSON.stringify(scrubDeep(part, contextFor(root)), null, 2) + "\n";
+        if ((existsSync5(file2) ? readFileSync7(file2, "utf8") : void 0) !== text2) atomicWrite(file2, text2);
+      };
+      write(files.local, mine);
+      if (share && (Object.keys(team).length || existsSync5(files.shared))) write(files.shared, team);
       return value;
     },
     800
@@ -1237,14 +1289,10 @@ function bashText(resp) {
   }
   return responseText(resp);
 }
-function exitCodeOf(resp) {
-  if (resp && typeof resp === "object" && !Array.isArray(resp)) {
-    const o = resp;
-    for (const k of ["exitCode", "exit_code", "returncode", "returnCode", "code"]) if (typeof o[k] === "number") return o[k];
-  }
-  const m = /^\s*(?:error:\s*)?exit code:?\s*(\d+)/i.exec(bashText(resp));
+var exitCodeOf = (text2) => {
+  const m = /^\s*(?:error:\s*)?exit code:?\s*(\d+)/i.exec(text2);
   return m ? Number(m[1]) : void 0;
-}
+};
 var commandOf = (p) => {
   const c = p.tool_input?.command;
   return typeof c === "string" ? c : void 0;
@@ -1252,54 +1300,55 @@ var commandOf = (p) => {
 var bashDone = (payload, root) => {
   const resp = payload.tool_response;
   if (resp && typeof resp === "object" && resp.interrupted === true) return;
-  const code = exitCodeOf(resp);
-  return code ? failed(payload, root, bashText(resp), code) : succeeded(payload, root);
+  const text2 = bashText(resp);
+  const code = exitCodeOf(text2);
+  return code ? failed(payload, root, "PostToolUse", text2, code) : succeeded(payload, root);
 };
 var bashFailed = (payload, root) => {
   const err = typeof payload.error === "string" ? payload.error : responseText(payload.error);
-  return failed(payload, root, err, exitCodeOf(err));
+  return failed(payload, root, "PostToolUseFailure", err, exitCodeOf(err));
 };
-function failed(payload, root, errorText, code) {
+function failed(payload, root, event, errorText, code) {
   const command = commandOf(payload);
   if (!command || payload.is_interrupt || code === 130 || code === 143) return;
-  const parsed = parseCommand(command);
-  if (!parsed || INSPECTION.has(parsed.base)) return;
-  const ctx = contextFor(root);
-  const scrubbed = squash(scrub(command, ctx).text).slice(0, 300);
-  const error = keyLine(scrub(errorText, ctx).text);
+  const cleaned = cleanCommand(root, command);
+  const parsed = parseCommand(cleaned, cleanText(root, errorText));
+  if (!parsed || isLookup(parsed, cleaned)) return;
+  const error = keyLine(cleanText(root, errorText));
   const sig = signature(parsed.program, error);
   const sid = payload.session_id ?? "unknown";
   const agent = agentKey(payload.agent_id);
   let out;
-  let note = false;
+  let note = "";
   let count = 1;
   try {
     const rules = load(root).rules;
     const prior = readLog(root)[sig];
     count = (prior?.count ?? 0) + 1;
-    const lessons = select(rules, { tool: "Bash", command }).map((m) => m.rule).filter((r) => r.kind === "lesson");
+    const lessons = select(rules, { tool: "Bash", command }).map((m) => m.rule).filter((r) => r.kind === "lesson" && r.id === prior?.lessonId);
     const linked = !!prior?.lessonId && rules.some((r) => r.id === prior.lessonId && isLive(r));
+    const s = readSession(root, sid);
     if (lessons.length) {
-      out = context("PostToolUse", `never-say-it-twice: a saved lesson applies here: ${lessons.map((l) => l.text).join(" | ")}`);
-    } else if (count >= 2 && !linked && !readSession(root, sid).noted.includes(`${agent}:${sig}`)) {
-      note = true;
+      out = context(event, `never-say-it-twice: a saved lesson applies here: ${lessons.map((l) => l.text).join(" | ")}`);
+    } else if (count >= 2 && !linked && !s.noted.includes(`${s.epoch}:${agent}:${sig}`)) {
+      note = `${s.epoch}:${agent}:${sig}`;
       out = context(
-        "PostToolUse",
-        `never-say-it-twice: \`${scrubbed}\` has failed ${count} times in this project with the same error ("${error}"). When you find the way that works, save it with remember (kind lesson, source failure).`
+        event,
+        `never-say-it-twice: \`${cleaned}\` has failed ${count} times in this project with the same error ("${error}"). When you find the way that works, save it with remember (kind lesson, source failure).`
       );
     }
   } catch {
   }
   try {
-    recordFailure(root, sig, scrubbed, error);
+    recordFailure(root, sig, cleaned, error);
   } catch {
   }
   try {
     updateSession(root, sid, (s) => {
       const list = s.failures[agent] ??= [];
-      list.push({ command: scrubbed, program: parsed.program, base: parsed.base, family: parsed.family, sig, error, regex: parsed.regex, call: s.calls[agent] ?? 0, at: (/* @__PURE__ */ new Date()).toISOString() });
+      list.push({ command: cleaned, sig, error, how: isHowTo(errorText), count, call: s.bashCalls[agent] ?? 0, at: (/* @__PURE__ */ new Date()).toISOString() });
       s.failures[agent] = list.slice(-10);
-      if (note) s.noted.push(`${agent}:${sig}`);
+      if (note) s.noted.push(note);
     });
   } catch {
   }
@@ -1310,33 +1359,42 @@ function succeeded(payload, root) {
   if (!command) return;
   const sid = payload.session_id ?? "unknown";
   const agent = agentKey(payload.agent_id);
+  const cleaned = cleanCommand(root, command);
+  const worked = parseCommand(cleaned);
   const st = readSession(root, sid);
-  const f = [...st.failures[agent] ?? []].reverse().find((x) => !x.resolved);
-  const worked = parseCommand(command);
-  if (!f || !worked) return;
-  const resolve2 = () => {
+  if (!worked || worked.filtered || isLookup(worked, cleaned)) return;
+  const open = (st.failures[agent] ?? []).filter((x) => !x.resolved && parseCommand(x.command)?.family === worked.family);
+  if (!open.length) return;
+  const resolve2 = (done) => {
     try {
       updateSession(root, sid, (s) => {
-        const hit = s.failures[agent]?.find((x) => x.sig === f.sig && x.at === f.at);
-        if (hit) hit.resolved = true;
+        for (const x of s.failures[agent] ?? []) if (done.some((d) => d.sig === x.sig && d.at === x.at)) x.resolved = true;
       });
     } catch {
     }
   };
-  const scrubbed = squash(scrub(command, contextFor(root)).text).slice(0, 300);
-  if (scrubbed === f.command) return resolve2();
-  const near = (st.calls[agent] ?? 0) - f.call <= WINDOW;
-  if (!near || worked.family !== f.family || isTypo(f.base, worked.base) || isTransient(f.error)) return;
+  const same = open.filter((x) => x.command === cleaned);
+  if (same.length) return resolve2(same);
+  const near = open.filter((x) => (st.bashCalls[agent] ?? 0) - x.call <= WINDOW);
+  const f = near.at(-1);
+  if (!f) return;
+  if (new Set(near.map((x) => x.command)).size > 1) return resolve2(open);
+  const failedCmd = parseCommand(f.command, f.error);
+  if (!failedCmd || isTypo(failedCmd.base, worked.base) || isTransient(f.error)) return;
+  const overlap = !!failedCmd.regex && new RegExp(failedCmd.regex).test(cleaned);
+  if (!f.how && (f.count < 2 || overlap)) return;
+  const regex = failedCmd.regex && overlap ? distinguish(failedCmd.regex, cleaned) : failedCmd.regex;
   let known = false;
   try {
     known = select(load(root).rules, { tool: "Bash", command: f.command }).some((m) => m.rule.kind === "lesson");
   } catch {
   }
-  resolve2();
+  resolve2(open);
   if (known) return;
+  const extra = `${regex ? `, commands ${JSON.stringify([regex])}` : ""}${worked.script ? `, anchors ${JSON.stringify([`package.json#scripts.${worked.script}`])}` : ""}`;
   return context(
     "PostToolUse",
-    `never-say-it-twice: earlier \`${f.command}\` failed ("${f.error}") and \`${scrubbed}\` worked. If this shows how this project really works (not a typo, a one-off, or a code bug you fixed), save it: remember with kind "lesson", source "failure", failure_command "${f.command}", commands ${JSON.stringify([f.regex])}, text like "Run \`${scrubbed}\`; \`${f.command}\` fails here", why = the error. Otherwise ignore this.`
+    `never-say-it-twice: earlier \`${f.command}\` failed ("${f.error}") and \`${cleaned}\` worked. If this shows how this project really works (not a typo, a one-off, or a code bug you fixed), save it: remember with kind "lesson", source "failure", failure_command "${f.command}"${extra}, text like "Run \`${cleaned}\`; \`${f.command}\` fails here", why = the error. Otherwise ignore this.`
   );
 }
 
@@ -1517,6 +1575,7 @@ var remember = {
       source: { type: "string", enum: ["user", "claude", "failure"], description: "user = the user said it (default); claude = you inferred it; failure = learned from a failed command (kind defaults to lesson)." },
       failure_command: { type: "string", description: "For source failure: the command that failed, as given in the hint." },
       kind: { type: "string", enum: KINDS },
+      anchors: { type: "array", items: { type: "string" }, description: "Things whose disappearance makes the rule stale, e.g. package.json#scripts.test:unit ." },
       ...SCOPE_PROPS,
       replaces: { type: "array", items: { type: "string" }, description: "Ids of older rules this one replaces." }
     },
@@ -1538,6 +1597,7 @@ var remember = {
     if (topics.length) scope.topics = topics;
     const expires = parseExpiry(args.expires, root);
     const replaces = strList(args.replaces, "replaces") ?? [];
+    const anchors = strList(args.anchors, "anchors");
     const res = mutate(root, (rules) => {
       const now = (/* @__PURE__ */ new Date()).toISOString();
       const same = rules.find((r) => r.status === "active" && norm(r.text) === norm(textIn));
@@ -1548,6 +1608,7 @@ var remember = {
         if (commands) same.scope.commands = commands;
         if (givenTopics) same.scope.topics = givenTopics;
         if (expires) same.expires = expires;
+        if (anchors) same.anchors = anchors;
         return { rules, value: { id: same.id, updated: true, replaced: [], unknown: [] } };
       }
       const id = newId();
@@ -1568,6 +1629,7 @@ var remember = {
         when: now,
         kind,
         scope,
+        ...anchors ? { anchors } : {},
         ...expires ? { expires } : {},
         status: "active",
         ...replaced.length ? { supersedes: replaced } : {}
@@ -1592,7 +1654,7 @@ var remember = {
 };
 function linkFailure(root, lesson, failureCommand) {
   try {
-    const wanted = failureCommand && squash(scrub(failureCommand, contextFor(root)).text).slice(0, 300);
+    const wanted = failureCommand && cleanCommand(root, failureCommand);
     const regexes = (lesson.scope.commands ?? []).flatMap((c) => {
       try {
         return [new RegExp(c)];
@@ -1601,7 +1663,10 @@ function linkFailure(root, lesson, failureCommand) {
       }
     });
     updateLog(root, (log) => {
-      for (const e of Object.values(log)) if (e.command === wanted || regexes.some((re) => re.test(e.command))) e.lessonId = lesson.id;
+      const latest = (es) => es.sort(([, a], [, b]) => a.lastAt < b.lastAt ? 1 : -1)[0]?.[1];
+      const all = Object.entries(log);
+      const hit = latest(all.filter(([, e]) => e.command === wanted)) ?? latest(all.filter(([, e]) => regexes.some((re) => re.test(e.command))));
+      if (hit) hit.lessonId = lesson.id;
     });
   } catch {
   }
