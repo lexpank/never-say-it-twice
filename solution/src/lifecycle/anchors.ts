@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { normPath, pathsIn } from "../recall/glob.ts";
 import { relInside } from "../store/paths.ts";
+import { CLAUSE, FORBID } from "../enforce/match.ts";
 import { hasGit, lsFiles, newG } from "./git.ts";
 
 /** The fixed folder or file of a glob: "src/pages/checkout/**" -> "src/pages/checkout"; "" when there is none. */
@@ -46,6 +47,13 @@ export function existingAnchors(root: string, list: string[]): string[] {
 
 /** What a new rule points at: its scope folders, and file paths written in its text, if they exist now. */
 export function deriveAnchors(root: string, text: string, paths: string[] | undefined, extra: string[] = []): string[] {
-  const words = pathsIn(text).filter((p) => !/[*?{[]/.test(p));
+  // a name only in a forbid clause that is no edit ("never ./deploy.sh") is what the rule keeps away from, not what it stands on
+  let kept = text;
+  for (const m of [...text.matchAll(FORBID)].reverse()) {
+    const at = m.index + m[0].length;
+    const clause = CLAUSE.exec(text.slice(at))![0];
+    if (!/\b(?:edit|touch|modify|change|write|commit|delete|remove|add|overwrite|rename)\b/i.test(clause)) kept = kept.slice(0, at) + kept.slice(at + clause.length);
+  }
+  const words = pathsIn(text).filter((p) => !/[*?{[]/.test(p) && (kept === text || pathsIn(kept).includes(p)));
   return existingAnchors(root, [...extra, ...(paths ?? []).map(fixedPrefix).filter(Boolean), ...words]);
 }

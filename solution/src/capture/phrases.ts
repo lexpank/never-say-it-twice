@@ -28,6 +28,7 @@ const STRONG: RegExp[] = [
   /\b(?:we|i) (?:prefer|want you to)\b/i,
   /\b(?:use|run|prefer)\b[^.?!]{1,40}\binstead of\b/i,
   /\b(?:is|are) (?:off[- ]limits|frozen|deprecated)\b/i,
+  /^\s*(?:put|keep|place|store)\b.{1,40}\b(?:in|under|inside)\s+\S*[/.]\S*/i,
 ];
 
 // Habits stated as facts. HABIT: a rule when the message is also a short statement (no question, no task request). HABIT_STRICT: only next to a normative word.

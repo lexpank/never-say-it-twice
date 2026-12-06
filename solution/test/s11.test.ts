@@ -136,3 +136,19 @@ test("S11 U9b PostToolUse still notes what ran when PreToolUse found nothing to 
   run("pre-tool-use", { hook_event_name: "PreToolUse", ...n });
   assert.equal(readSession(root, "q").pending["t2"]?.ran?.length, 1);
 });
+
+test("S11 U10 no anchor from a name that only a forbid clause holds", async () => {
+  const { deriveAnchors } = await import("../src/lifecycle/anchors.ts");
+  const root = tempProject();
+  writeFileSync(join(root, "deploy.sh"), "");
+  writeFileSync(join(root, "build.sh"), "");
+  assert.deepEqual(deriveAnchors(root, "Never ./deploy.sh by hand", undefined), []);
+  assert.deepEqual(deriveAnchors(root, "Use build.sh, never deploy.sh", undefined), ["build.sh"]);
+  assert.deepEqual(deriveAnchors(root, "Never ./deploy.sh by hand", undefined, ["deploy.sh"]), ["deploy.sh"]);
+});
+
+test("S11 U10 an imperative placement rule is strong", async () => {
+  const { detect } = await import("../src/capture/phrases.ts");
+  assert.equal(detect("Put new components in src/components/"), "strong");
+  assert.notEqual(detect("put it in the fridge"), "strong");
+});

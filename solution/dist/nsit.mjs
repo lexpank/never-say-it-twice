@@ -1130,6 +1130,171 @@ function countSurfaced(root, ids) {
 import { existsSync as existsSync6, readFileSync as readFileSync8 } from "node:fs";
 import { join as join7 } from "node:path";
 
+// src/enforce/match.ts
+var EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+var FORBID = /\b(?:not|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
+var CLAUSE = /^(?:`[^`]*`|(?! [-–—] |[—–]|: |\()[^.;,\n`]|\.(?=\S))*/;
+var regex = (p) => {
+  try {
+    return new RegExp(p);
+  } catch {
+    return /(?!)/;
+  }
+};
+var inverted = (clause) => /^\s*(?:ever\s+)?(?:forget|skip|miss|omit)\b/i.test(clause) || /\b(?:without|outside|other than|unless|except)\b/i.test(clause);
+function forbiddenCommands(text3, commands) {
+  return commands.filter((p) => {
+    const re = regex(p);
+    return [...text3.matchAll(FORBID)].some((m2) => {
+      const from = m2.index + m2[0].length;
+      const clause = CLAUSE.exec(text3.slice(from))[0];
+      return !inverted(clause) && re.test(clause.trim()) && !re.test(text3.slice(0, from) + text3.slice(from + clause.length));
+    });
+  });
+}
+function matchOf(r) {
+  const e = r.enforce?.match;
+  if (e) return e.paths && !e.tools ? { ...e, tools: EDIT_TOOLS } : e;
+  const s = r.scope;
+  if (r.kind === "constraint" && s.paths?.length) return { tools: EDIT_TOOLS, paths: s.paths };
+  const commands = r.kind === "lesson" ? s.commands : s.commands && forbiddenCommands(r.text, s.commands);
+  return commands?.length ? { commands } : void 0;
+}
+function segments(cmd2) {
+  const segs = [];
+  let words3 = [];
+  let writes = [];
+  let cur = "";
+  let has = false;
+  let quoted = false;
+  let next;
+  const heredocs = [];
+  const word = () => {
+    if (!has) return;
+    const w = { s: cur, q: quoted };
+    cur = "";
+    has = quoted = false;
+    if (next === "write") {
+      if (!w.s.startsWith("&")) writes.push(w.s);
+    } else if (next === "delim") heredocs.push(w.s);
+    else if (!next) words3.push(w);
+    next = void 0;
+  };
+  const seg = () => {
+    word();
+    next = void 0;
+    if (words3.length || writes.length) segs.push({ words: words3, writes });
+    words3 = [];
+    writes = [];
+  };
+  for (let i = 0; i < cmd2.length; i++) {
+    const c = cmd2[i];
+    if (c === "\\") {
+      if (cmd2[i + 1] !== "\n") {
+        cur += cmd2[i + 1] ?? "";
+        has = true;
+      }
+      i++;
+    } else if (c === "'" || c === '"') {
+      let j = i + 1;
+      while (j < cmd2.length && cmd2[j] !== c) j += c === '"' && cmd2[j] === "\\" ? 2 : 1;
+      cur += cmd2.slice(i + 1, j);
+      has = quoted = true;
+      i = j;
+    } else if (c === "\n") {
+      seg();
+      for (const d of heredocs.splice(0)) {
+        for (; ; ) {
+          const e = cmd2.indexOf("\n", i + 1);
+          const line = cmd2.slice(i + 1, e < 0 ? cmd2.length : e);
+          i = e < 0 ? cmd2.length : e;
+          if (e < 0 || line.trim() === d) break;
+        }
+      }
+    } else if (/\s/.test(c)) word();
+    else if (c === "#" && !has) {
+      while (i + 1 < cmd2.length && cmd2[i + 1] !== "\n") i++;
+    } else if (c === ";" || c === "(" || c === ")" || c === "`") seg();
+    else if (c === "&" && cmd2[i + 1] !== ">") {
+      if (cmd2[i + 1] === "&") i++;
+      seg();
+    } else if (c === "|") {
+      if (cmd2[i + 1] === "|") i++;
+      seg();
+    } else if (c === "$" && cmd2[i + 1] === "(") {
+      seg();
+      i++;
+    } else if (c === ">" || c === "<" || c === "&") {
+      if (has && !quoted && /^\d+$/.test(cur)) has = false;
+      word();
+      if (c === "<" && cmd2[i + 1] === "<") {
+        const here = cmd2[i + 2] !== "<";
+        i += here ? 1 : 2;
+        if (here && cmd2[i + 1] === "-") i++;
+        next = here ? "delim" : "drop";
+      } else if (c === "<") next = "drop";
+      else {
+        while (cmd2[i + 1] === ">" || cmd2[i + 1] === "|") i++;
+        if (cmd2[i + 1] === "&") i++;
+        else next = "write";
+      }
+    } else {
+      cur += c;
+      has = true;
+    }
+  }
+  seg();
+  return segs;
+}
+var WRAPPER = /^(?:\w+=.*|env|sudo|time|nohup|exec|command|npx|bunx|pnpx|xargs|nice|then|do|else|!|bash|sh|zsh|node|python3?|ruby|perl|deno|bun)$/;
+function commandStarts(words3) {
+  const out = [0];
+  for (let i = 0; i < words3.length && !words3[i].q && (WRAPPER.test(words3[i].s) || words3[i].s.startsWith("-")); i++) out.push(i + 1);
+  return out;
+}
+var text = (words3) => words3.map((w) => w.q ? '""' : w.s).join(" ");
+function writeTargets(seg) {
+  const i = commandStarts(seg.words).at(-1);
+  const name = seg.words[i]?.s.replace(/^.*\//, "");
+  const args = seg.words.slice(i + 1).map((w) => w.s);
+  const files = args.filter((a) => !a.startsWith("-"));
+  const sub = files[0];
+  let out = [];
+  if (name && /^(rm|rmdir|truncate|shred|tee|mv)$/.test(name)) out = files;
+  else if (name === "cp") out = files.slice(-1);
+  else if ((name === "sed" || name === "perl") && args.some((a) => /^-\w*i|^--in-place/.test(a))) out = files;
+  else if (name === "git" && sub === "checkout") out = args.includes("--") ? args.slice(args.indexOf("--") + 1) : [];
+  else if (name === "git" && (sub === "add" || sub === "commit")) out = files.slice(1);
+  else if (name === "git" && (sub === "restore" || sub === "rm" || sub === "clean")) out = files.slice(1);
+  return [...out, ...seg.writes];
+}
+function projectPath(t, root) {
+  const p = t.replace(/^\$\{?(?:PWD|CLAUDE_PROJECT_DIR)\}?\//, "");
+  return p.startsWith("/") ? root ? relativeTo(root, p) : void 0 : normPath(p);
+}
+function hits(r, a) {
+  const m2 = matchOf(r);
+  if (!m2) return false;
+  if (a.tool === "Bash") {
+    const segs = segments(a.command ?? "");
+    if (m2.commands?.some((p) => {
+      const re = regex(p);
+      return segs.some((s) => commandStarts(s.words).some((i) => {
+        const w = s.words.slice(i);
+        const bare = w[0] && !w[0].q ? [{ ...w[0], s: w[0].s.replace(/^.*\//, "") }, ...w.slice(1)] : w;
+        return [w, bare].some((x) => re.exec(text(x))?.index === 0);
+      }));
+    })) return true;
+    return !!m2.paths && segs.some((s) => writeTargets(s).some((t) => {
+      const p = projectPath(t, a.root);
+      return !!p && tokenMatchesAny(p, m2.paths);
+    }));
+  }
+  if (!m2.tools && !m2.paths) return false;
+  if (m2.tools && !m2.tools.some((t) => t.toLowerCase() === a.tool.toLowerCase())) return false;
+  return m2.paths ? !!a.path && tokenMatchesAny(normPath(a.path), m2.paths) : true;
+}
+
 // src/lifecycle/git.ts
 import { spawnSync } from "node:child_process";
 var newG = (root, budgetMs = 1e3) => ({ root, deadline: Date.now() + budgetMs });
@@ -1261,7 +1426,13 @@ function existingAnchors(root, list) {
   return [...new Set(list)].filter((a) => anchorMissing(root, a) === false && kept(a));
 }
 function deriveAnchors(root, text3, paths, extra = []) {
-  const words3 = pathsIn(text3).filter((p) => !/[*?{[]/.test(p));
+  let kept = text3;
+  for (const m2 of [...text3.matchAll(FORBID)].reverse()) {
+    const at2 = m2.index + m2[0].length;
+    const clause = CLAUSE.exec(text3.slice(at2))[0];
+    if (!/\b(?:edit|touch|modify|change|write|commit|delete|remove|add|overwrite|rename)\b/i.test(clause)) kept = kept.slice(0, at2) + kept.slice(at2 + clause.length);
+  }
+  const words3 = pathsIn(text3).filter((p) => !/[*?{[]/.test(p) && (kept === text3 || pathsIn(kept).includes(p)));
   return existingAnchors(root, [...extra, ...(paths ?? []).map(fixedPrefix).filter(Boolean), ...words3]);
 }
 
@@ -1848,7 +2019,8 @@ var STRONG = [
   /\bstop (?:doing|using|adding|running|creating)\b/i,
   /\b(?:we|i) (?:prefer|want you to)\b/i,
   /\b(?:use|run|prefer)\b[^.?!]{1,40}\binstead of\b/i,
-  /\b(?:is|are) (?:off[- ]limits|frozen|deprecated)\b/i
+  /\b(?:is|are) (?:off[- ]limits|frozen|deprecated)\b/i,
+  /^\s*(?:put|keep|place|store)\b.{1,40}\b(?:in|under|inside)\s+\S*[/.]\S*/i
 ];
 var HABIT = [
   /\bwe (?:use|run|deploy|ship|target|write)\b/i,
@@ -1905,173 +2077,6 @@ function snippet(prompt, max = 200) {
 import { createHash as createHash3 } from "node:crypto";
 import { statSync as statSync7 } from "node:fs";
 import { join as join10 } from "node:path";
-
-// src/enforce/match.ts
-var EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
-var FORBID = /\b(?:not|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
-var CLAUSE = /^(?:`[^`]*`|(?! [-–—] |[—–]|: |\()[^.;,\n`]|\.(?=\S))*/;
-var regex = (p) => {
-  try {
-    return new RegExp(p);
-  } catch {
-    return /(?!)/;
-  }
-};
-var inverted = (clause) => /^\s*(?:ever\s+)?(?:forget|skip|miss|omit)\b/i.test(clause) || /\b(?:without|outside|other than|unless|except)\b/i.test(clause);
-function forbiddenCommands(text3, commands) {
-  return commands.filter((p) => {
-    const re = regex(p);
-    return [...text3.matchAll(FORBID)].some((m2) => {
-      const from = m2.index + m2[0].length;
-      const clause = CLAUSE.exec(text3.slice(from))[0];
-      return !inverted(clause) && re.test(clause.trim()) && !re.test(text3.slice(0, from) + text3.slice(from + clause.length));
-    });
-  });
-}
-function matchOf(r) {
-  const e = r.enforce?.match;
-  if (e) return e.paths && !e.tools ? { ...e, tools: EDIT_TOOLS } : e;
-  const s = r.scope;
-  if (r.kind === "constraint" && s.paths?.length) return { tools: EDIT_TOOLS, paths: s.paths };
-  const commands = r.kind === "lesson" ? s.commands : s.commands && forbiddenCommands(r.text, s.commands);
-  return commands?.length ? { commands } : void 0;
-}
-function segments(cmd2) {
-  const segs = [];
-  let words3 = [];
-  let writes = [];
-  let cur = "";
-  let has = false;
-  let quoted = false;
-  let next;
-  const heredocs = [];
-  const word = () => {
-    if (!has) return;
-    const w = { s: cur, q: quoted };
-    cur = "";
-    has = quoted = false;
-    if (next === "write") {
-      if (!w.s.startsWith("&")) writes.push(w.s);
-    } else if (next === "delim") heredocs.push(w.s);
-    else if (!next) words3.push(w);
-    next = void 0;
-  };
-  const seg = () => {
-    word();
-    next = void 0;
-    if (words3.length || writes.length) segs.push({ words: words3, writes });
-    words3 = [];
-    writes = [];
-  };
-  for (let i = 0; i < cmd2.length; i++) {
-    const c = cmd2[i];
-    if (c === "\\") {
-      if (cmd2[i + 1] !== "\n") {
-        cur += cmd2[i + 1] ?? "";
-        has = true;
-      }
-      i++;
-    } else if (c === "'" || c === '"') {
-      let j = i + 1;
-      while (j < cmd2.length && cmd2[j] !== c) j += c === '"' && cmd2[j] === "\\" ? 2 : 1;
-      cur += cmd2.slice(i + 1, j);
-      has = quoted = true;
-      i = j;
-    } else if (c === "\n") {
-      seg();
-      for (const d of heredocs.splice(0)) {
-        for (; ; ) {
-          const e = cmd2.indexOf("\n", i + 1);
-          const line = cmd2.slice(i + 1, e < 0 ? cmd2.length : e);
-          i = e < 0 ? cmd2.length : e;
-          if (e < 0 || line.trim() === d) break;
-        }
-      }
-    } else if (/\s/.test(c)) word();
-    else if (c === "#" && !has) {
-      while (i + 1 < cmd2.length && cmd2[i + 1] !== "\n") i++;
-    } else if (c === ";" || c === "(" || c === ")" || c === "`") seg();
-    else if (c === "&" && cmd2[i + 1] !== ">") {
-      if (cmd2[i + 1] === "&") i++;
-      seg();
-    } else if (c === "|") {
-      if (cmd2[i + 1] === "|") i++;
-      seg();
-    } else if (c === "$" && cmd2[i + 1] === "(") {
-      seg();
-      i++;
-    } else if (c === ">" || c === "<" || c === "&") {
-      if (has && !quoted && /^\d+$/.test(cur)) has = false;
-      word();
-      if (c === "<" && cmd2[i + 1] === "<") {
-        const here = cmd2[i + 2] !== "<";
-        i += here ? 1 : 2;
-        if (here && cmd2[i + 1] === "-") i++;
-        next = here ? "delim" : "drop";
-      } else if (c === "<") next = "drop";
-      else {
-        while (cmd2[i + 1] === ">" || cmd2[i + 1] === "|") i++;
-        if (cmd2[i + 1] === "&") i++;
-        else next = "write";
-      }
-    } else {
-      cur += c;
-      has = true;
-    }
-  }
-  seg();
-  return segs;
-}
-var WRAPPER = /^(?:\w+=.*|env|sudo|time|nohup|exec|command|npx|bunx|pnpx|xargs|nice|then|do|else|!|bash|sh|zsh|node|python3?|ruby|perl|deno|bun)$/;
-function commandStarts(words3) {
-  const out = [0];
-  for (let i = 0; i < words3.length && !words3[i].q && (WRAPPER.test(words3[i].s) || words3[i].s.startsWith("-")); i++) out.push(i + 1);
-  return out;
-}
-var text = (words3) => words3.map((w) => w.q ? '""' : w.s).join(" ");
-function writeTargets(seg) {
-  const i = commandStarts(seg.words).at(-1);
-  const name = seg.words[i]?.s.replace(/^.*\//, "");
-  const args = seg.words.slice(i + 1).map((w) => w.s);
-  const files = args.filter((a) => !a.startsWith("-"));
-  const sub = files[0];
-  let out = [];
-  if (name && /^(rm|rmdir|truncate|shred|tee|mv)$/.test(name)) out = files;
-  else if (name === "cp") out = files.slice(-1);
-  else if ((name === "sed" || name === "perl") && args.some((a) => /^-\w*i|^--in-place/.test(a))) out = files;
-  else if (name === "git" && sub === "checkout") out = args.includes("--") ? args.slice(args.indexOf("--") + 1) : [];
-  else if (name === "git" && (sub === "add" || sub === "commit")) out = files.slice(1);
-  else if (name === "git" && (sub === "restore" || sub === "rm" || sub === "clean")) out = files.slice(1);
-  return [...out, ...seg.writes];
-}
-function projectPath(t, root) {
-  const p = t.replace(/^\$\{?(?:PWD|CLAUDE_PROJECT_DIR)\}?\//, "");
-  return p.startsWith("/") ? root ? relativeTo(root, p) : void 0 : normPath(p);
-}
-function hits(r, a) {
-  const m2 = matchOf(r);
-  if (!m2) return false;
-  if (a.tool === "Bash") {
-    const segs = segments(a.command ?? "");
-    if (m2.commands?.some((p) => {
-      const re = regex(p);
-      return segs.some((s) => commandStarts(s.words).some((i) => {
-        const w = s.words.slice(i);
-        const bare = w[0] && !w[0].q ? [{ ...w[0], s: w[0].s.replace(/^.*\//, "") }, ...w.slice(1)] : w;
-        return [w, bare].some((x) => re.exec(text(x))?.index === 0);
-      }));
-    })) return true;
-    return !!m2.paths && segs.some((s) => writeTargets(s).some((t) => {
-      const p = projectPath(t, a.root);
-      return !!p && tokenMatchesAny(p, m2.paths);
-    }));
-  }
-  if (!m2.tools && !m2.paths) return false;
-  if (m2.tools && !m2.tools.some((t) => t.toLowerCase() === a.tool.toLowerCase())) return false;
-  return m2.paths ? !!a.path && tokenMatchesAny(normPath(a.path), m2.paths) : true;
-}
-
-// src/enforce/mdrules.ts
 var PROGRAMS = "npm yarn pnpm bun npx pip pip3 pipenv poetry uv conda jest vitest mocha pytest docker podman docker-compose make cargo go gradle mvn".split(" ").filter((w) => w !== "go" && w !== "make");
 var KNOWN = /* @__PURE__ */ new Set([...PROGRAMS, ..."git make go rm sudo kubectl terraform helm node python python3 ruby deno bash sh".split(" ")]);
 var isCommand = (t) => KNOWN.has(t.split(/\s/)[0]) || /^\.{0,2}\//.test(t) || /\s/.test(t) || /^[\w-]+\.(?:sh|py|rb|pl|js|mjs)$/.test(t);
