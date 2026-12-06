@@ -3653,7 +3653,9 @@ var updateRule = {
     let ended = "";
     let cleared = status === "active" || status === "retired";
     const res = mutate(root, (rules) => {
-      const r = rules.find((x) => x.id === id);
+      let r = rules.find((x) => x.id === id);
+      const md = !r && id.startsWith("md_") ? mdRules(root, rules).find((x) => x.id === id) : void 0;
+      if (md) rules.push(r = { ...md });
       if (!r) return { rules, value: null };
       if (status && r.status === "superseded") {
         blocked = true;

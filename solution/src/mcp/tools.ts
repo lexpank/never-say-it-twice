@@ -442,7 +442,9 @@ const updateRule: Tool = {
     let ended = "";
     let cleared = status === "active" || status === "retired";
     const res = mutate(root, (rules) => {
-      const r = rules.find((x) => x.id === id);
+      let r = rules.find((x) => x.id === id);
+      const md = !r && id.startsWith("md_") ? mdRules(root, rules).find((x) => x.id === id) : undefined;
+      if (md) rules.push((r = { ...md })); // a CLAUDE.md line becomes a stored rule, same id (as when it escalates)
       if (!r) return { rules, value: null };
       if (status && r.status === "superseded") {
         blocked = true; // its replacement is the live rule

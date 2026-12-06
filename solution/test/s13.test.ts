@@ -416,3 +416,12 @@ test("S13 T8 compaction: the briefing comes back and rules shown before are show
     assert.match(read().hookSpecificOutput.additionalContext, /Never edit src\/gen/, `${source}: shown again at the next matching call`);
   }
 });
+
+test("S13 T7 backed_by works on a rule that is only a CLAUDE.md line: it becomes a stored rule", () => {
+  const root = tempProject();
+  const id = pnpm(root);
+  writeFileSync(join(root, "package.json"), "{}");
+  assert.match(call("update_rule", { id, backed_by: "package.json" }, root).text, /^updated \[md_/);
+  assert.equal(load(root).rules[0]!.backedBy, "package.json");
+  assert.equal(mdRules(root, load(root).rules).length, 0, "not derived twice");
+});
