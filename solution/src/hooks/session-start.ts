@@ -8,6 +8,7 @@ import { cleanupSessions, updateSession } from "../state/session.ts";
 import { markShown, ruleBlock } from "./recall.ts";
 import { tool } from "./names.ts";
 import { hint, inClaudeMd, prune } from "../curate/report.ts";
+import { sinceLast } from "../enforce/saves.ts";
 import { report, staleBlock, sweep, type Change } from "../lifecycle/sweep.ts";
 
 const MAX_BRIEF = 12;
@@ -66,7 +67,13 @@ export const sessionStart: Handler = (payload, root) => {
     }
   }
   let tidy = "";
+  let kept: string[] = [];
   if (payload.source !== "compact" && payload.source !== "clear") {
+    try {
+      kept = sinceLast(root);
+    } catch {
+      /* told next time */
+    }
     try {
       tidy = hint(root);
     } catch {
@@ -74,7 +81,7 @@ export const sessionStart: Handler = (payload, root) => {
     }
   }
   const notes = [...rep.claude, ...lost, stale, tidy].filter(Boolean);
-  const finish = (lines: string[]) => ({ ...context("SessionStart", [...lines, ...notes].join("\n")), ...(rep.user.length ? { systemMessage: rep.user.join("\n") } : {}) });
+  const finish = (lines: string[]) => ({ ...context("SessionStart", [...lines, ...notes].join("\n")), ...(rep.user.length + kept.length ? { systemMessage: [...rep.user, ...kept].join("\n") } : {}) });
   if (live.length === 0) {
     // Nothing to brief, but Claude should know there is a memory to feed.
     return finish(

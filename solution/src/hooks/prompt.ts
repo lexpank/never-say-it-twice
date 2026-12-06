@@ -12,6 +12,7 @@ import { words } from "../recall/topics.ts";
 import { mdRules } from "../enforce/mdrules.ts";
 import { matchOf } from "../enforce/match.ts";
 import { countBreaks } from "../enforce/violations.ts";
+import { recordSaves } from "../enforce/saves.ts";
 
 const CORRECTION = /^\s*(no,|stop using\b|don'?t use\b|i (told|said|asked) you|i said|we don'?t|why did you|you (used|ran)|not \w+[,!]? (use|run))|\b(i told you|we said)\b/i;
 
@@ -107,7 +108,7 @@ export const userPromptSubmit: Handler = (payload, root) => {
   } catch {
     /* no correction counted */
   }
-  if (tier || last.signal || last.broken.length || last.ran?.length || last.asked?.length || last.shown?.length || broken.length || askedIds.length) {
+  if (tier || last.signal || last.broken.length || last.ran?.length || last.asked?.length || last.shown?.length || last.denied?.length || last.reminded?.length || last.saved?.length || broken.length || askedIds.length) {
     try {
       updateSession(root, sid, (s) => {
         s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false, broken, asked: askedIds } : { signal: null, captured: false, broken, asked: askedIds };
@@ -124,6 +125,17 @@ export const userPromptSubmit: Handler = (payload, root) => {
   } catch {
     /* not counted */
   }
+  let saved: string[] = [];
+  // Reminded on a Read, and no edit hit the rule by turn end: the reminder was enough.
+  try {
+    const kept = (last.reminded ?? []).filter((id) => !last.ran?.includes(id) && !last.broken.includes(id) && !last.saved?.includes(id));
+    if (kept.length && !store.readOnly) {
+      const rules = [...store.rules, ...mdRules(root, store.rules)];
+      saved = recordSaves(root, sid, rules.filter((r) => kept.includes(r.id) && isLive(r)).map((rule) => ({ rule, how: "reminded" as const })), "read, then left alone");
+    }
+  } catch {
+    /* not counted */
+  }
   if (lines.length) parts.push(lines.join("\n"));
   if (tier === "strong") parts.push(NUDGE);
   let shown: string[] = [];
@@ -132,7 +144,8 @@ export const userPromptSubmit: Handler = (payload, root) => {
     if (rules.length) parts.push(ruleBlock("never-say-it-twice: project rules related to this request:", rules));
     shown = rules.map((r) => r.id);
   }
-  const out = parts.length ? { ...context("UserPromptSubmit", parts.join("\n\n")), ...(lines.length ? { systemMessage: lines.join("\n") } : {}) } : undefined;
+  const user = [...lines, ...saved].join("\n");
+  const out = parts.length ? { ...context("UserPromptSubmit", parts.join("\n\n")), ...(user ? { systemMessage: user } : {}) } : user ? { systemMessage: user } : undefined;
   markShown(root, payload, shown, "talk");
   return out;
 };

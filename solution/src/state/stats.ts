@@ -7,7 +7,10 @@ import { withLock } from "../store/lock.ts";
 import { atomicWrite, ensureMemoryDir } from "../store/store.ts";
 
 export type Violation = { at: string; session: string; action: string };
-export type RuleStats = { surfaced: number; lastSurfaced?: string; violations?: Violation[]; /** the session that saved the rule */ session?: string };
+export type SaveHow = "recommended" | "deny" | "reminded";
+/** A time the rule demonstrably steered Claude. */
+export type Save = { at: string; session: string; how: SaveHow; action: string };
+export type RuleStats = { surfaced: number; lastSurfaced?: string; violations?: Violation[]; /** the last 10 saves */ saves?: Save[]; savesTotal?: number; /** the session that saved the rule */ session?: string };
 export type Stats = Record<string, RuleStats>;
 
 export const violationCount = (s?: RuleStats): number => (s?.violations?.length ?? 0);

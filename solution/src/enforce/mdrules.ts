@@ -80,6 +80,13 @@ const templates = (text: string) =>
     return m && !inverted(CLAUSE.exec(text.slice(m.index + m[0].length))![0]);
   });
 
+/** The programs a line says to use: the words after use/run/prefer/with/via that sit outside every forbid clause. */
+export function recommended(text: string): string[] {
+  let rest = text;
+  for (const m of [...text.matchAll(FORBID)].reverse()) rest = rest.slice(0, m.index + m[0].length) + rest.slice(m.index + m[0].length + CLAUSE.exec(text.slice(m.index + m[0].length))![0].length);
+  return [...rest.matchAll(/\b(?:use|run|prefer|with|via)\s+`?([\w.-]+)/gi)].map((m) => m[1]!);
+}
+
 /** What a line forbids: a template's form, or the generic reading of its forbid clauses. */
 function forbidden(text: string): { commands: string[]; paths: string[]; vcs: boolean; tpl?: boolean } {
   const t = templates(text);
@@ -94,9 +101,7 @@ function forbidden(text: string): { commands: string[]; paths: string[]; vcs: bo
   // a backticked form is the precise one: its bare program word ("npm" in `npm ci`) would ban more than the line says
   const commands = found.filter((c) => ticked.includes(c) || !found.some((t) => ticked.includes(t) && new RegExp(c).test(t)));
   // safety net: the bare program a line says to use is never banned, whatever the wording
-  let rest = text;
-  for (const m of [...text.matchAll(FORBID)].reverse()) rest = rest.slice(0, m.index + m[0].length) + rest.slice(m.index + m[0].length + CLAUSE.exec(text.slice(m.index + m[0].length))![0].length);
-  const use = [...rest.matchAll(/\b(?:use|run|prefer|with|via)\s+`?([\w.-]+)/gi)].map((m) => m[1]!);
+  const use = recommended(text);
   return { commands: commands.filter((c) => !use.some((w) => c === `(?<![\\w-])${esc(w)}(?![\\w-])` || c === bound(esc(w)))), paths, vcs };
 }
 

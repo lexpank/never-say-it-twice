@@ -9,6 +9,7 @@ import { agentKey, countCall, updateSession } from "../state/session.ts";
 import { relativeTo } from "../store/paths.ts";
 import type { Action } from "../enforce/match.ts";
 import { mdRules } from "../enforce/mdrules.ts";
+import { pathRuleIds } from "../enforce/saves.ts";
 import { denyReason, notePending, stickyRules } from "../enforce/violations.ts";
 
 export { relativeTo };
@@ -55,14 +56,24 @@ export const preToolUse: Handler = (payload, root) => {
   const action = situation;
   let reason: string | undefined;
   let passed: string[] = [];
+  let denied: string[] = [];
   let sticky: Rule[] = [];
   try {
-    ({ reason, passed } = denyReason(root, payload, all, action));
+    ({ reason, passed, denied = [] } = denyReason(root, payload, all, action));
     if (!reason) sticky = stickyRules(root, all, action).filter((r) => !passed.includes(r.id)); // a pass was the user's say-so
   } catch {
     /* enforcing is on top of reminding: fall back to the reminder */
   }
-  if (reason) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
+  if (reason) {
+    try {
+      updateSession(root, payload.session_id ?? "unknown", (s) => {
+        s.turn.denied = [...new Set([...(s.turn.denied ?? []), ...denied])].slice(-10);
+      });
+    } catch {
+      /* a save just isn't counted */
+    }
+    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
+  }
   // A rule broken before is shown every time, whatever this context has seen.
   const stickyIds = new Set(sticky.map((r) => r.id));
   const rules = recall(root, payload, all, situation, "action").filter((r) => !stickyIds.has(r.id));
@@ -78,6 +89,7 @@ export const preToolUse: Handler = (payload, root) => {
   try {
     updateSession(root, payload.session_id ?? "unknown", (s) => {
       s.turn.shown = [...new Set([...(s.turn.shown ?? []), ...ids])].slice(-20);
+      if (name === "Read") s.turn.reminded = [...new Set([...(s.turn.reminded ?? []), ...pathRuleIds(rules)])].slice(-10);
     });
   } catch {
     /* an affirmation just counts as before */
@@ -95,5 +107,12 @@ function searchRecall(root: string, payload: Parameters<Handler>[0], tool: strin
   if (!rules.length) return;
   const out = context("PreToolUse", ruleBlock(`never-say-it-twice: project rules for ${dir}:`, rules));
   markShown(root, payload, rules.map((r) => r.id), "action");
+  try {
+    updateSession(root, payload.session_id ?? "unknown", (s) => {
+      s.turn.reminded = [...new Set([...(s.turn.reminded ?? []), ...pathRuleIds(rules)])].slice(-10);
+    });
+  } catch {
+    /* a save just isn't counted */
+  }
   return out;
 }

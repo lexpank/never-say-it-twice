@@ -16,6 +16,8 @@ export type Life = {
   squash: Record<string, boolean>;
   /** The stale list Claude was last told about. */
   staleShown?: string;
+  /** When the user was last told what the rules did (saves and breaks). */
+  summaryAt?: string;
 };
 
 const file = (root: string) => join(memoryPaths(root).state, "lifecycle.json");

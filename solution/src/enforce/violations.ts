@@ -11,6 +11,10 @@ import { inClaudeMd } from "../curate/report.ts";
 import { audit } from "../util/log.ts";
 import { mdRules } from "./mdrules.ts";
 import { hits, type Action } from "./match.ts";
+import { recordSaves, usesRecommended } from "./saves.ts";
+import type { SaveHow } from "../state/stats.ts";
+
+const SAVE_TOOLS = new Set(["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
 const escalates = (r: Rule) => !r.enforce || (r.enforce.mode === "remind" && !r.enforce.lowered);
 
@@ -48,7 +52,7 @@ const origin = (r: Rule) => (r.id.startsWith("md_") ? /written in (\S+:\d+)/.exe
 const worksAs = (r: Rule): string | undefined => [...r.text.matchAll(/`([^`]+)`/g)].map((m) => m[1]!).find((f) => !hits(r, { tool: "Bash", command: f }));
 
 /** Rules this action may not do now, with the reason. When only a pass stands in the way, the pass is used up and its id returned. */
-export function denyReason(root: string, payload: HookPayload, rules: Rule[], a: Action): { reason?: string; passed: string[] } {
+export function denyReason(root: string, payload: HookPayload, rules: Rule[], a: Action): { reason?: string; passed: string[]; denied?: string[] } {
   const blocked = rules.filter((r) => r.enforce?.mode === "block" && isLive(r) && hits(r, a));
   if (!blocked.length) return { passed: [] };
   const sid = payload.session_id ?? "unknown";
@@ -72,7 +76,7 @@ export function denyReason(root: string, payload: HookPayload, rules: Rule[], a:
       return `Blocked by a project rule${n ? ` (broken ${n}× before)` : ""}: ${r.text.replace(/[.\s]+$/, "")}.${r.why ? ` why: ${r.why}` : ""}${works ? ` works: \`${works}\`` : ""} (${r.who}, ${r.when.slice(0, 10)}). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id ${r.id} and their reason.${origin(r) ? ` (from ${origin(r)})` : ""}`;
     })
     .join("\n");
-  return { reason, passed: [] };
+  return { reason, passed: [], denied: denied.map((r) => r.id) };
 }
 
 /** Rules this action matches that were broken before: their reminder comes every time. */
@@ -94,7 +98,9 @@ export function notePending(root: string, payload: HookPayload, rules: Rule[], a
     updateSession(root, payload.session_id ?? "unknown", (s) => {
       const agent = agentKey(payload.agent_id);
       const shown = hit.filter((r) => seenBefore(s, agent, r.id, md)).map((r) => r.id);
-      s.pending[id] = { shown, passed, showing, ran: hit.map((r) => r.id) } satisfies Pending;
+      const rec = a.command ? rules.filter((r) => isLive(r) && usesRecommended(r, a)) : [];
+      const recMd = rec.length ? inClaudeMd(root, rec) : md;
+      s.pending[id] = { shown, passed, showing, ran: hit.map((r) => r.id), ...(rec.length ? { rec: rec.filter((r) => seenBefore(s, agent, r.id, recMd)).map((r) => r.id) } : {}) } satisfies Pending;
       for (const old of Object.keys(s.pending).slice(0, -50)) delete s.pending[old]; // calls that never finished (refused, interrupted)
     });
   } catch {
@@ -161,21 +167,35 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
     const quick = !failed && !!early?.ran && !early.shown.length;
     const store = quick ? undefined : load(root);
     const hit = a && store && !payload.is_interrupt && !store.readOnly ? [...store.rules, ...mdRules(root, store.rules)].filter((r) => isLive(r) && (!failed || r.kind === "lesson") && hits(r, a)) : [];
+    const saves: { id: string; how: SaveHow }[] = [];
     const broken = updateSession(root, sid, (s) => {
       const p = s.pending[id];
       delete s.pending[id];
       const ran = quick ? (payload.is_interrupt ? [] : p?.ran ?? []) : hit.map((r) => r.id);
       if (!failed) s.turn.ran = [...(s.turn.ran ?? []), ...ran.filter((x) => !p?.passed.includes(x))].slice(-10); // a pass was the user's say-so: no blame
+      if (!failed && !payload.is_interrupt && a && SAVE_TOOLS.has(a.tool)) {
+        const done = new Set(s.turn.saved ?? []);
+        const add = (rid: string, how: SaveHow) => void (done.has(rid) || (done.add(rid), saves.push({ id: rid, how })));
+        for (const rid of p?.rec ?? []) add(rid, "recommended");
+        for (const rid of s.turn.denied ?? []) if (!ran.includes(rid)) add(rid, "deny");
+        s.turn.denied = [];
+        s.turn.saved = [...done].slice(-20);
+      }
       if (!p) return [];
       for (const rid of p.showing) (s.delivered[agent] ??= {})[rid] = s.epoch;
       const mine = hit.filter((r) => p.shown.includes(r.id) && !p.passed.includes(r.id) && !s.turn.broken.includes(r.id) && !s.turn.asked?.includes(r.id));
       s.turn.broken.push(...mine.map((r) => r.id));
       return mine;
     });
-    if (!broken.length || !a) return;
+    if (!a) return;
     const action = (a.command ? cleanCommand(root, a.command) : `${a.tool} ${a.path}`).slice(0, 200);
-    const lines = countBreaks(root, sid, broken, action);
-    return { systemMessage: lines.join("\n") };
+    const lines = broken.length ? countBreaks(root, sid, broken, action) : [];
+    if (saves.length) {
+      const store = load(root);
+      const rules = [...store.rules, ...mdRules(root, store.rules)];
+      lines.push(...recordSaves(root, sid, saves.flatMap((x) => rules.filter((r) => r.id === x.id).map((rule) => ({ rule, how: x.how }))), action));
+    }
+    return lines.length ? { systemMessage: lines.join("\n") } : undefined;
   } catch {
     return;
   }

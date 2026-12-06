@@ -1736,14 +1736,177 @@ var TOOL_PREFIX = "mcp__plugin_never-say-it-twice_memory__";
 var tool = (name) => `${TOOL_PREFIX}${name}`;
 var isOwnTool = (name) => typeof name === "string" && name.startsWith(TOOL_PREFIX);
 
+// src/enforce/mdrules.ts
+import { createHash as createHash3 } from "node:crypto";
+import { statSync as statSync7 } from "node:fs";
+import { join as join9 } from "node:path";
+var PROGRAMS = "npm yarn pnpm bun npx pip pip3 pipenv poetry uv conda jest vitest mocha pytest docker podman docker-compose make cargo go gradle mvn".split(" ").filter((w) => w !== "go" && w !== "make");
+var KNOWN = /* @__PURE__ */ new Set([...PROGRAMS, ..."git make go rm sudo kubectl terraform helm node python python3 ruby deno bash sh".split(" ")]);
+var isCommand = (t) => KNOWN.has(t.split(/\s/)[0]) || /^\.{0,2}\//.test(t) || /\s/.test(t) || /^[\w-]+\.(?:sh|bash)$/.test(t);
+var esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+var bound = (e) => e.endsWith("/") ? e + "(?=[\\s`]|$)" : /\w$/.test(e) ? e + "(?![\\w-])" : e;
+function forbiddenPaths(text3) {
+  const out = [];
+  let vcs = true;
+  for (const m2 of text3.matchAll(FORBID)) {
+    const clause = CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0];
+    if (inverted(clause)) continue;
+    const verb = /\b(edit|touch|modify|change|write|delete|remove|add|commit(?: to)?)\s+(?:(?:the|any|anything|files?|code|in|inside|under|within|to|of|this|that)\s+){0,3}(?=`[^`\s]+`|[\w@.~-]+\/|[\w-]+\.[a-z0-9]{1,5}\b)/i.exec(clause);
+    if (!verb) continue;
+    if (!/^(?:add|commit)/i.test(verb[1])) vcs = false;
+    for (const t of clause.slice(verb.index + verb[0].length).match(/`[^`\s]+`|[\w@.~-]+\/[\w@.~\-/*]*|[\w-]+\.[a-z0-9]{1,5}\b/g) ?? []) {
+      const p = t.replace(/`/g, "");
+      if (!p.includes("/") && !/\.\w{1,5}$/.test(p)) continue;
+      if (/[*?{]/.test(p)) out.push(p);
+      else if (p.endsWith("/")) out.push(p.slice(0, -1), p + "**");
+      else if (!/\.\w{1,5}$/.test(p)) out.push(p, p + "/**");
+      else out.push(p);
+    }
+  }
+  return { paths: out, vcs: vcs && out.length > 0 };
+}
+var STOP2 = new Set("with for in on to when unless because and or but use we it this that the a an".split(" "));
+function programForms(text3) {
+  const out = /* @__PURE__ */ new Set();
+  for (const m2 of text3.matchAll(FORBID)) {
+    const clause = CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0];
+    for (const w of PROGRAMS) {
+      const at2 = new RegExp(`(?<![\\w-])${esc(w)}(?![\\w-])((?:\\s+[a-z][\\w:-]*)*)`).exec(clause);
+      if (!at2) continue;
+      const rest = [];
+      const plain = at2[1].trim().split(/\s+/).filter(Boolean);
+      for (const x of plain) if (!STOP2.has(x) && rest.length < 3) rest.push(x);
+      else break;
+      if (rest.length === plain.length && /^\s+-/.test(clause.slice(at2.index + at2[0].length))) continue;
+      out.add(`(?<![\\w-])${[w, ...rest].map(esc).join("\\s+")}(?![\\w-])`);
+    }
+  }
+  return [...out];
+}
+var FORCE = String.raw`\b(?:never|don'?t|do not|no)\b.{0,20}\bforce[- ]?push`;
+var PUSH_FLAG = String.raw`git\s+push\b(?=(?:\s+\S+)*\s+(?:-f|--force|--force-with-lease)(?![\w-]))`;
+var TEMPLATES = [
+  { test: /\b(?:never|don'?t|do not)\b.{0,30}(?<!\bforce[- ]?)\bpush\b.{0,30}\b(?:to|into|on)\s+(?:main|master)\b/i, commands: ["git\\s+push(?:\\s+\\S+)*\\s+(?:origin\\s+)?(?:main|master)(?=\\s|$)", "git\\s+push(?:\\s+\\S+)*\\s+\\S*:(?:main|master)(?=\\s|$)"] },
+  // force push to main: one form needing both; no main named: any force push, unless a qualifier ("shared", "protected") says which branches
+  { test: new RegExp(`${FORCE}.{0,30}\\b(?:main|master)\\b`, "i"), commands: [`${PUSH_FLAG}.*\\s(?:\\S*:)?(?:main|master)(?=\\s|$)`] },
+  { test: new RegExp(`^(?!.*\\b(?:main|master|shared|protected|others?)\\b).*${FORCE}`, "i"), commands: ["git\\s+push\\b.*\\s(?:-f|--force|--force-with-lease)(?![\\w-])"] },
+  { test: /\b(?:never|don'?t|do not|no)\s+(?:use\s+|run\s+)?sudo\b(?!\s+(?:needed|required|for|with))/i, commands: ["(?<![\\w-])sudo(?![\\w-])"] },
+  { test: /\b(?:never|don'?t|do not)\b.{0,20}\bcommit\b.{0,20}\.env\b/i, paths: [".env", ".env.{local,production,development,test,staging,prod,dev}", ".env.*.local"] }
+];
+var templates = (text3) => TEMPLATES.filter((x) => {
+  const m2 = x.test.exec(text3);
+  return m2 && !inverted(CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0]);
+});
+function recommended(text3) {
+  let rest = text3;
+  for (const m2 of [...text3.matchAll(FORBID)].reverse()) rest = rest.slice(0, m2.index + m2[0].length) + rest.slice(m2.index + m2[0].length + CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0].length);
+  return [...rest.matchAll(/\b(?:use|run|prefer|with|via)\s+`?([\w.-]+)/gi)].map((m2) => m2[1]);
+}
+function forbidden(text3) {
+  const t = templates(text3);
+  if (t.length) {
+    const paths2 = t.flatMap((x) => x.paths ?? []);
+    return { commands: t.flatMap((x) => x.commands ?? []), paths: paths2, vcs: paths2.length > 0, tpl: true };
+  }
+  const ticked = [...text3.matchAll(/`([^`]+)`/g)].filter((m2) => isCommand(m2[1])).map((m2) => bound(esc(m2[1])));
+  const candidates = [...programForms(text3), ...ticked];
+  const { paths, vcs } = forbiddenPaths(text3);
+  const found = paths.length ? [] : forbiddenCommands(text3, candidates);
+  const commands = found.filter((c) => ticked.includes(c) || !found.some((t2) => ticked.includes(t2) && new RegExp(c).test(t2)));
+  const use = recommended(text3);
+  return { commands: commands.filter((c) => !use.some((w) => c === `(?<![\\w-])${esc(w)}(?![\\w-])` || c === bound(esc(w)))), paths, vcs };
+}
+function derive(root) {
+  const rules = [];
+  for (const l of scan(root).lines) {
+    if (!loadedAtStart(root, l.file)) continue;
+    const text3 = l.part ?? l.text;
+    const { commands, paths, vcs, tpl } = forbidden(text3);
+    if (!commands.length && !paths.length) continue;
+    let when = (/* @__PURE__ */ new Date(0)).toISOString();
+    try {
+      when = statSync7(join9(root, l.file)).mtime.toISOString();
+    } catch {
+    }
+    rules.push({
+      id: "md_" + createHash3("sha1").update(l.file + text3).digest("hex").slice(0, 8),
+      text: text3,
+      why: `written in ${l.file}:${l.line}`,
+      who: "user",
+      when,
+      kind: "constraint",
+      scope: commands.length ? { commands } : { paths },
+      // explicit where the generic reading of the text would not find the form again (a template) or Edit must stay free (commit/add)
+      ...commands.length && tpl ? { enforce: { mode: "remind", match: { commands } } } : !commands.length && vcs ? { enforce: { mode: "remind", match: { paths, tools: [] } } } : {},
+      status: "active"
+    });
+  }
+  return rules;
+}
+function mdRules(root, rules) {
+  try {
+    scan(root);
+    let md = readCache(root).md;
+    if (!md) {
+      md = derive(root);
+      updateCache(root, (c) => {
+        c.md = md;
+      });
+    }
+    const stored = rules.map((r) => ({ id: r.id, status: r.status, p: prep(r.text) }));
+    return md.filter((v) => {
+      const p = prep(v.text);
+      return !stored.some((r) => r.id === v.id || r.status === "active" && compare(p, r.p) === "duplicate");
+    });
+  } catch {
+    return [];
+  }
+}
+
+// src/enforce/saves.ts
+var esc2 = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function usesRecommended(r, a) {
+  if (!a.command || !matchOf(r)?.commands?.length) return false;
+  const progs = recommended(r.text).filter((w) => a.command.includes(w));
+  if (!progs.length || hits(r, a)) return false;
+  const re = progs.map((w) => `(?<![\\w-])${esc2(w)}(?![\\w-])`);
+  return hits({ ...r, enforce: { mode: "remind", match: { commands: re } } }, a);
+}
+function recordSaves(root, sid, saves, action) {
+  if (!saves.length) return [];
+  const at2 = (/* @__PURE__ */ new Date()).toISOString();
+  const lines = [];
+  updateStats(root, (st) => {
+    for (const { rule, how } of saves) {
+      const x = st[rule.id] ??= { surfaced: 0 };
+      if (!x.saves?.some((v) => v.session === sid)) lines.push(`\u{1F6E1} rule kept: ${rule.text} (${how === "recommended" ? "used the recommended tool" : how === "deny" ? "turned away by a block" : "reminded, left it alone"})`);
+      x.saves = [...x.saves ?? [], { at: at2, session: sid, how, action }].slice(-10);
+      x.savesTotal = (x.savesTotal ?? 0) + 1;
+    }
+  });
+  return lines;
+}
+var pathRuleIds = (rules) => rules.filter((r) => matchOf(r)?.paths?.length).map((r) => r.id);
+function sinceLast(root) {
+  const life = readLife(root);
+  const from = life.summaryAt ?? "";
+  const all = Object.values(readStats(root));
+  const saves = all.reduce((n2, x) => n2 + (x.saves ?? []).filter((v) => v.at > from).length, 0);
+  const breaks = all.reduce((n2, x) => n2 + (x.violations ?? []).filter((v) => v.at > from).length, 0);
+  if (!saves && !breaks) return [];
+  writeLife2(root, { ...life, summaryAt: (/* @__PURE__ */ new Date()).toISOString() });
+  const n = (k, w) => `${k} ${w}${k === 1 ? "" : "s"}`;
+  return [`\u{1F6E1} last session: ${[saves ? n(saves, "save") : "", breaks ? n(breaks, "break") : ""].filter(Boolean).join(", ")}`];
+}
+
 // src/lifecycle/sweep.ts
 import { existsSync as existsSync8, readdirSync as readdirSync4 } from "node:fs";
-import { join as join9 } from "node:path";
+import { join as join10 } from "node:path";
 var hasWild = (p) => /[*?{[]/.test(p);
 function walk(root, dir = "", depth = 0, out = []) {
   if (depth > 6 || out.length > 2e4) return out;
   try {
-    for (const e of readdirSync4(join9(root, dir), { withFileTypes: true })) {
+    for (const e of readdirSync4(join10(root, dir), { withFileTypes: true })) {
       if (e.name === "node_modules" || e.name === ".git") continue;
       const rel = dir ? `${dir}/${e.name}` : e.name;
       if (e.isDirectory()) walk(root, rel, depth + 1, out);
@@ -1761,7 +1924,7 @@ function filesOf(c) {
   return c.files;
 }
 function fileGone(c, path) {
-  if (!hasWild(path)) return !existsSync8(join9(c.root, path));
+  if (!hasWild(path)) return !existsSync8(join10(c.root, path));
   const files = filesOf(c);
   return files ? !files.some((f) => matchesGlob(f, path)) : "unknown";
 }
@@ -1993,14 +2156,19 @@ var sessionStart = (payload, root) => {
     }
   }
   let tidy2 = "";
+  let kept = [];
   if (payload.source !== "compact" && payload.source !== "clear") {
+    try {
+      kept = sinceLast(root);
+    } catch {
+    }
     try {
       tidy2 = hint(root);
     } catch {
     }
   }
   const notes = [...rep.claude, ...lost, stale, tidy2].filter(Boolean);
-  const finish = (lines2) => ({ ...context("SessionStart", [...lines2, ...notes].join("\n")), ...rep.user.length ? { systemMessage: rep.user.join("\n") } : {} });
+  const finish = (lines2) => ({ ...context("SessionStart", [...lines2, ...notes].join("\n")), ...rep.user.length + kept.length ? { systemMessage: [...rep.user, ...kept].join("\n") } : {} });
   if (live2.length === 0) {
     return finish(
       store.rules.length ? [`Project memory (never-say-it-twice) has no active rules. To keep a new lasting rule: ${tool("remember")}.`] : [`Project memory (never-say-it-twice) is on and empty. When the user states a lasting rule, preference or decision, save it with ${tool("remember")}.`]
@@ -2100,130 +2268,6 @@ function snippet(prompt, max = 200) {
   return one.length > max ? one.slice(0, max - 1) + "\u2026" : one;
 }
 
-// src/enforce/mdrules.ts
-import { createHash as createHash3 } from "node:crypto";
-import { statSync as statSync7 } from "node:fs";
-import { join as join10 } from "node:path";
-var PROGRAMS = "npm yarn pnpm bun npx pip pip3 pipenv poetry uv conda jest vitest mocha pytest docker podman docker-compose make cargo go gradle mvn".split(" ").filter((w) => w !== "go" && w !== "make");
-var KNOWN = /* @__PURE__ */ new Set([...PROGRAMS, ..."git make go rm sudo kubectl terraform helm node python python3 ruby deno bash sh".split(" ")]);
-var isCommand = (t) => KNOWN.has(t.split(/\s/)[0]) || /^\.{0,2}\//.test(t) || /\s/.test(t) || /^[\w-]+\.(?:sh|bash)$/.test(t);
-var esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-var bound = (e) => e.endsWith("/") ? e + "(?=[\\s`]|$)" : /\w$/.test(e) ? e + "(?![\\w-])" : e;
-function forbiddenPaths(text3) {
-  const out = [];
-  let vcs = true;
-  for (const m2 of text3.matchAll(FORBID)) {
-    const clause = CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0];
-    if (inverted(clause)) continue;
-    const verb = /\b(edit|touch|modify|change|write|delete|remove|add|commit(?: to)?)\s+(?:(?:the|any|anything|files?|code|in|inside|under|within|to|of|this|that)\s+){0,3}(?=`[^`\s]+`|[\w@.~-]+\/|[\w-]+\.[a-z0-9]{1,5}\b)/i.exec(clause);
-    if (!verb) continue;
-    if (!/^(?:add|commit)/i.test(verb[1])) vcs = false;
-    for (const t of clause.slice(verb.index + verb[0].length).match(/`[^`\s]+`|[\w@.~-]+\/[\w@.~\-/*]*|[\w-]+\.[a-z0-9]{1,5}\b/g) ?? []) {
-      const p = t.replace(/`/g, "");
-      if (!p.includes("/") && !/\.\w{1,5}$/.test(p)) continue;
-      if (/[*?{]/.test(p)) out.push(p);
-      else if (p.endsWith("/")) out.push(p.slice(0, -1), p + "**");
-      else if (!/\.\w{1,5}$/.test(p)) out.push(p, p + "/**");
-      else out.push(p);
-    }
-  }
-  return { paths: out, vcs: vcs && out.length > 0 };
-}
-var STOP2 = new Set("with for in on to when unless because and or but use we it this that the a an".split(" "));
-function programForms(text3) {
-  const out = /* @__PURE__ */ new Set();
-  for (const m2 of text3.matchAll(FORBID)) {
-    const clause = CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0];
-    for (const w of PROGRAMS) {
-      const at2 = new RegExp(`(?<![\\w-])${esc(w)}(?![\\w-])((?:\\s+[a-z][\\w:-]*)*)`).exec(clause);
-      if (!at2) continue;
-      const rest = [];
-      const plain = at2[1].trim().split(/\s+/).filter(Boolean);
-      for (const x of plain) if (!STOP2.has(x) && rest.length < 3) rest.push(x);
-      else break;
-      if (rest.length === plain.length && /^\s+-/.test(clause.slice(at2.index + at2[0].length))) continue;
-      out.add(`(?<![\\w-])${[w, ...rest].map(esc).join("\\s+")}(?![\\w-])`);
-    }
-  }
-  return [...out];
-}
-var FORCE = String.raw`\b(?:never|don'?t|do not|no)\b.{0,20}\bforce[- ]?push`;
-var PUSH_FLAG = String.raw`git\s+push\b(?=(?:\s+\S+)*\s+(?:-f|--force|--force-with-lease)(?![\w-]))`;
-var TEMPLATES = [
-  { test: /\b(?:never|don'?t|do not)\b.{0,30}(?<!\bforce[- ]?)\bpush\b.{0,30}\b(?:to|into|on)\s+(?:main|master)\b/i, commands: ["git\\s+push(?:\\s+\\S+)*\\s+(?:origin\\s+)?(?:main|master)(?=\\s|$)", "git\\s+push(?:\\s+\\S+)*\\s+\\S*:(?:main|master)(?=\\s|$)"] },
-  // force push to main: one form needing both; no main named: any force push, unless a qualifier ("shared", "protected") says which branches
-  { test: new RegExp(`${FORCE}.{0,30}\\b(?:main|master)\\b`, "i"), commands: [`${PUSH_FLAG}.*\\s(?:\\S*:)?(?:main|master)(?=\\s|$)`] },
-  { test: new RegExp(`^(?!.*\\b(?:main|master|shared|protected|others?)\\b).*${FORCE}`, "i"), commands: ["git\\s+push\\b.*\\s(?:-f|--force|--force-with-lease)(?![\\w-])"] },
-  { test: /\b(?:never|don'?t|do not|no)\s+(?:use\s+|run\s+)?sudo\b(?!\s+(?:needed|required|for|with))/i, commands: ["(?<![\\w-])sudo(?![\\w-])"] },
-  { test: /\b(?:never|don'?t|do not)\b.{0,20}\bcommit\b.{0,20}\.env\b/i, paths: [".env", ".env.{local,production,development,test,staging,prod,dev}", ".env.*.local"] }
-];
-var templates = (text3) => TEMPLATES.filter((x) => {
-  const m2 = x.test.exec(text3);
-  return m2 && !inverted(CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0]);
-});
-function forbidden(text3) {
-  const t = templates(text3);
-  if (t.length) {
-    const paths2 = t.flatMap((x) => x.paths ?? []);
-    return { commands: t.flatMap((x) => x.commands ?? []), paths: paths2, vcs: paths2.length > 0, tpl: true };
-  }
-  const ticked = [...text3.matchAll(/`([^`]+)`/g)].filter((m2) => isCommand(m2[1])).map((m2) => bound(esc(m2[1])));
-  const candidates = [...programForms(text3), ...ticked];
-  const { paths, vcs } = forbiddenPaths(text3);
-  const found = paths.length ? [] : forbiddenCommands(text3, candidates);
-  const commands = found.filter((c) => ticked.includes(c) || !found.some((t2) => ticked.includes(t2) && new RegExp(c).test(t2)));
-  let rest = text3;
-  for (const m2 of [...text3.matchAll(FORBID)].reverse()) rest = rest.slice(0, m2.index + m2[0].length) + rest.slice(m2.index + m2[0].length + CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0].length);
-  const use = [...rest.matchAll(/\b(?:use|run|prefer|with|via)\s+`?([\w.-]+)/gi)].map((m2) => m2[1]);
-  return { commands: commands.filter((c) => !use.some((w) => c === `(?<![\\w-])${esc(w)}(?![\\w-])` || c === bound(esc(w)))), paths, vcs };
-}
-function derive(root) {
-  const rules = [];
-  for (const l of scan(root).lines) {
-    if (!loadedAtStart(root, l.file)) continue;
-    const text3 = l.part ?? l.text;
-    const { commands, paths, vcs, tpl } = forbidden(text3);
-    if (!commands.length && !paths.length) continue;
-    let when = (/* @__PURE__ */ new Date(0)).toISOString();
-    try {
-      when = statSync7(join10(root, l.file)).mtime.toISOString();
-    } catch {
-    }
-    rules.push({
-      id: "md_" + createHash3("sha1").update(l.file + text3).digest("hex").slice(0, 8),
-      text: text3,
-      why: `written in ${l.file}:${l.line}`,
-      who: "user",
-      when,
-      kind: "constraint",
-      scope: commands.length ? { commands } : { paths },
-      // explicit where the generic reading of the text would not find the form again (a template) or Edit must stay free (commit/add)
-      ...commands.length && tpl ? { enforce: { mode: "remind", match: { commands } } } : !commands.length && vcs ? { enforce: { mode: "remind", match: { paths, tools: [] } } } : {},
-      status: "active"
-    });
-  }
-  return rules;
-}
-function mdRules(root, rules) {
-  try {
-    scan(root);
-    let md = readCache(root).md;
-    if (!md) {
-      md = derive(root);
-      updateCache(root, (c) => {
-        c.md = md;
-      });
-    }
-    const stored = rules.map((r) => ({ id: r.id, status: r.status, p: prep(r.text) }));
-    return md.filter((v) => {
-      const p = prep(v.text);
-      return !stored.some((r) => r.id === v.id || r.status === "active" && compare(p, r.p) === "duplicate");
-    });
-  } catch {
-    return [];
-  }
-}
-
 // src/learn/failure.ts
 import { createHash as createHash4 } from "node:crypto";
 import { existsSync as existsSync9, mkdirSync as mkdirSync6, readFileSync as readFileSync11 } from "node:fs";
@@ -2278,7 +2322,7 @@ var INSPECTION = /* @__PURE__ */ new Set(["ls", "cat", "which", "test", "[", "gr
 var squash = (command) => command.trim().replace(/\s+/g, " ");
 var TOKEN = /&&|\|\||[;|\n]|(?:[^\s'"&|;]|&(?!&)|'[^']*'|"[^"]*")+/g;
 var FILTERS = /* @__PURE__ */ new Set(["tail", "head", "grep", "less", "more", "wc", "sort", "uniq", "cut", "tee", "awk", "sed", "cat"]);
-var esc2 = (w) => w.replace(/[.*+?^${}()|[\]\\\/-]/g, "\\$&");
+var esc3 = (w) => w.replace(/[.*+?^${}()|[\]\\\/-]/g, "\\$&");
 function chain(command) {
   const out = [[[]]];
   for (const t of command.match(TOKEN) ?? []) {
@@ -2318,7 +2362,7 @@ function parseCommand(command, error = "") {
   if (!pick) return void 0;
   const program = pick.words.join(" ");
   const prefix = `(?:^|&&|\\|\\||[;|\\n])\\s*(?:(?:sudo|time|env|[A-Za-z_]\\w*=(?:'[^']*'|"[^"]*"|\\S*))\\s+)*(?:\\S*\\/)?`;
-  const regex2 = x && prefix + [...pick.lead, ...pick.words].map(esc2).join("\\s+") + "(?=\\s|$)";
+  const regex2 = x && prefix + [...pick.lead, ...pick.words].map(esc3).join("\\s+") + "(?=\\s|$)";
   const script = PACKAGE_MANAGERS.has(pick.base) && pick.words[1] === "run" ? pick.words[2] : void 0;
   return { program, base: pick.base, family: FAMILY.get(pick.base) ?? pick.base, filtered: pick.filtered, ...regex2 ? { regex: regex2 } : {}, ...script ? { script } : {} };
 }
@@ -2327,7 +2371,7 @@ function distinguish(regex2, working) {
   if (!m2) return regex2;
   const next = (working.slice(m2.index + m2[0].length).match(TOKEN) ?? [])[0];
   if (!next || /^(?:&&|\|\||[;|\n])$/.test(next)) return void 0;
-  const out = `${regex2}(?!\\s+${esc2(next)}(?=\\s|$))`;
+  const out = `${regex2}(?!\\s+${esc3(next)}(?=\\s|$))`;
   return new RegExp(out).test(working) ? void 0 : out;
 }
 var isLookup = (p, command) => INSPECTION.has(p.base) || /(?:^|\s)(?:-v|-V|--version|-h|--help)(?:\s|$)/.test(command);
@@ -2430,6 +2474,7 @@ function recordFailure(root, sig, command, error) {
 }
 
 // src/enforce/violations.ts
+var SAVE_TOOLS = /* @__PURE__ */ new Set(["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"]);
 var escalates = (r) => !r.enforce || r.enforce.mode === "remind" && !r.enforce.lowered;
 var BLOCK_AFTER = 2;
 var KEEP = 10;
@@ -2476,7 +2521,7 @@ function denyReason(root, payload, rules, a) {
     const works = r.kind === "lesson" ? worksAs(r) : void 0;
     return `Blocked by a project rule${n ? ` (broken ${n}\xD7 before)` : ""}: ${r.text.replace(/[.\s]+$/, "")}.${r.why ? ` why: ${r.why}` : ""}${works ? ` works: \`${works}\`` : ""} (${r.who}, ${r.when.slice(0, 10)}). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id ${r.id} and their reason.${origin(r) ? ` (from ${origin(r)})` : ""}`;
   }).join("\n");
-  return { reason, passed: [] };
+  return { reason, passed: [], denied: denied.map((r) => r.id) };
 }
 function stickyRules(root, rules, a) {
   const stats = readStats(root);
@@ -2492,7 +2537,9 @@ function notePending(root, payload, rules, a, passed, showing) {
     updateSession(root, payload.session_id ?? "unknown", (s) => {
       const agent = agentKey(payload.agent_id);
       const shown = hit.filter((r) => seenBefore(s, agent, r.id, md)).map((r) => r.id);
-      s.pending[id] = { shown, passed, showing, ran: hit.map((r) => r.id) };
+      const rec = a.command ? rules.filter((r) => isLive(r) && usesRecommended(r, a)) : [];
+      const recMd = rec.length ? inClaudeMd(root, rec) : md;
+      s.pending[id] = { shown, passed, showing, ran: hit.map((r) => r.id), ...rec.length ? { rec: rec.filter((r) => seenBefore(s, agent, r.id, recMd)).map((r) => r.id) } : {} };
       for (const old of Object.keys(s.pending).slice(0, -50)) delete s.pending[old];
     });
   } catch {
@@ -2547,21 +2594,35 @@ function recordViolations(root, payload, failed2 = false) {
     const quick = !failed2 && !!early?.ran && !early.shown.length;
     const store = quick ? void 0 : load(root);
     const hit = a && store && !payload.is_interrupt && !store.readOnly ? [...store.rules, ...mdRules(root, store.rules)].filter((r) => isLive(r) && (!failed2 || r.kind === "lesson") && hits(r, a)) : [];
+    const saves = [];
     const broken = updateSession(root, sid, (s) => {
       const p = s.pending[id];
       delete s.pending[id];
       const ran = quick ? payload.is_interrupt ? [] : p?.ran ?? [] : hit.map((r) => r.id);
       if (!failed2) s.turn.ran = [...s.turn.ran ?? [], ...ran.filter((x) => !p?.passed.includes(x))].slice(-10);
+      if (!failed2 && !payload.is_interrupt && a && SAVE_TOOLS.has(a.tool)) {
+        const done = new Set(s.turn.saved ?? []);
+        const add = (rid, how) => void (done.has(rid) || (done.add(rid), saves.push({ id: rid, how })));
+        for (const rid of p?.rec ?? []) add(rid, "recommended");
+        for (const rid of s.turn.denied ?? []) if (!ran.includes(rid)) add(rid, "deny");
+        s.turn.denied = [];
+        s.turn.saved = [...done].slice(-20);
+      }
       if (!p) return [];
       for (const rid of p.showing) (s.delivered[agent] ??= {})[rid] = s.epoch;
       const mine = hit.filter((r) => p.shown.includes(r.id) && !p.passed.includes(r.id) && !s.turn.broken.includes(r.id) && !s.turn.asked?.includes(r.id));
       s.turn.broken.push(...mine.map((r) => r.id));
       return mine;
     });
-    if (!broken.length || !a) return;
+    if (!a) return;
     const action = (a.command ? cleanCommand(root, a.command) : `${a.tool} ${a.path}`).slice(0, 200);
-    const lines = countBreaks(root, sid, broken, action);
-    return { systemMessage: lines.join("\n") };
+    const lines = broken.length ? countBreaks(root, sid, broken, action) : [];
+    if (saves.length) {
+      const store2 = load(root);
+      const rules = [...store2.rules, ...mdRules(root, store2.rules)];
+      lines.push(...recordSaves(root, sid, saves.flatMap((x) => rules.filter((r) => r.id === x.id).map((rule) => ({ rule, how: x.how }))), action));
+    }
+    return lines.length ? { systemMessage: lines.join("\n") } : void 0;
   } catch {
     return;
   }
@@ -2652,7 +2713,7 @@ var userPromptSubmit = (payload, root) => {
     }
   } catch {
   }
-  if (tier || last.signal || last.broken.length || last.ran?.length || last.asked?.length || last.shown?.length || broken.length || askedIds.length) {
+  if (tier || last.signal || last.broken.length || last.ran?.length || last.asked?.length || last.shown?.length || last.denied?.length || last.reminded?.length || last.saved?.length || broken.length || askedIds.length) {
     try {
       updateSession(root, sid, (s) => {
         s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false, broken, asked: askedIds } : { signal: null, captured: false, broken, asked: askedIds };
@@ -2666,6 +2727,15 @@ var userPromptSubmit = (payload, root) => {
     if (broke.length) lines = countBreaks(root, sid, broke, "user correction");
   } catch {
   }
+  let saved = [];
+  try {
+    const kept = (last.reminded ?? []).filter((id) => !last.ran?.includes(id) && !last.broken.includes(id) && !last.saved?.includes(id));
+    if (kept.length && !store.readOnly) {
+      const rules = [...store.rules, ...mdRules(root, store.rules)];
+      saved = recordSaves(root, sid, rules.filter((r) => kept.includes(r.id) && isLive(r)).map((rule) => ({ rule, how: "reminded" })), "read, then left alone");
+    }
+  } catch {
+  }
   if (lines.length) parts.push(lines.join("\n"));
   if (tier === "strong") parts.push(NUDGE);
   let shown = [];
@@ -2674,7 +2744,8 @@ var userPromptSubmit = (payload, root) => {
     if (rules.length) parts.push(ruleBlock("never-say-it-twice: project rules related to this request:", rules));
     shown = rules.map((r) => r.id);
   }
-  const out = parts.length ? { ...context("UserPromptSubmit", parts.join("\n\n")), ...lines.length ? { systemMessage: lines.join("\n") } : {} } : void 0;
+  const user = [...lines, ...saved].join("\n");
+  const out = parts.length ? { ...context("UserPromptSubmit", parts.join("\n\n")), ...user ? { systemMessage: user } : {} } : user ? { systemMessage: user } : void 0;
   markShown(root, payload, shown, "talk");
   return out;
 };
@@ -2718,13 +2789,22 @@ var preToolUse = (payload, root) => {
   const action = situation;
   let reason;
   let passed = [];
+  let denied = [];
   let sticky = [];
   try {
-    ({ reason, passed } = denyReason(root, payload, all, action));
+    ({ reason, passed, denied = [] } = denyReason(root, payload, all, action));
     if (!reason) sticky = stickyRules(root, all, action).filter((r) => !passed.includes(r.id));
   } catch {
   }
-  if (reason) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
+  if (reason) {
+    try {
+      updateSession(root, payload.session_id ?? "unknown", (s) => {
+        s.turn.denied = [.../* @__PURE__ */ new Set([...s.turn.denied ?? [], ...denied])].slice(-10);
+      });
+    } catch {
+    }
+    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
+  }
   const stickyIds = new Set(sticky.map((r) => r.id));
   const rules = recall(root, payload, all, situation, "action").filter((r) => !stickyIds.has(r.id));
   notePending(root, payload, all, action, passed, [...stickyIds, ...rules.map((r) => r.id)]);
@@ -2739,6 +2819,7 @@ var preToolUse = (payload, root) => {
   try {
     updateSession(root, payload.session_id ?? "unknown", (s) => {
       s.turn.shown = [.../* @__PURE__ */ new Set([...s.turn.shown ?? [], ...ids])].slice(-20);
+      if (name === "Read") s.turn.reminded = [.../* @__PURE__ */ new Set([...s.turn.reminded ?? [], ...pathRuleIds(rules)])].slice(-10);
     });
   } catch {
   }
@@ -2753,6 +2834,12 @@ function searchRecall(root, payload, tool2, input) {
   if (!rules.length) return;
   const out = context("PreToolUse", ruleBlock(`never-say-it-twice: project rules for ${dir}:`, rules));
   markShown(root, payload, rules.map((r) => r.id), "action");
+  try {
+    updateSession(root, payload.session_id ?? "unknown", (s) => {
+      s.turn.reminded = [.../* @__PURE__ */ new Set([...s.turn.reminded ?? [], ...pathRuleIds(rules)])].slice(-10);
+    });
+  } catch {
+  }
   return out;
 }
 
