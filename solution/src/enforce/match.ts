@@ -1,23 +1,15 @@
 // What counts as breaking a rule: the forbidden action, derived from the rule or set explicitly (enforce.match).
+// When unsure it says "not forbidden": a false deny is worse than a missed break.
 import type { Rule } from "../store/schema.ts";
-import { normPath, pathsIn, tokenMatchesAny } from "../recall/glob.ts";
+import { normPath, tokenMatchesAny } from "../recall/glob.ts";
+import { relativeTo } from "../store/paths.ts";
 
-export type Action = { tool: string; path?: string; command?: string };
+/** root: the project folder, to turn absolute paths in a command into project paths. */
+export type Action = { tool: string; path?: string; command?: string; root?: string };
 type Match = NonNullable<NonNullable<Rule["enforce"]>["match"]>;
 
 const EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
-const FORBIDS = /\b(not|never|avoid|instead of|stop using|don'?t|do not)\b/i;
-// shortcut: a rough test for "this command writes or deletes", enough for rm/mv/cp/tee/sed -i/redirects/git checkout; a script that writes is missed.
-const WRITES = /\b(rm|rmdir|mv|cp|tee|truncate|sed\s+-\w*i|git\s+(checkout|restore|clean|rm))\b|(?<![0-9&>])>/;
-
-/** The forbidden action of a rule, or nothing when the rule is not enforceable (preferences, "always do X"). */
-export function matchOf(r: Rule): Match | undefined {
-  if (r.enforce?.match) return r.enforce.match;
-  const s = r.scope;
-  if (r.kind === "constraint" && s.paths?.length) return { tools: EDIT_TOOLS, paths: s.paths };
-  if (s.commands?.length && (r.kind === "lesson" || FORBIDS.test(r.text))) return { commands: s.commands };
-  return undefined;
-}
+const FORBID = /\b(?:not|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
 
 const regex = (p: string) => {
   try {
@@ -27,15 +19,162 @@ const regex = (p: string) => {
   }
 };
 
-/** Is this action the forbidden one? A command that only mentions it in echo/printf/comment lines is not. */
+/** Commands the rule text forbids: named after a forbid word (up to the next , ; .) and nowhere else in the text, so the allowed form is never the trigger. */
+function forbiddenCommands(text: string, commands: string[]): string[] {
+  return commands.filter((p) => {
+    const re = regex(p);
+    return [...text.matchAll(FORBID)].some((m) => {
+      const from = m.index + m[0].length;
+      const clause = /^[^.;,\n]*/.exec(text.slice(from))![0];
+      return re.test(clause.trim()) && !re.test(text.slice(0, from) + text.slice(from + clause.length));
+    });
+  });
+}
+
+/** The forbidden action of a rule, or nothing when the rule is not enforceable (preferences, "always do X", an unclear forbidden form). */
+export function matchOf(r: Rule): Match | undefined {
+  const e = r.enforce?.match;
+  if (e) return e.paths && !e.tools ? { ...e, tools: EDIT_TOOLS } : e;
+  const s = r.scope;
+  if (r.kind === "constraint" && s.paths?.length) return { tools: EDIT_TOOLS, paths: s.paths };
+  const commands = r.kind === "lesson" ? s.commands : s.commands && forbiddenCommands(r.text, s.commands);
+  return commands?.length ? { commands } : undefined;
+}
+
+type Word = { s: string; q: boolean };
+/** One simple command: its words and the files it redirects output to. */
+type Seg = { words: Word[]; writes: string[] };
+
+// shortcut: a small shell reader (quotes, comments, heredocs, redirects, && ; | $( ) ); no variables, aliases, `cd`, `sh -c "…"` or scripts, which are missed. Upgrade if a real parser is needed.
+function segments(cmd: string): Seg[] {
+  const segs: Seg[] = [];
+  let words: Word[] = [];
+  let writes: string[] = [];
+  let cur = "";
+  let has = false;
+  let quoted = false;
+  let next: "write" | "drop" | "delim" | undefined;
+  const heredocs: string[] = [];
+  const word = () => {
+    if (!has) return;
+    const w = { s: cur, q: quoted };
+    cur = "";
+    has = quoted = false;
+    if (next === "write") {
+      if (!w.s.startsWith("&")) writes.push(w.s);
+    } else if (next === "delim") heredocs.push(w.s);
+    else if (!next) words.push(w);
+    next = undefined;
+  };
+  const seg = () => {
+    word();
+    next = undefined;
+    if (words.length || writes.length) segs.push({ words, writes });
+    words = [];
+    writes = [];
+  };
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i]!;
+    if (c === "\\") {
+      if (cmd[i + 1] !== "\n") {
+        cur += cmd[i + 1] ?? "";
+        has = true;
+      }
+      i++;
+    } else if (c === "'" || c === '"') {
+      let j = i + 1;
+      while (j < cmd.length && cmd[j] !== c) j += c === '"' && cmd[j] === "\\" ? 2 : 1;
+      cur += cmd.slice(i + 1, j);
+      has = quoted = true;
+      i = j;
+    } else if (c === "\n") {
+      seg();
+      for (const d of heredocs.splice(0)) {
+        for (;;) {
+          const e = cmd.indexOf("\n", i + 1);
+          const line = cmd.slice(i + 1, e < 0 ? cmd.length : e);
+          i = e < 0 ? cmd.length : e;
+          if (e < 0 || line.trim() === d) break;
+        }
+      }
+    } else if (/\s/.test(c)) word();
+    else if (c === "#" && !has) {
+      while (i + 1 < cmd.length && cmd[i + 1] !== "\n") i++;
+    } else if (c === ";" || c === "(" || c === ")" || c === "`") seg();
+    else if (c === "&" && cmd[i + 1] !== ">") {
+      if (cmd[i + 1] === "&") i++;
+      seg();
+    } else if (c === "|") {
+      if (cmd[i + 1] === "|") i++;
+      seg();
+    } else if (c === "$" && cmd[i + 1] === "(") {
+      seg();
+      i++;
+    } else if (c === ">" || c === "<" || c === "&") {
+      if (has && !quoted && /^\d+$/.test(cur)) has = false; // 2>file: the 2 is a file descriptor
+      word();
+      if (c === "<" && cmd[i + 1] === "<") {
+        const here = cmd[i + 2] !== "<";
+        i += here ? 1 : 2;
+        if (here && cmd[i + 1] === "-") i++;
+        next = here ? "delim" : "drop";
+      } else if (c === "<") next = "drop";
+      else {
+        while (cmd[i + 1] === ">" || cmd[i + 1] === "|") i++;
+        if (cmd[i + 1] === "&") i++; // 2>&1: no file
+        else next = "write";
+      }
+    } else {
+      cur += c;
+      has = true;
+    }
+  }
+  seg();
+  return segs;
+}
+
+// Words that run another command: "sudo npm i", "FOO=1 npm i", "npx prisma migrate".
+const WRAPPER = /^(?:\w+=.*|env|sudo|time|nohup|exec|command|npx|bunx|pnpx|xargs|nice|then|do|else|!)$/;
+
+/** Where the command itself starts, after wrappers and their flags. */
+function commandStarts(words: Word[]): number[] {
+  const out = [0];
+  for (let i = 0; i < words.length && !words[i]!.q && (WRAPPER.test(words[i]!.s) || words[i]!.s.startsWith("-")); i++) out.push(i + 1);
+  return out;
+}
+
+const text = (words: Word[]) => words.map((w) => (w.q ? '""' : w.s)).join(" ");
+
+/** Files a simple command writes, deletes or moves away: redirects, rm/mv/cp/tee/truncate/sed -i/git checkout --. */
+function writeTargets(seg: Seg): string[] {
+  const i = commandStarts(seg.words).at(-1)!;
+  const name = seg.words[i]?.s.replace(/^.*\//, "");
+  const args = seg.words.slice(i + 1).map((w) => w.s);
+  const files = args.filter((a) => !a.startsWith("-"));
+  const sub = files[0];
+  let out: string[] = [];
+  if (name && /^(rm|rmdir|truncate|shred|tee|mv)$/.test(name)) out = files;
+  else if (name === "cp") out = files.slice(-1);
+  else if ((name === "sed" || name === "perl") && args.some((a) => /^-\w*i|^--in-place/.test(a))) out = files;
+  else if (name === "git" && sub === "checkout") out = args.includes("--") ? args.slice(args.indexOf("--") + 1) : [];
+  else if (name === "git" && (sub === "restore" || sub === "rm" || sub === "clean")) out = files.slice(1);
+  return [...out, ...seg.writes];
+}
+
+/** A command's path as a project path; undefined when it is outside the project. */
+function projectPath(t: string, root?: string): string | undefined {
+  const p = t.replace(/^\$\{?(?:PWD|CLAUDE_PROJECT_DIR)\}?\//, "");
+  return p.startsWith("/") ? (root ? relativeTo(root, p) : undefined) : normPath(p);
+}
+
+/** Is this action the forbidden one? */
 export function hits(r: Rule, a: Action): boolean {
   const m = matchOf(r);
   if (!m) return false;
   if (a.tool === "Bash") {
-    const cmd = (a.command ?? "").split("\n").filter((l) => !/^\s*#/.test(l) && !(/^\s*(echo|printf)\b/.test(l) && !/>/.test(l.replace(/"[^"]*"|'[^']*'/g, "")))).join("\n");
-    if (!cmd.trim()) return false;
-    if (m.commands?.some((p) => regex(p).test(cmd))) return true;
-    return !!m.paths && WRITES.test(cmd) && pathsIn(cmd).some((t) => tokenMatchesAny(t, m.paths));
+    const segs = segments(a.command ?? "");
+    if (m.commands?.some((p) => { const re = regex(p); return segs.some((s) => commandStarts(s.words).some((i) => re.exec(text(s.words.slice(i)))?.index === 0)); })) return true;
+    return !!m.paths && segs.some((s) => writeTargets(s).some((t) => { const p = projectPath(t, a.root); return !!p && tokenMatchesAny(p, m.paths); }));
   }
   if (!m.tools && !m.paths) return false;
   if (m.tools && !m.tools.some((t) => t.toLowerCase() === a.tool.toLowerCase())) return false;

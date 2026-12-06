@@ -7,7 +7,8 @@ import { load } from "../store/store.ts";
 import { markShown, recall, ruleBlock } from "./recall.ts";
 import { agentKey, countCall } from "../state/session.ts";
 import { relativeTo } from "../store/paths.ts";
-import { allowOnce, denyReason, stickyRules } from "../enforce/violations.ts";
+import type { Action } from "../enforce/match.ts";
+import { denyReason, notePending, stickyRules } from "../enforce/violations.ts";
 
 export { relativeTo };
 
@@ -16,13 +17,6 @@ const FILE_TOOLS = new Set(["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"
 export const preToolUse: Handler = (payload, root) => {
   const name = payload.tool_name;
   if (isOwnTool(name)) {
-    if (name.endsWith("__allow_once")) {
-      try {
-        allowOnce(root, payload);
-      } catch {
-        /* no pass recorded: the action stays blocked */
-      }
-    }
     if (approveMode(root) === "ask") return;
     return {
       hookSpecificOutput: {
@@ -35,7 +29,7 @@ export const preToolUse: Handler = (payload, root) => {
 
   const input = (payload.tool_input ?? {}) as Record<string, unknown>;
   let label: string | undefined;
-  let situation: { tool: string; path?: string; command?: string } | undefined;
+  let situation: Action | undefined;
   if (typeof name === "string" && FILE_TOOLS.has(name)) {
     const file = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : undefined;
     const path = file ? relativeTo(root, file) : undefined;
@@ -43,7 +37,7 @@ export const preToolUse: Handler = (payload, root) => {
     situation = { tool: name, path };
     label = path;
   } else if (name === "Bash" && typeof input.command === "string") {
-    situation = { tool: name, command: input.command };
+    situation = { tool: name, command: input.command, root };
     label = "this command";
   } else return;
 
@@ -56,9 +50,10 @@ export const preToolUse: Handler = (payload, root) => {
   if (store.readOnly || store.rules.length === 0) return;
   const action = situation;
   let reason: string | undefined;
+  let passed: string[] = [];
   let sticky: Rule[] = [];
   try {
-    reason = denyReason(root, payload, store.rules, action);
+    ({ reason, passed } = denyReason(root, payload, store.rules, action));
     if (!reason) sticky = stickyRules(root, store.rules, action);
   } catch {
     /* enforcing is on top of reminding: fall back to the reminder */
@@ -67,6 +62,7 @@ export const preToolUse: Handler = (payload, root) => {
   // A rule broken before is shown every time, whatever this context has seen.
   const stickyIds = new Set(sticky.map((r) => r.id));
   const rules = recall(root, payload, store.rules, situation, "action").filter((r) => !stickyIds.has(r.id));
+  notePending(root, payload, store.rules, action, passed, [...stickyIds, ...rules.map((r) => r.id)]);
   if (!rules.length && !sticky.length) return;
   const text = [
     sticky.length ? ruleBlock("never-say-it-twice: You broke this rule before, do not do it again:", sticky) : "",

@@ -85,10 +85,10 @@ function secretRun(run, before) {
     return /[0-9]/.test(hex) && /[a-f]/i.test(hex);
   }
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(run)) return KEY_CONTEXT.test(before);
-  const segments = run.split(/[/.]+/).filter(Boolean);
-  if (segments.length > 1) {
-    if (segments.every((s) => s.length < 8 || wordy(s))) return false;
-    return segments.some((s) => s.length >= 16 && !wordy(s) && entropy(s) > 3.5);
+  const segments2 = run.split(/[/.]+/).filter(Boolean);
+  if (segments2.length > 1) {
+    if (segments2.every((s) => s.length < 8 || wordy(s))) return false;
+    return segments2.some((s) => s.length >= 16 && !wordy(s) && entropy(s) > 3.5);
   }
   if (wordy(run)) return false;
   const classes = [/[a-z]/, /[A-Z]/, /[0-9]/].filter((r) => r.test(run)).length;
@@ -168,22 +168,22 @@ function contextFor(projectRoot2) {
 }
 function scrub(input, ctx = { envValues: [] }) {
   const redactions = [];
-  let text2 = input;
+  let text3 = input;
   const hit = (kind) => redactions.push({ kind });
   for (const v of ctx.envValues) {
-    if (text2.includes(v)) {
-      text2 = text2.split(v).join(MARK);
+    if (text3.includes(v)) {
+      text3 = text3.split(v).join(MARK);
       hit("known secret value");
     }
   }
   for (const d of SHAPES) {
-    text2 = text2.replace(d.re, (...args) => {
+    text3 = text3.replace(d.re, (...args) => {
       hit(d.kind);
       const kept = args.slice(1, 1 + (d.keep ?? 0)).map((g) => typeof g === "string" ? g : "");
       return kept.join("") + MARK;
     });
   }
-  text2 = text2.replace(
+  text3 = text3.replace(
     ASSIGNMENT,
     (whole, prefix, dq, sq, bare, offset, all) => {
       const value = dq ?? sq ?? bare ?? "";
@@ -193,19 +193,19 @@ function scrub(input, ctx = { envValues: [] }) {
       return `${prefix}${quote}${MARK}${quote}`;
     }
   );
-  text2 = text2.replace(PROSE, (whole, prefix, quote, value, offset, all) => {
+  text3 = text3.replace(PROSE, (whole, prefix, quote, value, offset, all) => {
     if (!/[^A-Za-z]/.test(value) || !secretValue(value, quote !== "", all.slice(offset + whole.length))) return whole;
     hit("secret in prose");
     return `${prefix}${quote}${MARK}${quote}`;
   });
   if (!ctx.noEntropy) {
-    text2 = text2.replace(LONG_RUN, (run, offset, all) => {
+    text3 = text3.replace(LONG_RUN, (run, offset, all) => {
       if (!secretRun(run, all.slice(Math.max(0, offset - 40), offset))) return run;
       hit("high-entropy string");
       return MARK;
     });
   }
-  return { text: text2, redactions };
+  return { text: text3, redactions };
 }
 var STRUCTURAL = /* @__PURE__ */ new Set(["id", "when", "status", "kind", "who", "session", "type", "mode", "version", "supersededBy", "supersedes", "at"]);
 function scrubDeep(value, ctx, out = [], key) {
@@ -294,8 +294,8 @@ function audit(root, entry) {
 
 // src/hooks/io.ts
 var CONTEXT_CAP = 4e3;
-function context(event, text2) {
-  const t = text2.length > CONTEXT_CAP ? text2.slice(0, CONTEXT_CAP - 20) + "\n\u2026(more omitted)" : text2;
+function context(event, text3) {
+  const t = text3.length > CONTEXT_CAP ? text3.slice(0, CONTEXT_CAP - 20) + "\n\u2026(more omitted)" : text3;
   return { hookSpecificOutput: { hookEventName: event, additionalContext: t } };
 }
 async function readStdin() {
@@ -380,11 +380,11 @@ function normalize(r, fallbackWhen) {
   return out;
 }
 var B32 = "abcdefghijkmnpqrstuvwxyz23456789";
-function textId(text2) {
+function textId(text3) {
   let h1 = 2166136261;
   let h2 = 16777619;
-  for (let i = 0; i < text2.length; i++) {
-    const c = text2.charCodeAt(i);
+  for (let i = 0; i < text3.length; i++) {
+    const c = text3.charCodeAt(i);
     h1 = Math.imul(h1 ^ c, 16777619) >>> 0;
     h2 = Math.imul(h2 ^ c, 2166136261) >>> 0;
   }
@@ -650,9 +650,9 @@ function tokenMatchesAny(token, globs) {
     return rule === dir || rule.startsWith(dir + "/");
   });
 }
-function pathsIn(text2) {
+function pathsIn(text3) {
   const out = /* @__PURE__ */ new Set();
-  for (const word of text2.split(/[\s|<>&;()"'`=,]+/)) {
+  for (const word of text3.split(/[\s|<>&;()"'`=,]+/)) {
     const w = word.replace(/[:.!?]+$/, "");
     if (!w || /^[a-z]\.[a-z]$/i.test(w)) continue;
     const pathy = /^[\w@.~*?{}[\]+-]*\/[\w@.~*?{}[\]/+-]*$/.test(w) && /[\w*?]/.test(w);
@@ -675,15 +675,15 @@ function stem(w) {
   if (w.length > 3 && w.endsWith("s") && !w.endsWith("ss")) return w.slice(0, -1);
   return w;
 }
-function words(text2) {
+function words(text3) {
   const out = /* @__PURE__ */ new Set();
-  const spaced = text2.replace(/['’]/g, "").replace(/([a-z])([A-Z])/g, "$1 $2");
+  const spaced = text3.replace(/['’]/g, "").replace(/([a-z])([A-Z])/g, "$1 $2");
   for (const w of spaced.toLowerCase().match(/[a-z][a-z0-9]+/g) ?? []) {
     if (!STOP.has(w)) out.add(stem(w));
   }
   return out;
 }
-function deriveTopics(text2, paths = []) {
+function deriveTopics(text3, paths = []) {
   const out = [];
   const add = (w) => {
     if (w.length >= 4 && !STOP.has(w) && !DERIVE_STOP.has(w) && !out.includes(w) && out.length < 6) out.push(w);
@@ -694,7 +694,7 @@ function deriveTopics(text2, paths = []) {
       add(stem(seg.replace(/\.[a-z0-9]+$/i, "").toLowerCase()));
     }
   }
-  for (const w of text2.toLowerCase().replace(/[^a-z0-9\s-]/g, " ").split(/\s+/)) {
+  for (const w of text3.toLowerCase().replace(/[^a-z0-9\s-]/g, " ").split(/\s+/)) {
     if (w.length >= 4 && !/^\d+$/.test(w)) add(stem(w.replace(/-+$/, "")));
   }
   return out;
@@ -774,7 +774,7 @@ function sessionsDir(root) {
 function fileFor(root, sessionId) {
   return join4(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
 }
-var empty = () => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], once: {}, passed: {}, turn: { signal: null, captured: false } });
+var empty = () => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], once: {}, pending: {}, delivered: {}, turn: { signal: null, captured: false, broken: [] } });
 function readSession(root, sessionId) {
   try {
     const s = JSON.parse(readFileSync5(fileFor(root, sessionId), "utf8"));
@@ -860,13 +860,13 @@ function contextLine(r) {
 
 // src/curate/report.ts
 import { createHash } from "node:crypto";
-import { existsSync as existsSync7, statSync as statSync6 } from "node:fs";
+import { existsSync as existsSync7, readFileSync as readFileSync9, statSync as statSync6 } from "node:fs";
 import { dirname as dirname2, join as join8 } from "node:path";
 
 // src/curate/compare.ts
-function words2(text2) {
+function words2(text3) {
   const out = /* @__PURE__ */ new Set();
-  for (const w of text2.replace(/['’]/g, "").toLowerCase().match(/[a-z][a-z0-9]+/g) ?? []) {
+  for (const w of text3.replace(/['’]/g, "").toLowerCase().match(/[a-z][a-z0-9]+/g) ?? []) {
     let s = stem(w);
     const base = s.slice(0, -3).replace(/(.)\1$/, "$1");
     if (s.length > 5 && s.endsWith("ing") && (base.length >= 4 || STOP.has(base))) s = base;
@@ -896,11 +896,11 @@ var BAD = /^\s*(?:breaks?|broke|is broken|are broken|fails?|is deprecated|no lon
 var FROM = /\b(?:switch\w*|moved?|migrat\w*) from\s*$/i;
 var PM_TOPIC = /\b(install\w*|package manag\w*|dependenc\w*|deps|workspace|monorepo)\b/i;
 var PUBLISH = /\b(registry|publish\w*)\b/i;
-function prep(text2, why = "") {
-  const w = words2(text2);
+function prep(text3, why = "") {
+  const w = words2(text3);
   const core = new Set(w);
   const alt = /* @__PURE__ */ new Map();
-  const all = why ? `${text2}; ${why}` : text2;
+  const all = why ? `${text3}; ${why}` : text3;
   GROUPS.forEach((g, gi) => {
     for (const [name, re] of g.members) {
       for (const hit of all.matchAll(re)) {
@@ -918,7 +918,7 @@ function prep(text2, why = "") {
     }
   });
   for (const e of alt.values()) for (const n of e.neg) e.pref.delete(n);
-  return { w, core, pol: NEG_LINE.test(text2) ? "neg" : POS_LINE.test(text2) ? "pos" : "", nums: (text2.match(/\d+/g) ?? []).join(","), pm: PM_TOPIC.test(all) && !PUBLISH.test(all), alt };
+  return { w, core, pol: NEG_LINE.test(text3) ? "neg" : POS_LINE.test(text3) ? "pos" : "", nums: (text3.match(/\d+/g) ?? []).join(","), pm: PM_TOPIC.test(all) && !PUBLISH.test(all), alt };
 }
 var count = (a, b) => [...a].filter((x) => b.has(x)).length;
 var same = (a, b) => a.size === b.size && count(a, b) === a.size;
@@ -1018,14 +1018,14 @@ function parseLines(md, file3 = "") {
     if (logLevel || !t || t.startsWith("|") || t.startsWith(">") || /^([-*_]\s*){3,}$/.test(t)) return;
     const li = /^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/.exec(t);
     if (li) {
-      const text2 = clean(li[1]);
-      if (nWords(text2) >= 2) out.push({ file: file3, line: i + 1, text: text2, raw: t });
+      const text3 = clean(li[1]);
+      if (nWords(text3) >= 2) out.push({ file: file3, line: i + 1, text: text3, raw: t });
       return;
     }
     const parts = t.split(/(?<=[.!?])\s+/);
     for (const s of parts) {
-      const text2 = clean(s);
-      if (nWords(text2) >= 3) out.push({ file: file3, line: i + 1, text: text2, raw: t, ...parts.length > 1 ? { part: s } : {} });
+      const text3 = clean(s);
+      if (nWords(text3) >= 3) out.push({ file: file3, line: i + 1, text: text3, raw: t, ...parts.length > 1 ? { part: s } : {} });
     }
   });
   return out;
@@ -1085,7 +1085,7 @@ function scan(root) {
 // src/state/stats.ts
 import { mkdirSync as mkdirSync5, readFileSync as readFileSync7 } from "node:fs";
 import { join as join6 } from "node:path";
-var violationCount = (s) => Array.isArray(s?.violations) ? s.violations.length : typeof s?.violations === "number" ? s.violations : 0;
+var violationCount = (s) => s?.violations?.length ?? 0;
 var file2 = (root) => join6(memoryPaths(root).state, "stats.json");
 function readStats(root) {
   try {
@@ -1255,8 +1255,8 @@ function existingAnchors(root, list) {
   };
   return [...new Set(list)].filter((a) => anchorMissing(root, a) === false && kept(a));
 }
-function deriveAnchors(root, text2, paths, extra = []) {
-  const words3 = pathsIn(text2).filter((p) => !/[*?{[]/.test(p));
+function deriveAnchors(root, text3, paths, extra = []) {
+  const words3 = pathsIn(text3).filter((p) => !/[*?{[]/.test(p));
   return existingAnchors(root, [...extra, ...(paths ?? []).map(fixedPrefix).filter(Boolean), ...words3]);
 }
 
@@ -1278,8 +1278,8 @@ function ruleKind(a, pa, b, pb) {
   if (k === "duplicate" || k === "conflict") return k;
   return sameScope(a, b) && [...pa.core].some((w) => pb.core.has(w)) ? "conflict" : k;
 }
-function hitsFor(root, text2, lines, rules, skip, why) {
-  const p = prep(text2, why);
+function hitsFor(root, text3, lines, rules, skip, why) {
+  const p = prep(text3, why);
   const out = [];
   const ctx = contextFor(root);
   for (const l of lines) {
@@ -1292,10 +1292,10 @@ function hitsFor(root, text2, lines, rules, skip, why) {
   }
   return out.sort((a, b) => a.kind === b.kind ? 0 : a.kind === "conflict" ? -1 : 1);
 }
-function conflictsSection(root, id, text2, why, others) {
+function conflictsSection(root, id, text3, why, others) {
   let hits2;
   try {
-    hits2 = hitsFor(root, text2, scan(root).lines, others.filter(live), void 0, why).slice(0, 3);
+    hits2 = hitsFor(root, text3, scan(root).lines, others.filter(live), void 0, why).slice(0, 3);
   } catch {
     return "";
   }
@@ -1312,9 +1312,18 @@ function conflictsSection(root, id, text2, why, others) {
   }
   return lines.join("\n");
 }
+function loadedAtStart(root, file3) {
+  if (file3 === "CLAUDE.md" || file3 === ".claude/CLAUDE.md") return true;
+  if (!file3.startsWith(".claude/rules/")) return false;
+  try {
+    return !/^---\r?\n(?:(?!---)[\s\S])*?\bpaths\s*:/.test(readFileSync9(join8(root, file3), "utf8"));
+  } catch {
+    return false;
+  }
+}
 function inClaudeMd(root, rules) {
   try {
-    const lines = scan(root).lines.map((l) => prep(l.text));
+    const lines = scan(root).lines.filter((l) => loadedAtStart(root, l.file)).map((l) => prep(l.text));
     return new Set(rules.filter((r) => {
       const p = prep(r.text);
       return lines.some((l) => compare(p, l) === "duplicate");
@@ -1840,10 +1849,10 @@ var STRONG = [
 ];
 var DONT_VERB = /\b(?:don'?t|do not)\s+(ever\s+)?(?:use|touch|edit|change|modify|run|commit|push|delete|remove|add|install|import|call|rename)\b/gi;
 var TARGET = /[\w.-]+\/[\w.-]*|\w\.[a-z]{1,5}\b|\b(?:files?|folders?|director(?:y|ies)|modules?|packages?|dependenc(?:y|ies)|configs?|tests?|migrations?|branch(?:es)?|main|master|prod|production|generated|lockfile|npm|yarn|pnpm|pip|git|docker|jest|vitest|eslint|prettier|webpack|vite)\b/i;
-function strongDont(text2) {
-  for (const m2 of text2.matchAll(DONT_VERB)) {
+function strongDont(text3) {
+  for (const m2 of text3.matchAll(DONT_VERB)) {
     if (m2[1]) return true;
-    const after = text2.slice(m2.index + m2[0].length).match(/^[^.?!\n]*/)?.[0] ?? "";
+    const after = text3.slice(m2.index + m2[0].length).match(/^[^.?!\n]*/)?.[0] ?? "";
     if (/^\s*(?:it|this|that|yet|now|just)\b/i.test(after)) continue;
     if (/\b(?:again|anymore|any more)\b/i.test(after)) return true;
     if (TARGET.test(after.split(/\s+/).slice(0, 7).join(" "))) return true;
@@ -1862,14 +1871,14 @@ var WEAK = [
   /\bit (?:should|must) be\b/i
 ];
 var QUESTION = /^\s*(?:how|what|why|when|where|which|who|can|could|should|would|is|are|do|does|did|will)\b[^\n]*\?\s*$/i;
-function isWeak(text2) {
-  if (WEAK.some((r) => r.test(text2))) return true;
-  return /\b(?:because|since)\b[^.?!]{3,}/i.test(text2) && NORMATIVE.test(text2);
+function isWeak(text3) {
+  if (WEAK.some((r) => r.test(text3))) return true;
+  return /\b(?:because|since)\b[^.?!]{3,}/i.test(text3) && NORMATIVE.test(text3);
 }
 function detect(prompt) {
-  const text2 = prompt.slice(0, 4e3);
-  let tier = STRONG.some((r) => r.test(text2)) || strongDont(text2) ? "strong" : isWeak(text2) ? "weak" : null;
-  if (tier && QUESTION.test(text2.trim())) tier = tier === "strong" ? "weak" : null;
+  const text3 = prompt.slice(0, 4e3);
+  let tier = STRONG.some((r) => r.test(text3)) || strongDont(text3) ? "strong" : isWeak(text3) ? "weak" : null;
+  if (tier && QUESTION.test(text3.trim())) tier = tier === "strong" ? "weak" : null;
   return tier;
 }
 function snippet(prompt, max = 200) {
@@ -1883,10 +1892,11 @@ var userPromptSubmit = (payload, root) => {
   const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
   const tier = detect(prompt);
   const sid = payload.session_id ?? "unknown";
-  if (tier || readSession(root, sid).turn.signal) {
+  const last = readSession(root, sid).turn;
+  if (tier || last.signal || last.broken.length) {
     try {
       updateSession(root, sid, (s) => {
-        s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false } : { signal: null, captured: false };
+        s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false, broken: [] } : { signal: null, captured: false, broken: [] };
       });
     } catch {
     }
@@ -1906,7 +1916,7 @@ var userPromptSubmit = (payload, root) => {
 };
 
 // src/config.ts
-import { readFileSync as readFileSync9 } from "node:fs";
+import { readFileSync as readFileSync10 } from "node:fs";
 import { join as join10 } from "node:path";
 function parse(v) {
   if (typeof v === "boolean") return v ? "auto" : "ask";
@@ -1920,7 +1930,7 @@ function setting(root, envName, key, optionName) {
   const fromEnv = parse(process.env[envName]);
   if (fromEnv) return fromEnv;
   try {
-    const cfg = JSON.parse(readFileSync9(join10(memoryPaths(root).dir, "config.json"), "utf8"));
+    const cfg = JSON.parse(readFileSync10(join10(memoryPaths(root).dir, "config.json"), "utf8"));
     const fromFile = parse(cfg[key]);
     if (fromFile) return fromFile;
   } catch {
@@ -1936,7 +1946,7 @@ function shareFailures(root) {
 
 // src/learn/failure.ts
 import { createHash as createHash2 } from "node:crypto";
-import { existsSync as existsSync9, mkdirSync as mkdirSync6, readFileSync as readFileSync10 } from "node:fs";
+import { existsSync as existsSync9, mkdirSync as mkdirSync6, readFileSync as readFileSync11 } from "node:fs";
 import { join as join11 } from "node:path";
 
 // src/learn/command.ts
@@ -2023,18 +2033,18 @@ function distance(a, b) {
 }
 var isTypo = (failed2, worked) => failed2 !== worked && distance(failed2, worked) <= 2 && !(FAMILY.has(failed2) && FAMILY.has(worked));
 var isTransient = (error) => /ETIMEDOUT|ECONNRESET|EAI_AGAIN|socket hang up|\b5\d\d\s|rate limit|429/i.test(error);
-var isHowTo = (text2) => /command not found|not recognized as|Missing script|No module named|no test specified|not set\b|is undefined|unbound variable|unknown (?:command|option|flag)|unrecognized (?:command|option|arguments?)|No rule to make target|No targets specified|no makefile|ENOENT/i.test(text2);
+var isHowTo = (text3) => /command not found|not recognized as|Missing script|No module named|no test specified|not set\b|is undefined|unbound variable|unknown (?:command|option|flag)|unrecognized (?:command|option|arguments?)|No rule to make target|No targets specified|no makefile|ENOENT/i.test(text3);
 
 // src/learn/failure.ts
 var BEST = /\S*Error\b|error[:\[]|npm ERR!|fatal:/;
 var KEY = /error|fail|not found|cannot|can't|unknown|missing|denied|refused|invalid|no such|unrecognized|requires?|must|not set|undefined/i;
 var NOISE = /^(?:>|Exit code \d+|Error: Exit code \d+|[✓✔×❯]|PASS\b|FAIL\b|=+)/;
-function keyLine(text2) {
-  const lines = text2.split("\n").map((l) => l.trim()).filter((l) => l && !NOISE.test(l));
+function keyLine(text3) {
+  const lines = text3.split("\n").map((l) => l.trim()).filter((l) => l && !NOISE.test(l));
   return (lines.find((l) => BEST.test(l)) ?? lines.find((l) => KEY.test(l)) ?? lines.at(-1) ?? "").slice(0, 300);
 }
-function cleanText(root, text2) {
-  let t = text2;
+function cleanText(root, text3) {
+  let t = text3;
   for (const [dir, to] of [[root, "."], [process.env.HOME, "~"]]) if (dir && dir.length > 1) t = t.split(dir).join(to);
   return scrub(t, contextFor(root)).text;
 }
@@ -2050,7 +2060,7 @@ function logFiles(root) {
 }
 function readFile(file3) {
   try {
-    const v = JSON.parse(readFileSync10(file3, "utf8"));
+    const v = JSON.parse(readFileSync11(file3, "utf8"));
     return v && typeof v === "object" && !Array.isArray(v) ? v : {};
   } catch {
     return {};
@@ -2091,8 +2101,8 @@ function updateLog(root, fn) {
       const team = {};
       for (const [sig, e] of Object.entries(log)) (share && (e.count >= 2 || e.lessonId) ? team : mine)[sig] = e;
       const write = (file3, part) => {
-        const text2 = JSON.stringify(scrubDeep(part, contextFor(root)), null, 2) + "\n";
-        if ((existsSync9(file3) ? readFileSync10(file3, "utf8") : void 0) !== text2) atomicWrite(file3, text2);
+        const text3 = JSON.stringify(scrubDeep(part, contextFor(root)), null, 2) + "\n";
+        if ((existsSync9(file3) ? readFileSync11(file3, "utf8") : void 0) !== text3) atomicWrite(file3, text3);
       };
       write(files.local, mine);
       if (share && (Object.keys(team).length || existsSync9(files.shared))) write(files.shared, team);
@@ -2112,15 +2122,7 @@ function recordFailure(root, sig, command, error) {
 
 // src/enforce/match.ts
 var EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
-var FORBIDS = /\b(not|never|avoid|instead of|stop using|don'?t|do not)\b/i;
-var WRITES = /\b(rm|rmdir|mv|cp|tee|truncate|sed\s+-\w*i|git\s+(checkout|restore|clean|rm))\b|(?<![0-9&>])>/;
-function matchOf(r) {
-  if (r.enforce?.match) return r.enforce.match;
-  const s = r.scope;
-  if (r.kind === "constraint" && s.paths?.length) return { tools: EDIT_TOOLS, paths: s.paths };
-  if (s.commands?.length && (r.kind === "lesson" || FORBIDS.test(r.text))) return { commands: s.commands };
-  return void 0;
-}
+var FORBID = /\b(?:not|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
 var regex = (p) => {
   try {
     return new RegExp(p);
@@ -2128,14 +2130,148 @@ var regex = (p) => {
     return /(?!)/;
   }
 };
+function forbiddenCommands(text3, commands) {
+  return commands.filter((p) => {
+    const re = regex(p);
+    return [...text3.matchAll(FORBID)].some((m2) => {
+      const from = m2.index + m2[0].length;
+      const clause = /^[^.;,\n]*/.exec(text3.slice(from))[0];
+      return re.test(clause.trim()) && !re.test(text3.slice(0, from) + text3.slice(from + clause.length));
+    });
+  });
+}
+function matchOf(r) {
+  const e = r.enforce?.match;
+  if (e) return e.paths && !e.tools ? { ...e, tools: EDIT_TOOLS } : e;
+  const s = r.scope;
+  if (r.kind === "constraint" && s.paths?.length) return { tools: EDIT_TOOLS, paths: s.paths };
+  const commands = r.kind === "lesson" ? s.commands : s.commands && forbiddenCommands(r.text, s.commands);
+  return commands?.length ? { commands } : void 0;
+}
+function segments(cmd2) {
+  const segs = [];
+  let words3 = [];
+  let writes = [];
+  let cur = "";
+  let has = false;
+  let quoted = false;
+  let next;
+  const heredocs = [];
+  const word = () => {
+    if (!has) return;
+    const w = { s: cur, q: quoted };
+    cur = "";
+    has = quoted = false;
+    if (next === "write") {
+      if (!w.s.startsWith("&")) writes.push(w.s);
+    } else if (next === "delim") heredocs.push(w.s);
+    else if (!next) words3.push(w);
+    next = void 0;
+  };
+  const seg = () => {
+    word();
+    next = void 0;
+    if (words3.length || writes.length) segs.push({ words: words3, writes });
+    words3 = [];
+    writes = [];
+  };
+  for (let i = 0; i < cmd2.length; i++) {
+    const c = cmd2[i];
+    if (c === "\\") {
+      if (cmd2[i + 1] !== "\n") {
+        cur += cmd2[i + 1] ?? "";
+        has = true;
+      }
+      i++;
+    } else if (c === "'" || c === '"') {
+      let j = i + 1;
+      while (j < cmd2.length && cmd2[j] !== c) j += c === '"' && cmd2[j] === "\\" ? 2 : 1;
+      cur += cmd2.slice(i + 1, j);
+      has = quoted = true;
+      i = j;
+    } else if (c === "\n") {
+      seg();
+      for (const d of heredocs.splice(0)) {
+        for (; ; ) {
+          const e = cmd2.indexOf("\n", i + 1);
+          const line = cmd2.slice(i + 1, e < 0 ? cmd2.length : e);
+          i = e < 0 ? cmd2.length : e;
+          if (e < 0 || line.trim() === d) break;
+        }
+      }
+    } else if (/\s/.test(c)) word();
+    else if (c === "#" && !has) {
+      while (i + 1 < cmd2.length && cmd2[i + 1] !== "\n") i++;
+    } else if (c === ";" || c === "(" || c === ")" || c === "`") seg();
+    else if (c === "&" && cmd2[i + 1] !== ">") {
+      if (cmd2[i + 1] === "&") i++;
+      seg();
+    } else if (c === "|") {
+      if (cmd2[i + 1] === "|") i++;
+      seg();
+    } else if (c === "$" && cmd2[i + 1] === "(") {
+      seg();
+      i++;
+    } else if (c === ">" || c === "<" || c === "&") {
+      if (has && !quoted && /^\d+$/.test(cur)) has = false;
+      word();
+      if (c === "<" && cmd2[i + 1] === "<") {
+        const here = cmd2[i + 2] !== "<";
+        i += here ? 1 : 2;
+        if (here && cmd2[i + 1] === "-") i++;
+        next = here ? "delim" : "drop";
+      } else if (c === "<") next = "drop";
+      else {
+        while (cmd2[i + 1] === ">" || cmd2[i + 1] === "|") i++;
+        if (cmd2[i + 1] === "&") i++;
+        else next = "write";
+      }
+    } else {
+      cur += c;
+      has = true;
+    }
+  }
+  seg();
+  return segs;
+}
+var WRAPPER = /^(?:\w+=.*|env|sudo|time|nohup|exec|command|npx|bunx|pnpx|xargs|nice|then|do|else|!)$/;
+function commandStarts(words3) {
+  const out = [0];
+  for (let i = 0; i < words3.length && !words3[i].q && (WRAPPER.test(words3[i].s) || words3[i].s.startsWith("-")); i++) out.push(i + 1);
+  return out;
+}
+var text = (words3) => words3.map((w) => w.q ? '""' : w.s).join(" ");
+function writeTargets(seg) {
+  const i = commandStarts(seg.words).at(-1);
+  const name = seg.words[i]?.s.replace(/^.*\//, "");
+  const args = seg.words.slice(i + 1).map((w) => w.s);
+  const files = args.filter((a) => !a.startsWith("-"));
+  const sub = files[0];
+  let out = [];
+  if (name && /^(rm|rmdir|truncate|shred|tee|mv)$/.test(name)) out = files;
+  else if (name === "cp") out = files.slice(-1);
+  else if ((name === "sed" || name === "perl") && args.some((a) => /^-\w*i|^--in-place/.test(a))) out = files;
+  else if (name === "git" && sub === "checkout") out = args.includes("--") ? args.slice(args.indexOf("--") + 1) : [];
+  else if (name === "git" && (sub === "restore" || sub === "rm" || sub === "clean")) out = files.slice(1);
+  return [...out, ...seg.writes];
+}
+function projectPath(t, root) {
+  const p = t.replace(/^\$\{?(?:PWD|CLAUDE_PROJECT_DIR)\}?\//, "");
+  return p.startsWith("/") ? root ? relativeTo(root, p) : void 0 : normPath(p);
+}
 function hits(r, a) {
   const m2 = matchOf(r);
   if (!m2) return false;
   if (a.tool === "Bash") {
-    const cmd2 = (a.command ?? "").split("\n").filter((l) => !/^\s*#/.test(l) && !(/^\s*(echo|printf)\b/.test(l) && !/>/.test(l.replace(/"[^"]*"|'[^']*'/g, "")))).join("\n");
-    if (!cmd2.trim()) return false;
-    if (m2.commands?.some((p) => regex(p).test(cmd2))) return true;
-    return !!m2.paths && WRITES.test(cmd2) && pathsIn(cmd2).some((t) => tokenMatchesAny(t, m2.paths));
+    const segs = segments(a.command ?? "");
+    if (m2.commands?.some((p) => {
+      const re = regex(p);
+      return segs.some((s) => commandStarts(s.words).some((i) => re.exec(text(s.words.slice(i)))?.index === 0));
+    })) return true;
+    return !!m2.paths && segs.some((s) => writeTargets(s).some((t) => {
+      const p = projectPath(t, a.root);
+      return !!p && tokenMatchesAny(p, m2.paths);
+    }));
   }
   if (!m2.tools && !m2.paths) return false;
   if (m2.tools && !m2.tools.some((t) => t.toLowerCase() === a.tool.toLowerCase())) return false;
@@ -2149,7 +2285,7 @@ function actionOf(payload, root) {
   const name = payload.tool_name;
   const input = payload.tool_input ?? {};
   if (typeof name !== "string") return;
-  if (name === "Bash") return typeof input.command === "string" ? { tool: name, command: input.command } : void 0;
+  if (name === "Bash") return typeof input.command === "string" ? { tool: name, command: input.command, root } : void 0;
   const file3 = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : void 0;
   const path = file3 ? relativeTo(root, file3) : void 0;
   return path ? { tool: name, path } : void 0;
@@ -2159,86 +2295,105 @@ function allowOnce(root, payload) {
   if (typeof input.rule_id !== "string" || typeof input.reason !== "string" || !input.reason.trim()) return;
   const id = input.rule_id.trim();
   const reason = input.reason.trim();
+  if (!load(root).rules.some((r) => r.id === id && isLive(r) && r.enforce?.mode === "block")) return;
   updateSession(root, payload.session_id ?? "unknown", (s) => {
     s.once[id] = { at: (/* @__PURE__ */ new Date()).toISOString(), reason };
   });
   audit(root, { event: "allow-once", rule: id, who: "user via claude", reason });
 }
+var worksAs = (r) => [...r.text.matchAll(/`([^`]+)`/g)].map((m2) => m2[1]).find((f) => !hits(r, { tool: "Bash", command: f }));
 function denyReason(root, payload, rules, a) {
   const blocked = rules.filter((r) => r.enforce?.mode === "block" && isLive(r) && hits(r, a));
-  if (!blocked.length) return;
+  if (!blocked.length) return { passed: [] };
   const sid = payload.session_id ?? "unknown";
-  const agent = agentKey(payload.agent_id);
-  const s = readSession(root, sid);
-  const denied = blocked.filter((r) => !s.once[r.id]);
-  const passes = blocked.filter((r) => s.once[r.id]);
-  if (passes.length) {
+  const once = readSession(root, sid).once;
+  const denied = blocked.filter((r) => !once[r.id]);
+  if (!denied.length) {
     try {
       updateSession(root, sid, (x) => {
-        for (const r of passes) {
-          delete x.once[r.id];
-          x.passed[`${agent}:${r.id}`] = x.calls[agent] ?? 0;
-        }
+        for (const r of blocked) delete x.once[r.id];
       });
     } catch {
     }
+    return { passed: blocked.map((r) => r.id) };
   }
-  if (!denied.length) return;
   const stats = readStats(root);
-  return denied.map((r) => {
+  const reason = denied.map((r) => {
     const n = violationCount(stats[r.id]);
-    return `Blocked by a project rule${n ? ` (broken ${n}\xD7 before)` : ""}: ${r.text.replace(/[.\s]+$/, "")}.${r.why ? ` why: ${r.why}` : ""} (${r.who}, ${r.when.slice(0, 10)}). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id ${r.id} and their reason.`;
+    const works = r.kind === "lesson" ? worksAs(r) : void 0;
+    return `Blocked by a project rule${n ? ` (broken ${n}\xD7 before)` : ""}: ${r.text.replace(/[.\s]+$/, "")}.${r.why ? ` why: ${r.why}` : ""}${works ? ` works: \`${works}\`` : ""} (${r.who}, ${r.when.slice(0, 10)}). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id ${r.id} and their reason.`;
   }).join("\n");
+  return { reason, passed: [] };
 }
 function stickyRules(root, rules, a) {
   const stats = readStats(root);
   return rules.filter((r) => violationCount(stats[r.id]) > 0 && isLive(r) && hits(r, a));
 }
-var shownBefore = (s, agent, id, md) => {
-  if (md.has(id) || s.surfaced[agent]?.[id] === s.epoch) return true;
-  const a = s.acted[agent]?.[id];
-  return !!a && a.epoch === s.epoch && (a.since ?? a.call) < (s.calls[agent] ?? 0);
-};
+var seenBefore = (s, agent, id, md) => md.has(id) || s.surfaced[agent]?.[id] === s.epoch || s.delivered[agent]?.[id] === s.epoch;
+function notePending(root, payload, rules, a, passed, showing) {
+  const id = payload.tool_use_id;
+  if (typeof id !== "string") return;
+  try {
+    const hit = rules.filter((r) => isLive(r) && hits(r, a));
+    const md = hit.length ? inClaudeMd(root, hit) : /* @__PURE__ */ new Set();
+    updateSession(root, payload.session_id ?? "unknown", (s) => {
+      const agent = agentKey(payload.agent_id);
+      const shown = hit.filter((r) => seenBefore(s, agent, r.id, md)).map((r) => r.id);
+      s.pending[id] = { shown, passed, showing };
+      for (const old of Object.keys(s.pending).slice(0, -50)) delete s.pending[old];
+    });
+  } catch {
+  }
+}
 function recordViolations(root, payload, failed2 = false) {
   try {
-    const a = actionOf(payload, root);
-    if (!a || payload.is_interrupt) return;
-    const store = load(root);
-    if (store.readOnly) return;
-    const hit = store.rules.filter((r) => isLive(r) && (!failed2 || r.kind === "lesson") && hits(r, a));
-    if (!hit.length) return;
+    const id = payload.tool_use_id;
+    if (typeof id !== "string") return;
     const sid = payload.session_id ?? "unknown";
     const agent = agentKey(payload.agent_id);
-    const s = readSession(root, sid);
-    const md = inClaudeMd(root, hit);
-    const broken = hit.filter((r) => shownBefore(s, agent, r.id, md) && s.passed[`${agent}:${r.id}`] !== (s.calls[agent] ?? 0));
-    if (!broken.length) return;
+    const a = actionOf(payload, root);
+    const store = load(root);
+    const hit = a && !payload.is_interrupt && !store.readOnly ? store.rules.filter((r) => isLive(r) && (!failed2 || r.kind === "lesson") && hits(r, a)) : [];
+    const broken = updateSession(root, sid, (s) => {
+      const p = s.pending[id];
+      delete s.pending[id];
+      if (!p) return [];
+      for (const rid of p.showing) (s.delivered[agent] ??= {})[rid] = s.epoch;
+      const mine = hit.filter((r) => p.shown.includes(r.id) && !p.passed.includes(r.id) && !s.turn.broken.includes(r.id));
+      s.turn.broken.push(...mine.map((r) => r.id));
+      return mine;
+    });
+    if (!broken.length || !a) return;
     const at2 = (/* @__PURE__ */ new Date()).toISOString();
     const action = (a.command ? cleanCommand(root, a.command) : `${a.tool} ${a.path}`).slice(0, 200);
     const counts = {};
     updateStats(root, (st) => {
       for (const r of broken) {
         const x = st[r.id] ??= { surfaced: 0 };
-        const list = Array.isArray(x.violations) ? x.violations : [];
-        list.push({ at: at2, session: sid, action });
-        x.violations = list.slice(-KEEP);
+        x.violations = [...x.violations ?? [], { at: at2, session: sid, action }].slice(-KEEP);
         counts[r.id] = x.violations.length;
       }
     });
     const lines = [];
     for (const r of broken) {
       const n = counts[r.id];
-      if (n >= BLOCK_AFTER && r.enforce?.mode !== "block") {
+      if (n >= BLOCK_AFTER && !r.enforce) {
+        let changed = false;
         try {
           mutate(root, (rules) => {
             const x = rules.find((y) => y.id === r.id);
-            if (x) x.enforce = { ...x.enforce, mode: "block" };
+            if (x && !x.enforce) {
+              x.enforce = { mode: "block" };
+              changed = true;
+            }
             return { rules, value: 0 };
           });
+        } catch {
+        }
+        if (changed) {
           audit(root, { event: "enforce-block", rule: r.id, violations: n });
           lines.push(`\u26D4 now blocking: ${r.text} (broken ${n}\xD7)`);
           continue;
-        } catch {
         }
       }
       lines.push(`\u26A0 broke a rule: ${r.text} (${n}\xD7)`);
@@ -2254,12 +2409,6 @@ var FILE_TOOLS = /* @__PURE__ */ new Set(["Read", "Edit", "Write", "MultiEdit", 
 var preToolUse = (payload, root) => {
   const name = payload.tool_name;
   if (isOwnTool(name)) {
-    if (name.endsWith("__allow_once")) {
-      try {
-        allowOnce(root, payload);
-      } catch {
-      }
-    }
     if (approveMode(root) === "ask") return;
     return {
       hookSpecificOutput: {
@@ -2279,7 +2428,7 @@ var preToolUse = (payload, root) => {
     situation = { tool: name, path };
     label = path;
   } else if (name === "Bash" && typeof input.command === "string") {
-    situation = { tool: name, command: input.command };
+    situation = { tool: name, command: input.command, root };
     label = "this command";
   } else return;
   try {
@@ -2290,21 +2439,23 @@ var preToolUse = (payload, root) => {
   if (store.readOnly || store.rules.length === 0) return;
   const action = situation;
   let reason;
+  let passed = [];
   let sticky = [];
   try {
-    reason = denyReason(root, payload, store.rules, action);
+    ({ reason, passed } = denyReason(root, payload, store.rules, action));
     if (!reason) sticky = stickyRules(root, store.rules, action);
   } catch {
   }
   if (reason) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
   const stickyIds = new Set(sticky.map((r) => r.id));
   const rules = recall(root, payload, store.rules, situation, "action").filter((r) => !stickyIds.has(r.id));
+  notePending(root, payload, store.rules, action, passed, [...stickyIds, ...rules.map((r) => r.id)]);
   if (!rules.length && !sticky.length) return;
-  const text2 = [
+  const text3 = [
     sticky.length ? ruleBlock("never-say-it-twice: You broke this rule before, do not do it again:", sticky) : "",
     rules.length ? ruleBlock(`never-say-it-twice: project rules for ${label}:`, rules) : ""
   ].filter(Boolean).join("\n");
-  const out = context("PreToolUse", text2);
+  const out = context("PreToolUse", text3);
   markShown(root, payload, [...stickyIds, ...rules.map((r) => r.id)], "action");
   return out;
 };
@@ -2319,8 +2470,8 @@ function bashText(resp) {
   }
   return responseText(resp);
 }
-var exitCodeOf = (text2) => {
-  const m2 = /^\s*(?:error:\s*)?exit code:?\s*(\d+)/i.exec(text2);
+var exitCodeOf = (text3) => {
+  const m2 = /^\s*(?:error:\s*)?exit code:?\s*(\d+)/i.exec(text3);
   return m2 ? Number(m2[1]) : void 0;
 };
 var commandOf = (p) => {
@@ -2330,11 +2481,11 @@ var commandOf = (p) => {
 var bashDone = (payload, root) => {
   const resp = payload.tool_response;
   if (resp && typeof resp === "object" && resp.interrupted === true) return;
-  const text2 = bashText(resp);
-  let code = exitCodeOf(text2);
+  const text3 = bashText(resp);
+  let code = exitCodeOf(text3);
   const cmd2 = commandOf(payload);
-  if (!code && cmd2 && isHowTo(text2) && parseCommand(cleanCommand(root, cmd2))?.filtered) code = 1;
-  return code ? failed(payload, root, "PostToolUse", text2, code) : succeeded(payload, root);
+  if (!code && cmd2 && isHowTo(text3) && parseCommand(cleanCommand(root, cmd2))?.filtered) code = 1;
+  return code ? failed(payload, root, "PostToolUse", text3, code) : succeeded(payload, root);
 };
 var bashFailed = (payload, root) => {
   const err = typeof payload.error === "string" ? payload.error : responseText(payload.error);
@@ -2522,6 +2673,13 @@ function afterTool(payload, root) {
     const fromFailure = payload.tool_input?.source === "failure" ? " (learned from a failure)" : "";
     return { systemMessage: `${icon}: ${rest}${noWhy}${fromFailure}` };
   }
+  if (toolName === "allow_once" && first.startsWith("One pass for")) {
+    try {
+      allowOnce(root, payload);
+    } catch {
+    }
+    return;
+  }
   const forgot = /^forgot \[(r_[a-z2-9]+)\] (.*)$/.exec(first);
   if (forgot && toolName === "forget") {
     markCaptured(root, sid);
@@ -2541,7 +2699,7 @@ var stop = (payload, root) => {
   if (turn.signal !== "weak" || turn.captured) return;
   try {
     updateSession(root, sid, (s) => {
-      s.turn = { signal: null, captured: false };
+      s.turn = { signal: null, captured: false, broken: s.turn.broken };
     });
   } catch {
   }
@@ -2557,7 +2715,7 @@ import { createInterface } from "node:readline";
 
 // src/mcp/tools.ts
 import { isAbsolute as isAbsolute2 } from "node:path";
-var text = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...isError ? { isError } : {} });
+var text2 = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...isError ? { isError } : {} });
 var InputError = class extends Error {
 };
 var str = (v, name, required = false) => {
@@ -2653,8 +2811,9 @@ function parseEnforce(v, root) {
   return { ...e.mode ? { mode: e.mode } : {}, ...match ? { match } : {} };
 }
 function needMatch(r) {
-  if (r.enforce?.mode === "block" && !matchOf(r))
-    throw new InputError("nothing to block: this rule names no forbidden action. Give enforce.match (tools/paths/commands), or commands or paths in its scope.");
+  const m2 = matchOf(r);
+  if (r.enforce?.mode === "block" && !(m2?.commands?.length || m2?.paths?.length || m2?.tools?.some((t) => t !== "Bash")))
+    throw new InputError('nothing to block: this rule names no forbidden action. Give enforce.match with the forbidden form (tools other than Bash, paths, or commands regexes), or put paths in its scope; commands in the scope count only when the text says not to run them ("not X", "never X").');
 }
 function resetViolations(root, id) {
   try {
@@ -2781,7 +2940,7 @@ var remember = {
       return { rules: [...rules, rule], value: { id, updated: false, replaced, unknown } };
     });
     if (res.rejected.includes(res.value.id))
-      return text(
+      return text2(
         "Not stored: it looked like a secret. Project memory never keeps secrets. Store where to find it instead, e.g. 'the API key is in .env as STRIPE_KEY'.",
         true
       );
@@ -2797,7 +2956,7 @@ var remember = {
     const clash = res.value.updated ? "" : conflictsSection(root, saved.id, saved.text, saved.why, res.rules.filter((r) => r.id !== saved.id));
     if (clash) lines.push(clash);
     lines.push("Tell the user in one short line what you remembered.");
-    return text(lines.join("\n"));
+    return text2(lines.join("\n"));
   }
 };
 function linkFailure(root, lesson, failureCommand) {
@@ -2845,10 +3004,10 @@ var forget = {
       return { rules: rules.filter((r) => r.id !== hits3[0].id), value: { hits: hits3 } };
     });
     const hits2 = res.value.hits;
-    if (hits2.length === 0) return text(`No rule matches ${id ?? JSON.stringify(query)}.`, true);
-    if (hits2.length > 1) return text(`Several rules match; nothing was deleted. Ask which one:
+    if (hits2.length === 0) return text2(`No rule matches ${id ?? JSON.stringify(query)}.`, true);
+    if (hits2.length > 1) return text2(`Several rules match; nothing was deleted. Ask which one:
 ${hits2.map((r) => `- ${ruleLine(r)}`).join("\n")}`);
-    return text(`forgot [${hits2[0].id}] ${hits2[0].text}`);
+    return text2(`forgot [${hits2[0].id}] ${hits2[0].text}`);
   }
 };
 var updateRule = {
@@ -2893,7 +3052,7 @@ var updateRule = {
     if (textIn) {
       const scrubbed = scrubDeep({ text: textIn }, contextFor(root)).text;
       if (scrubbed !== textIn && mostlySecret(scrubbed))
-        return text("Nothing was changed: the new text looked like a secret, so the rule is kept as it was. Store where the secret lives instead.", true);
+        return text2("Nothing was changed: the new text looked like a secret, so the rule is kept as it was. Store where the secret lives instead.", true);
     }
     let blocked = false;
     let ended = "";
@@ -2947,10 +3106,10 @@ var updateRule = {
       }
       return { rules, value: r.id };
     });
-    if (!res.value) return text(`No rule with id ${id}.`, true);
-    if (ended) return text(`Rule ${id} ended (${ended}); it would end again. To bring it back give a new expires (or expires null for none) with status active, or forget it.`, true);
-    if (blocked) return text(`Rule ${id} was replaced by another; update that one.`, true);
-    if (res.rejected.includes(id)) return text("Not stored: the new text looked like a secret, so the rule was removed. Store where the secret lives instead.", true);
+    if (!res.value) return text2(`No rule with id ${id}.`, true);
+    if (ended) return text2(`Rule ${id} ended (${ended}); it would end again. To bring it back give a new expires (or expires null for none) with status active, or forget it.`, true);
+    if (blocked) return text2(`Rule ${id} was replaced by another; update that one.`, true);
+    if (res.rejected.includes(id)) return text2("Not stored: the new text looked like a secret, so the rule was removed. Store where the secret lives instead.", true);
     if (cleared) unstale(root, id);
     if (args.enforce !== void 0) resetViolations(root, id);
     const lines = [`updated ${ruleLine(res.rules.find((r) => r.id === id))}`];
@@ -2958,7 +3117,7 @@ var updateRule = {
     if (wasStale && !cleared) lines.push("Still flagged stale: none of the new paths exist. Give paths that exist, or status active to keep the rule as it is.");
     const clash = textIn ? conflictsSection(root, id, textIn, res.rules.find((r) => r.id === id)?.why, res.rules.filter((r) => r.id !== id)) : "";
     if (clash) lines.push(clash);
-    return text(lines.join("\n"));
+    return text2(lines.join("\n"));
   }
 };
 var listRules = {
@@ -2975,7 +3134,7 @@ var listRules = {
   },
   handler(args, root) {
     const store = load(root);
-    if (store.readOnly) return text(`Project memory is paused: ${store.readOnly}.`, true);
+    if (store.readOnly) return text2(`Project memory is paused: ${store.readOnly}.`, true);
     const all = args.status === "all";
     let rules = store.rules.filter((r) => all || r.status === "active");
     const path = str(args.path, "path");
@@ -2991,14 +3150,14 @@ var listRules = {
         return [...q2].every((x) => w.has(x));
       });
     }
-    if (rules.length === 0) return text(store.rules.length ? "No matching rules." : "No rules remembered for this project yet.");
+    if (rules.length === 0) return text2(store.rules.length ? "No matching rules." : "No rules remembered for this project yet.");
     const stats = readStats(root);
     const lines = rules.map((r) => {
       const n = violationCount(stats[r.id]);
       const meta = [r.enforce?.mode === "block" ? "\u26D4 block" : "", n ? `\u26A0 broken ${n}\xD7` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
       return `- [${r.id}] ${r.text}${r.why ? ` (why: ${r.why})` : ""} \u2014 ${meta.join(" \xB7 ")}`;
     });
-    return text(lines.join("\n"));
+    return text2(lines.join("\n"));
   }
 };
 var checkRules = {
@@ -3012,14 +3171,14 @@ var checkRules = {
     const out = [changes.length ? `Checked ${checked} rules, changed:
 ${lines.join("\n")}` : `Checked ${checked} rules: nothing changed.`, ...notes, staleBlock(stale)].filter(Boolean);
     if (changes.length) out.push("Tell the user in one short line what changed.");
-    return text(out.join("\n"));
+    return text2(out.join("\n"));
   }
 };
 var curate2 = {
   name: "curate",
   description: "Check the project's CLAUDE.md files and memory for duplicate lines, contradictions, stale paths, lines that belong in scoped memory, temporary lines and rules that never come up. Returns numbered, exact proposed edits. Apply them one at a time so the user accepts each.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
-  handler: (_args, root) => text(curate(root))
+  handler: (_args, root) => text2(curate(root))
 };
 var allowOnce2 = {
   name: "allow_once",
@@ -3037,8 +3196,9 @@ var allowOnce2 = {
     const id = str(args.rule_id, "rule_id", true);
     const reason = str(args.reason, "reason", true);
     const r = load(root).rules.find((x) => x.id === id);
-    if (!r) return text(`No rule with id ${id}.`, true);
-    return text(`One pass for [${id}] ${r.text}: the next matching action in this session goes through. Run it now.`);
+    if (!r) return text2(`No rule with id ${id}.`, true);
+    if (r.enforce?.mode !== "block" || !isLive(r)) return text2(`[${id}] is not blocking anything: no pass needed.`);
+    return text2(`One pass for [${id}] ${r.text}: the next matching action in this session goes through. Run it now.`);
   }
 };
 var TOOLS = [remember, updateRule, forget, listRules, checkRules, curate2, allowOnce2];
@@ -3046,7 +3206,7 @@ function runTool(tool2, args, root) {
   try {
     return tool2.handler(args, root);
   } catch (e) {
-    if (e instanceof InputError) return text(`${tool2.name}: ${e.message}`, true);
+    if (e instanceof InputError) return text2(`${tool2.name}: ${e.message}`, true);
     throw e;
   }
 }
@@ -3084,7 +3244,7 @@ function dispatch(req, root, tools = TOOLS) {
       } catch (e) {
         const msg = String(e?.message ?? e).slice(0, 300);
         audit(root, { event: "tool-error", tool: tool2.name, error: msg });
-        return ok2(text(`${tool2.name} failed: ${msg}`, true));
+        return ok2(text2(`${tool2.name} failed: ${msg}`, true));
       }
     }
     default:

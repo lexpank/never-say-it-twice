@@ -13,10 +13,11 @@ export const userPromptSubmit: Handler = (payload, root) => {
   const tier = detect(prompt);
   const sid = payload.session_id ?? "unknown";
   // A new turn starts: record its signal (or clear the last one). Skip the write when there is nothing to change.
-  if (tier || readSession(root, sid).turn.signal) {
+  const last = readSession(root, sid).turn;
+  if (tier || last.signal || last.broken.length) {
     try {
       updateSession(root, sid, (s) => {
-        s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false } : { signal: null, captured: false };
+        s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false, broken: [] } : { signal: null, captured: false, broken: [] };
       });
     } catch {
       /* a failed write must not swallow the rest of the answer */

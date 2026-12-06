@@ -241,7 +241,7 @@ test("retire candidates: 60 days old, scoped, never surfaced; not a surfaced one
   put(p, rule({ id: "r_a", text: "Alpha rule", scope: { paths: ["src/a/**"] }, when: daysAgo(61) }), rule({ id: "r_b", text: "Beta rule", scope: { commands: ["\\bmake\\b"] }, when: daysAgo(90) }), rule({ id: "r_c", text: "Gamma rule", scope: { paths: ["src/c/**"] }, when: daysAgo(30) }), rule({ id: "r_d", text: "Delta rule", when: daysAgo(90) }));
   updateStats(p, (s) => {
     s["r_b"] = { surfaced: 2 };
-    s["r_e"] = { surfaced: 0, violations: 1 };
+    s["r_e"] = { surfaced: 0, violations: [{ at: "2026-01-01T00:00:00Z", session: "s", action: "x" }] };
   });
   put(p, rule({ id: "r_e", text: "Epsilon rule", scope: { paths: ["src/e/**"] }, when: daysAgo(90) }));
   assert.doesNotMatch(call("curate", {}, p).text, /\[r_a\]/, "a fresh machine has no history: nothing is old yet");

@@ -13,7 +13,7 @@ export const stop: Handler = (payload, root) => {
   if (turn.signal !== "weak" || turn.captured) return;
   try {
     updateSession(root, sid, (s) => {
-      s.turn = { signal: null, captured: false }; // at most once per turn
+      s.turn = { signal: null, captured: false, broken: s.turn.broken }; // at most once per turn
     });
   } catch {
     /* the check still goes out */

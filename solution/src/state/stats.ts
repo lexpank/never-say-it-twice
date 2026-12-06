@@ -7,10 +7,10 @@ import { withLock } from "../store/lock.ts";
 import { atomicWrite, ensureMemoryDir } from "../store/store.ts";
 
 export type Violation = { at: string; session: string; action: string };
-export type RuleStats = { surfaced: number; lastSurfaced?: string; /** old files hold a plain count */ violations?: Violation[] | number; /** the session that saved the rule */ session?: string };
+export type RuleStats = { surfaced: number; lastSurfaced?: string; violations?: Violation[]; /** the session that saved the rule */ session?: string };
 export type Stats = Record<string, RuleStats>;
 
-export const violationCount = (s?: RuleStats): number => (Array.isArray(s?.violations) ? s.violations.length : typeof s?.violations === "number" ? s.violations : 0);
+export const violationCount = (s?: RuleStats): number => (s?.violations?.length ?? 0);
 
 const file = (root: string) => join(memoryPaths(root).state, "stats.json");
 

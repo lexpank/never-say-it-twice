@@ -7,7 +7,7 @@ import { isInstructionFile, parseLines } from "../curate/claudemd.ts";
 import { relInside } from "../store/paths.ts";
 import { bashDone } from "./bash.ts";
 import { afterEdit } from "../curate/report.ts";
-import { recordViolations } from "../enforce/violations.ts";
+import { allowOnce, recordViolations } from "../enforce/violations.ts";
 import { commandFilter, report, staleBlock, sweep } from "../lifecycle/sweep.ts";
 
 /** The text of an MCP tool response, whatever shape Claude Code hands it to us in. */
@@ -116,6 +116,15 @@ function afterTool(payload: Parameters<Handler>[0], root: string): HookOutput | 
     const icon = verb === "remembered" ? "📌 remembered" : "✏️ updated";
     const fromFailure = (payload.tool_input as Record<string, unknown> | undefined)?.source === "failure" ? " (learned from a failure)" : "";
     return { systemMessage: `${icon}: ${rest}${noWhy}${fromFailure}` };
+  }
+
+  if (toolName === "allow_once" && first.startsWith("One pass for")) {
+    try {
+      allowOnce(root, payload);
+    } catch {
+      /* no pass recorded: the action stays blocked */
+    }
+    return;
   }
 
   const forgot = /^forgot \[(r_[a-z2-9]+)\] (.*)$/.exec(first);

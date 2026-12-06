@@ -1,7 +1,7 @@
 // The curator: what is untidy in the CLAUDE.md files and in memory, as exact proposed edits. The plugin never edits
 // CLAUDE.md itself; Claude's Edit does, and the user accepts each one.
 import { createHash } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { compare, NEG_LINE, prep, type Kind, type Prep } from "./compare.ts";
 import { isInstructionFile, MAX_LINES, parseLines, readCache, scan, updateCache, type Line } from "./claudemd.ts";
@@ -86,10 +86,21 @@ export function conflictsSection(root: string, id: string, text: string, why: st
   return lines.join("\n");
 }
 
-/** Ids of rules whose text repeats a current CLAUDE.md line: CC already loads that line, so briefing and prompt recall skip them. Uses the cached scan. */
+/** Claude Code loads these at the start: the root CLAUDE.md, .claude/CLAUDE.md and rules files without a `paths:` condition. A nested CLAUDE.md or a scoped rules file may never have been read. */
+function loadedAtStart(root: string, file: string): boolean {
+  if (file === "CLAUDE.md" || file === ".claude/CLAUDE.md") return true;
+  if (!file.startsWith(".claude/rules/")) return false;
+  try {
+    return !/^---\r?\n(?:(?!---)[\s\S])*?\bpaths\s*:/.test(readFileSync(join(root, file), "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+/** Ids of rules whose text repeats a CLAUDE.md line that Claude Code loads at the start: it already has that line, so briefing and prompt recall skip them. Uses the cached scan. */
 export function inClaudeMd(root: string, rules: Rule[]): Set<string> {
   try {
-    const lines = scan(root).lines.map((l) => prep(l.text));
+    const lines = scan(root).lines.filter((l) => loadedAtStart(root, l.file)).map((l) => prep(l.text));
     return new Set(rules.filter((r) => { const p = prep(r.text); return lines.some((l) => compare(p, l) === "duplicate"); }).map((r) => r.id));
   } catch {
     return new Set();

@@ -13,6 +13,7 @@ import { anchorMissing, deriveAnchors, existingAnchors, fixedPrefix } from "../l
 import { branchTips, defaultBranch, hasGit, newG } from "../lifecycle/git.ts";
 import { staleBlock, sweep } from "../lifecycle/sweep.ts";
 import { matchOf } from "../enforce/match.ts";
+import { isLive } from "../recall/select.ts";
 import { readStats, updateStats, violationCount } from "../state/stats.ts";
 import { conflictsSection, curate as curateReport } from "../curate/report.ts";
 
@@ -141,8 +142,9 @@ function parseEnforce(v: unknown, root: string): Partial<Enforce> | undefined {
 
 /** Blocking needs something to block: say so rather than save a rule that never fires. */
 function needMatch(r: Rule): void {
-  if (r.enforce?.mode === "block" && !matchOf(r))
-    throw new InputError("nothing to block: this rule names no forbidden action. Give enforce.match (tools/paths/commands), or commands or paths in its scope.");
+  const m = matchOf(r);
+  if (r.enforce?.mode === "block" && !(m?.commands?.length || m?.paths?.length || m?.tools?.some((t) => t !== "Bash")))
+    throw new InputError("nothing to block: this rule names no forbidden action. Give enforce.match with the forbidden form (tools other than Bash, paths, or commands regexes), or put paths in its scope; commands in the scope count only when the text says not to run them (\"not X\", \"never X\").");
 }
 
 /** A changed enforce starts the count again, so a lowered rule is not blocked again by old violations. */
@@ -554,6 +556,7 @@ const allowOnce: Tool = {
     const reason = str(args.reason, "reason", true)!;
     const r = load(root).rules.find((x) => x.id === id);
     if (!r) return text(`No rule with id ${id}.`, true);
+    if (r.enforce?.mode !== "block" || !isLive(r)) return text(`[${id}] is not blocking anything: no pass needed.`);
     return text(`One pass for [${id}] ${r.text}: the next matching action in this session goes through. Run it now.`);
   },
 };

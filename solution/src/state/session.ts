@@ -9,7 +9,10 @@ import { memoryPaths } from "../store/paths.ts";
 import { contextFor, scrubDeep } from "../secrets/scrub.ts";
 
 export type Signal = "strong" | "weak" | null;
-export type Turn = { signal: Signal; snippet?: string; captured: boolean };
+/** broken: ids of rules already counted as broken in this turn (one violation per rule per turn). */
+export type Turn = { signal: Signal; snippet?: string; captured: boolean; broken: string[] };
+/** What PreToolUse knew about one tool call, for its PostToolUse (keyed by tool_use_id): rules it matched that this context had seen, passes it used, rules it showed. */
+export type Pending = { shown: string[]; passed: string[]; showing: string[] };
 /** "talk": the briefing and prompt-time recall. "action": PreToolUse, just before a tool touches something. */
 export type Channel = "talk" | "action";
 /** since: the call of the first showing in this epoch, so a showing in the same call as an action is told apart from an earlier one. */
@@ -45,8 +48,10 @@ export type SessionState = {
   noted: string[];
   /** ruleId -> a one-time pass the user agreed to (allow_once), not yet used */
   once: Record<string, { at: string; reason: string }>;
-  /** "agent:ruleId" -> the tool call that used a pass, so its PostToolUse does not count as a violation */
-  passed: Record<string, number>;
+  /** tool_use_id -> what its PreToolUse found; read and deleted by its PostToolUse (the last 50 are kept) */
+  pending: Record<string, Pending>;
+  /** action channel: agentKey -> ruleId -> epoch in which a finished tool call brought it (a parallel call has not seen it yet) */
+  delivered: Record<string, Record<string, number>>;
   turn: Turn;
 };
 
@@ -64,7 +69,7 @@ function fileFor(root: string, sessionId: string): string {
   return join(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
 }
 
-const empty = (): SessionState => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], once: {}, passed: {}, turn: { signal: null, captured: false } });
+const empty = (): SessionState => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], once: {}, pending: {}, delivered: {}, turn: { signal: null, captured: false, broken: [] } });
 
 export function readSession(root: string, sessionId: string): SessionState {
   try {
