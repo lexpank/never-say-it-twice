@@ -1,28 +1,45 @@
-// Shared by the hooks that bring rules back: pick, skip what this context has seen, mark as seen.
+// Shared by the hooks that bring rules back: pick what this context has not seen on this channel,
+// then (after the output exists) note what was shown.
 import type { HookPayload } from "./io.ts";
 import type { Rule } from "../store/schema.ts";
 import { select, type Situation } from "../recall/select.ts";
 import { contextLine } from "../recall/format.ts";
-import { agentKey, readSession, surfacedIn, updateSession } from "../state/session.ts";
+import { agentKey, readSession, surfacedIn, updateSession, type Channel } from "../state/session.ts";
 import { countSurfaced } from "../state/stats.ts";
 
-export function recall(root: string, payload: HookPayload, rules: Rule[], situation: Situation, limit = 3): Rule[] {
-  const sid = payload.session_id ?? "unknown";
-  const agent = agentKey(payload.agent_id);
-  const seen = surfacedIn(readSession(root, sid), agent);
-  const picked = select(rules, situation, { limit, exclude: seen }).map((m) => m.rule);
-  if (picked.length) markSurfaced(root, payload, picked.map((r) => r.id));
-  return picked;
+/**
+ * Rules for this moment. Each channel keeps its own "already shown": a rule told in the briefing or in
+ * answer to a prompt ("talk") still comes up the first time a tool is about to touch what it protects ("action").
+ */
+export function recall(root: string, payload: HookPayload, rules: Rule[], situation: Situation, channel: Channel, limit = 3): Rule[] {
+  const state = readSession(root, payload.session_id ?? "unknown");
+  const constraints = new Set(rules.filter((r) => r.kind === "constraint").map((r) => r.id));
+  const seen = surfacedIn(state, agentKey(payload.agent_id), channel, constraints);
+  return select(rules, situation, { limit, exclude: seen }).map((m) => m.rule);
 }
 
-export function markSurfaced(root: string, payload: HookPayload, ids: string[]): void {
+/**
+ * Note that these rules were shown. Bookkeeping must never hide a rule: call this after the output is built.
+ * Each write has its own try/catch; if one fails the rule is simply shown again next time.
+ */
+export function markShown(root: string, payload: HookPayload, ids: string[], channel: Channel): void {
   if (!ids.length) return;
   const agent = agentKey(payload.agent_id);
-  updateSession(root, payload.session_id ?? "unknown", (s) => {
-    const m = (s.surfaced[agent] ??= {});
-    for (const id of ids) m[id] = s.epoch;
-  });
-  countSurfaced(root, ids);
+  try {
+    updateSession(root, payload.session_id ?? "unknown", (s) => {
+      for (const id of ids) {
+        if (channel === "talk") (s.surfaced[agent] ??= {})[id] = s.epoch;
+        else (s.acted[agent] ??= {})[id] = { epoch: s.epoch, call: s.calls[agent] ?? 0 };
+      }
+    });
+  } catch {
+    /* not recorded: the rule may be shown once more */
+  }
+  try {
+    countSurfaced(root, ids);
+  } catch {
+    /* statistics are a nicety */
+  }
 }
 
 export function ruleBlock(title: string, rules: Rule[]): string {

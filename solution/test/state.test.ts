@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readSession, surfacedIn, updateSession } from "../src/state/session.ts";
+import { countCall, readSession, surfacedIn, updateSession } from "../src/state/session.ts";
 import { countSurfaced, readStats } from "../src/state/stats.ts";
 import { approveMode } from "../src/config.ts";
 import { memoryPaths } from "../src/store/paths.ts";
@@ -93,4 +93,30 @@ test("approve mode: env > project file > plugin option > auto", () => {
     assert.equal(approveMode(root), "ask");
     withEnv({ NSIT_APPROVE_MEMORY_TOOLS: "auto" }, () => assert.equal(approveMode(root), "auto"));
   });
+});
+
+test("the two channels keep their own shown-lists; constraints return on the action channel after 25 calls", () => {
+  const root = tempProject();
+  withEnv({ CLAUDE_PLUGIN_DATA: mkdtempSync(join(tmpdir(), "nsit-data-")) }, () => {
+    updateSession(root, "s", (s) => {
+      s.surfaced.main = { r_a: 0 };
+      s.acted.main = { r_c: { epoch: 0, call: 0 }, r_d: { epoch: 0, call: 0 } };
+    });
+    const constraints = new Set(["r_c"]);
+    assert.deepEqual([...surfacedIn(readSession(root, "s"), "main", "talk")], ["r_a"]);
+    assert.deepEqual([...surfacedIn(readSession(root, "s"), "main", "action", constraints)].sort(), ["r_c", "r_d"]);
+    for (let i = 0; i < 25; i++) countCall(root, "s", "main");
+    assert.deepEqual([...surfacedIn(readSession(root, "s"), "main", "action", constraints)], ["r_d"]);
+  });
+});
+
+test("state fallback inside the project creates the memory .gitignore first", () => {
+  const root = tempProject();
+  withEnv({ CLAUDE_PLUGIN_DATA: undefined }, () => {
+    updateSession(root, "s", (s) => void (s.epoch = 1));
+    assert.ok(existsSync(memoryPaths(root).gitignore));
+  });
+  const root2 = tempProject();
+  countSurfaced(root2, ["r_a"]);
+  assert.match(readFileSync(memoryPaths(root2).gitignore, "utf8"), /state\//);
 });

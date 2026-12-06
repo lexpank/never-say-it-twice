@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { detect } from "../src/capture/phrases.ts";
 import { mutate, load } from "../src/store/store.ts";
 import { memoryPaths } from "../src/store/paths.ts";
+import { readStats } from "../src/state/stats.ts";
 import { rule, tempProject } from "./helpers/project.ts";
 import { runHook } from "./helpers/run.ts";
 
@@ -28,10 +29,24 @@ test("phrase tiers", () => {
     ["don't edit generated files", "strong"],
     ["use vitest instead of jest", "strong"],
     ["the payments module is off-limits", "strong"],
-    ["no, the config lives in config/app.yaml", "weak"],
+    ["no, the config lives in config/app.yaml", "strong"],
+    ["no, the worker calls that endpoint too", "weak"],
     ["actually it's the other service", "weak"],
-    ["put it in utils instead", "weak"],
+    ["put it in utils instead", null],
     ["because the CI machines have no GPU", "weak"],
+    ["add a test, because we never mock the database and mocks hide bugs", "strong"],
+    ["fix it because you should not leave the build red", "weak"],
+    ["we use yarn here, not npm: npm breaks the workspace", "strong"],
+    ["tests go next to the source file. the CI only picks up co-located specs", "strong"],
+    ["Avoid default exports.", "strong"],
+    ["Prefer composition over inheritance in this module", "strong"],
+    ["We're on Node 18 in prod, so no structuredClone", "strong"],
+    ["never push to main", "strong"],
+    ["you should always run lint", "strong"],
+    ["we never commit secrets", "strong"],
+    ["ok. Always run the formatter", "strong"],
+    ["don't ever commit the lockfile", "strong"],
+    ["do not use lodash in the client package", "strong"],
     ["the reason is that the API is rate limited", "weak"],
     ["should we always use pnpm?", "weak"],
     ["why does this fail?", null],
@@ -41,6 +56,47 @@ test("phrase tiers", () => {
     ["what does this function do?", null],
   ];
   for (const [p, want] of table) assert.equal(detect(p), want, p);
+});
+
+test("phrase tiers: ordinary requests are not rules", () => {
+  const ordinary = [
+    "add a test because coverage dropped",
+    "no worries, thanks!",
+    "no thanks",
+    "can you add a button since the old one was removed",
+    "actually let me think about it",
+    "it never returns the right value",
+    "why does this always fail on CI",
+    "I like to see the plan first",
+    "don't run it, just show me the diff",
+    "don't change anything yet",
+    "fix the failing test",
+    "rename foo to bar",
+    "what's in package.json",
+    "show me the git log",
+    "make the button blue",
+    "use the existing helper here instead",
+    "refactor this function",
+    "explain this error",
+    "run the build",
+    "can you check the logs",
+    "thanks, looks good",
+    "ok go ahead",
+    "add a loading spinner to the dashboard",
+    "write a unit test for parseDate",
+    "why is the build slow?",
+    "this returns undefined when the list is empty",
+    "can you look at the stack trace above",
+    "update the README with the new flags",
+    "split this component into two files",
+    "the test fails with a timeout, can you debug it",
+    "install the dependencies and start the dev server",
+    "what does this regex match?",
+    "sounds good, continue",
+    "nope",
+    "implement the delete endpoint like the create one",
+  ];
+  for (const p of ordinary) assert.equal(detect(p), null, p);
 });
 
 function session() {
@@ -61,12 +117,69 @@ test("UserPromptSubmit: strong phrase nudges; plain prompt says nothing", () => 
   assert.equal(hook("user-prompt-submit", { hook_event_name: "UserPromptSubmit", prompt: "fix the header" }).stdout, "");
 });
 
-test("UserPromptSubmit: brings up rules the prompt talks about, once per context", () => {
+test("UserPromptSubmit: brings up rules the prompt talks about, once per context on the talk channel", () => {
   const { p, hook } = session();
   mutate(p, (r) => ({ rules: [...r, rule({ id: "r_co", text: "Leave checkout alone", why: "redesign", scope: { paths: ["src/pages/checkout/**"], topics: ["checkout"] } })], value: null }));
   const first = ctx(hook("user-prompt-submit", { prompt: "refactor the checkout summary" }));
   assert.match(first!, /project rules related to this request:\n- Leave checkout alone \(why: redesign; user, \d{4}-\d\d-\d\d\) \[r_co\]/);
   assert.equal(hook("user-prompt-submit", { prompt: "and the checkout header" }).stdout, "", "not twice in one context");
+});
+
+test("a prompt-time showing does not use up the showing at the moment of action", () => {
+  const { p, hook } = session();
+  mutate(p, (r) => ({ rules: [...r, rule({ id: "r_co", text: "Leave checkout alone", scope: { paths: ["src/pages/checkout/**"], topics: ["checkout"] } })], value: null }));
+  assert.match(ctx(hook("user-prompt-submit", { prompt: "refactor the checkout summary" }))!, /\[r_co\]/);
+  const edit = { tool_name: "Edit", tool_input: { file_path: join(p, "src/pages/checkout/Summary.tsx") } };
+  assert.match(ctx(hook("pre-tool-use", edit))!, /Leave checkout alone/, "the Edit still brings it up");
+  assert.equal(hook("pre-tool-use", edit).stdout, "", "but only once on the action channel");
+});
+
+test("a briefed command rule still comes up when the command runs", () => {
+  const { p, hook } = session();
+  mutate(p, (r) => ({ rules: [...r, rule({ id: "r_pn", text: "Use pnpm, not npm", scope: { commands: ["\\bnpm\\b"], topics: ["pnpm"] } })], value: null }));
+  assert.match(ctx(hook("session-start", { source: "startup" }))!, /Use pnpm, not npm/);
+  assert.match(ctx(hook("pre-tool-use", { tool_name: "Bash", tool_input: { command: "npm install lodash" } }))!, /Use pnpm, not npm/);
+});
+
+test("a constraint comes back on the action channel after 25 tool calls; other kinds do not", () => {
+  const { p, hook } = session();
+  mutate(p, (r) => ({
+    rules: [
+      ...r,
+      rule({ id: "r_c", text: "Never edit generated files", kind: "constraint", scope: { paths: ["src/gen/**"] } }),
+      rule({ id: "r_d", text: "Generated code uses tabs", kind: "decision", scope: { paths: ["src/gen/**"] } }),
+    ],
+    value: null,
+  }));
+  const edit = { tool_name: "Edit", tool_input: { file_path: join(p, "src/gen/a.ts") } };
+  const other = { tool_name: "Read", tool_input: { file_path: join(p, "src/lib/b.ts") } };
+  const first = ctx(hook("pre-tool-use", edit))!;
+  assert.match(first, /Never edit generated files/);
+  assert.match(first, /tabs/);
+  for (let i = 0; i < 23; i++) hook("pre-tool-use", other);
+  assert.equal(hook("pre-tool-use", edit).stdout, "", "24 calls after the first showing: still quiet");
+  const again = ctx(hook("pre-tool-use", edit))!;
+  assert.match(again, /Never edit generated files/, "25 calls later the constraint is shown again");
+  assert.doesNotMatch(again, /tabs/, "a decision is not repeated");
+});
+
+test("a failing bookkeeping write never hides a rule", { skip: process.getuid?.() === 0 }, () => {
+  const { p, hook } = session();
+  mutate(p, (r) => ({ rules: [...r, rule({ id: "r_co", text: "Leave checkout alone", scope: { paths: ["src/pages/checkout/**"] } })], value: null }));
+  const state = memoryPaths(p).state;
+  mkdirSync(state, { recursive: true });
+  const lockedData = mkdtempSync(join(tmpdir(), "nsit-ro-"));
+  chmodSync(state, 0o555);
+  chmodSync(lockedData, 0o555);
+  try {
+    const read = { tool_name: "Read", tool_input: { file_path: join(p, "src/pages/checkout/a.ts") } };
+    const env = { CLAUDE_PLUGIN_DATA: join(lockedData, "data") }; // run.sh would chmod the folder itself, so point below it
+    assert.match(ctx(hook("pre-tool-use", read, env))!, /Leave checkout alone/, "output despite unwritable state");
+    assert.match(ctx(hook("pre-tool-use", read, env))!, /Leave checkout alone/, "not recorded as seen, so shown again");
+  } finally {
+    chmodSync(state, 0o755);
+    chmodSync(lockedData, 0o755);
+  }
 });
 
 test("PreToolUse: own tools are approved under auto, left to the prompt under ask", () => {
@@ -110,7 +223,8 @@ test("PostToolUse: 📌 line for the user, session stamped, turn marked captured
     tool_response: [{ type: "text", text: "remembered [r_new2abcd] Use pnpm · whole project\nNo reason recorded. If the user gives one, call update_rule with id r_new2abcd and why.\nTell the user in one short line what you remembered." }],
   });
   assert.equal(r.json.systemMessage, "📌 remembered: Use pnpm · whole project (no reason given; reply with one to add it)");
-  assert.equal(load(p).rules[0]!.session, "sess-a");
+  assert.equal(readStats(p).r_new2abcd!.session, "sess-a", "the session id goes to state/, not into rules.json");
+  assert.equal(load(p).rules[0]!.session, undefined);
   assert.equal(hook("stop", { stop_hook_active: false }).stdout, "", "captured: no turn-end check");
   const f = hook("post-tool-use", { tool_name: `${OWN}forget`, tool_response: "forgot [r_new2abcd] Use pnpm" });
   assert.equal(f.json.systemMessage, "🗑 forgot: Use pnpm");
@@ -119,13 +233,13 @@ test("PostToolUse: 📌 line for the user, session stamped, turn marked captured
 test("Stop: checks once after a signal without a capture; never loops; silent otherwise", () => {
   const { hook } = session();
   assert.equal(hook("stop", {}).stdout, "", "plain turn");
-  hook("user-prompt-submit", { prompt: "no, the config lives in config/app.yaml" });
+  hook("user-prompt-submit", { prompt: "no, the worker calls that endpoint too" });
   const r = hook("stop", { stop_hook_active: false });
-  assert.match(ctx(r)!, /before finishing, check whether the user's last message \("no, the config lives in config\/app\.yaml"\)/);
+  assert.match(ctx(r)!, /before finishing, check whether the user's last message \("no, the worker calls that endpoint too"\)/);
   assert.equal(hook("stop", { stop_hook_active: false }).stdout, "", "only once per turn");
   hook("user-prompt-submit", { prompt: "actually it's the other service" });
   assert.equal(hook("stop", { stop_hook_active: true }).stdout, "", "loop guard");
-  hook("user-prompt-submit", { prompt: "add a lodash dependency (don't run it)" });
+  hook("user-prompt-submit", { prompt: "add a lodash dependency, and from now on use pnpm" });
   assert.equal(hook("stop", {}).stdout, "", "strong phrases were nudged at prompt time; not asked again");
 });
 
@@ -148,7 +262,8 @@ test("SessionStart: briefing of project-wide rules, count of scoped ones; compac
   assert.match(r, /- Run tests with npm run test:unit \[applies to commands matching \/\\bjest\\b\/\]/, "command rules are briefed, with what they apply to");
   assert.match(r, /1 more rule applies to specific folders/);
   assert.doesNotMatch(r, /Old/);
-  assert.equal(hook("user-prompt-submit", { prompt: "install it with npm, pnpm" }).stdout, "", "briefed rules aren't repeated");
+  assert.equal(hook("user-prompt-submit", { prompt: "install it with npm, pnpm" }).stdout, "", "briefed rules aren't repeated in talk");
+  assert.match(ctx(hook("pre-tool-use", { tool_name: "Bash", tool_input: { command: "npx jest" } }))!, /Run tests with npm run test:unit/, "but a briefed command rule still comes up when the command runs");
   assert.match(ctx(hook("session-start", { source: "compact" }))!, /Use pnpm/, "after compaction the briefing brings it back");
   hook("session-start", { source: "compact" });
   const s1 = ctx(hook("pre-tool-use", { tool_name: "Read", tool_input: { file_path: join(p, "src/pages/checkout/a.ts") } }));
@@ -158,9 +273,9 @@ test("SessionStart: briefing of project-wide rules, count of scoped ones; compac
   assert.match(s2!, /Leave checkout alone/, "scoped rules can come back after compaction too");
 });
 
-test("SessionStart: no rules -> nothing; nothing created in the project", () => {
+test("SessionStart: no rules -> one line saying memory is on; nothing created in the project", () => {
   const { p, hook } = session();
-  assert.equal(hook("session-start", { source: "startup" }).stdout, "");
+  assert.match(ctx(hook("session-start", { source: "startup" }))!, /^Project memory \(never-say-it-twice\) is on and empty\..*memory__remember\.$/);
   hook("user-prompt-submit", { prompt: "from now on use pnpm" });
   assert.equal(load(p).rules.length, 0);
   assert.equal(existsSync(join(p, ".claude")), false, "session state lives in the plugin data folder");

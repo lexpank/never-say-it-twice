@@ -4,9 +4,9 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryPaths } from "../store/paths.ts";
 import { withLock } from "../store/lock.ts";
-import { atomicWrite } from "../store/store.ts";
+import { atomicWrite, ensureMemoryDir } from "../store/store.ts";
 
-export type RuleStats = { surfaced: number; lastSurfaced?: string; violations?: number };
+export type RuleStats = { surfaced: number; lastSurfaced?: string; violations?: number; /** the session that saved the rule */ session?: string };
 export type Stats = Record<string, RuleStats>;
 
 const file = (root: string) => join(memoryPaths(root).state, "stats.json");
@@ -21,12 +21,17 @@ export function readStats(root: string): Stats {
 
 export function updateStats(root: string, fn: (s: Stats) => void): void {
   const f = file(root);
+  ensureMemoryDir(memoryPaths(root)); // so the folder's .gitignore exists before anything lands in state/
   mkdirSync(memoryPaths(root).state, { recursive: true });
-  withLock(`${f}.lock`, () => {
-    const s = readStats(root);
-    fn(s);
-    atomicWrite(f, JSON.stringify(s, null, 1));
-  });
+  withLock(
+    `${f}.lock`,
+    () => {
+      const s = readStats(root);
+      fn(s);
+      atomicWrite(f, JSON.stringify(s, null, 1));
+    },
+    800, // under the hook budget
+  );
 }
 
 export function countSurfaced(root: string, ids: string[]): void {

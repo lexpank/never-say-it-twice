@@ -1,9 +1,11 @@
 // MCP tools: the structured way to write and read project memory. Each returns short plain text.
 import { load, mutate, newId } from "../store/store.ts";
 import type { Expiry, Kind, Rule, Scope, Who } from "../store/schema.ts";
+import { isAbsolute } from "node:path";
 import { matchesAny, normPath } from "../recall/glob.ts";
+import { relInside, relativeTo } from "../store/paths.ts";
 import { deriveTopics, words } from "../recall/topics.ts";
-import { MARK } from "../secrets/scrub.ts";
+import { contextFor, MARK, mostlySecret, scrubDeep } from "../secrets/scrub.ts";
 import { describeExpiry, describeScope } from "../recall/format.ts";
 
 export type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
@@ -34,14 +36,25 @@ const strList = (v: unknown, name: string): string[] | undefined => {
   return out.length ? out : undefined;
 };
 
+/**
+ * Project-relative globs. Only the fixed part before the first wildcard is resolved against the root (so ".." and
+ * absolute paths are handled by node:path); the wildcard part is kept as written.
+ */
 function cleanPaths(paths: string[] | undefined, root: string): string[] | undefined {
   return paths?.map((p) => {
-    let rel = p.replace(/\\/g, "/");
-    const r = root.replace(/\\/g, "/").replace(/\/+$/, "");
-    if (rel.startsWith(r + "/")) rel = rel.slice(r.length + 1);
-    else if (rel.startsWith("/") && !rel.startsWith(r)) throw new InputError(`path ${p} is outside this project`);
-    if (rel.split("/").includes("..")) throw new InputError(`path ${p} must stay inside the project`);
-    return normPath(rel);
+    const raw = p.replace(/\\/g, "/");
+    const wild = raw.search(/[*?{[]/);
+    const fixed = wild < 0 ? raw : raw.slice(0, raw.lastIndexOf("/", wild) + 1);
+    const rest = wild < 0 ? "" : raw.slice(fixed.length);
+    if (rest.split("/").includes("..")) throw new InputError(`path ${p} must stay inside the project`);
+    const rel = relInside(root, fixed || ".");
+    if (rel === undefined) {
+      // An absolute path or one climbing out with ".." is outside; say which.
+      throw new InputError(isAbsolute(raw) ? `path ${p} is outside this project` : `path ${p} must stay inside the project`);
+    }
+    const out = [rel, rest].filter(Boolean).join("/");
+    if (!out) throw new InputError(`path ${p} must name a file or folder inside the project`);
+    return fixed.endsWith("/") && !rest && !out.endsWith("/") ? out + "/" : out;
   });
 }
 
@@ -78,7 +91,8 @@ function parseExpiry(v: unknown, root: string): Expiry | undefined {
 }
 
 const KINDS: Kind[] = ["decision", "constraint", "preference", "lesson"];
-const norm = (t: string) => t.toLowerCase().replace(/\s+/g, " ").replace(/[.!\s]+$/, "").trim();
+// Two texts are "the same rule" when only case, punctuation and spacing differ.
+const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim();
 
 export function ruleLine(r: Rule): string {
   const exp = describeExpiry(r);
@@ -129,7 +143,8 @@ const remember: Tool = {
     const tools = strList(args.tools, "tools");
     const commands = checkRegexes(strList(args.commands, "commands"));
     const scope: Scope = { ...(paths ? { paths } : {}), ...(tools ? { tools } : {}), ...(commands ? { commands } : {}) };
-    const topics = strList(args.topics, "topics")?.map((t) => t.toLowerCase()) ?? deriveTopics(textIn, paths);
+    const givenTopics = strList(args.topics, "topics")?.map((t) => t.toLowerCase());
+    const topics = givenTopics ?? deriveTopics(textIn, paths);
     if (topics.length) scope.topics = topics;
     const expires = parseExpiry(args.expires, root);
     const replaces = strList(args.replaces, "replaces") ?? [];
@@ -138,18 +153,25 @@ const remember: Tool = {
       const now = new Date().toISOString();
       const same = rules.find((r) => r.status === "active" && norm(r.text) === norm(textIn));
       if (same) {
+        // Merge: only what this call names changes; the rest of the earlier scope, why and expiry stay.
         if (why) same.why = why;
-        same.scope = scope;
+        if (paths) same.scope.paths = paths;
+        if (tools) same.scope.tools = tools;
+        if (commands) same.scope.commands = commands;
+        if (givenTopics) same.scope.topics = givenTopics;
         if (expires) same.expires = expires;
-        return { rules, value: { id: same.id, updated: true } };
+        return { rules, value: { id: same.id, updated: true, replaced: [] as string[], unknown: [] as string[] } };
       }
       const id = newId();
+      const replaced: string[] = [];
       for (const r of rules) {
         if (replaces.includes(r.id) && r.status === "active") {
           r.status = "superseded";
           r.supersededBy = id;
+          replaced.push(r.id);
         }
       }
+      const unknown = replaces.filter((x) => !rules.some((r) => r.id === x));
       const rule: Rule = {
         id,
         text: textIn,
@@ -160,9 +182,9 @@ const remember: Tool = {
         scope,
         ...(expires ? { expires } : {}),
         status: "active",
-        ...(replaces.length ? { supersedes: replaces } : {}),
+        ...(replaced.length ? { supersedes: replaced } : {}),
       };
-      return { rules: [...rules, rule], value: { id, updated: false } };
+      return { rules: [...rules, rule], value: { id, updated: false, replaced, unknown } };
     });
     if (res.rejected.includes(res.value.id))
       return text(
@@ -173,7 +195,8 @@ const remember: Tool = {
     const lines = [`${res.value.updated ? "already remembered, updated" : "remembered"} ${ruleLine(saved)}`];
     if (saved.text.includes(MARK)) lines.push("Part of it looked like a secret and was removed before saving.");
     if (!saved.why) lines.push(`No reason recorded. If the user gives one, call update_rule with id ${saved.id} and why.`);
-    if (replaces.length) lines.push(`Replaced: ${replaces.join(", ")}.`);
+    if (res.value.replaced.length) lines.push(`Replaced: ${res.value.replaced.join(", ")}.`);
+    if (res.value.unknown.length) lines.push(`Unknown ids, not replaced: ${res.value.unknown.join(", ")}.`);
     lines.push("Tell the user in one short line what you remembered.");
     return text(lines.join("\n"));
   },
@@ -214,7 +237,7 @@ const forget: Tool = {
 const updateRule: Tool = {
   name: "update_rule",
   description:
-    "Change a remembered rule in place: its text, reason, scope or expiry. Use it when the user corrects or adds to a rule (\"that applies to all of src/pages\", \"because the API is rate limited\").",
+    "Change a remembered rule in place: its text, reason, scope or expiry. Use it when the user corrects or adds to a rule (\"that applies to all of src/pages\", \"because the API is rate limited\"). To remove a scope field pass an empty list (paths: [], tools: [], commands: []); to remove the expiry pass expires: null.",
   inputSchema: {
     type: "object",
     properties: {
@@ -223,6 +246,10 @@ const updateRule: Tool = {
       why: { type: "string" },
       kind: { type: "string", enum: KINDS },
       ...SCOPE_PROPS,
+      paths: { ...SCOPE_PROPS.paths, description: `${SCOPE_PROPS.paths.description} An empty list removes the path scope.` },
+      tools: { ...SCOPE_PROPS.tools, description: `${SCOPE_PROPS.tools.description} An empty list removes the tool scope.` },
+      commands: { ...SCOPE_PROPS.commands, description: `${SCOPE_PROPS.commands.description} An empty list removes the command scope.` },
+      expires: { ...SCOPE_PROPS.expires, type: ["object", "null"], description: `${SCOPE_PROPS.expires.description} null removes the expiry.` },
     },
     required: ["id"],
     additionalProperties: false,
@@ -231,11 +258,19 @@ const updateRule: Tool = {
     const id = str(args.id, "id", true)!;
     const textIn = str(args.text, "text");
     const why = str(args.why, "why");
+    // [] means "remove this scope field"; strList turns it into undefined, so ask separately.
+    const clear = (v: unknown) => Array.isArray(v) && v.length === 0;
     const paths = cleanPaths(strList(args.paths, "paths"), root);
     const tools = strList(args.tools, "tools");
     const commands = checkRegexes(strList(args.commands, "commands"));
     const topics = strList(args.topics, "topics");
     const expires = parseExpiry(args.expires, root);
+    // A new text that is mostly secret would make the store drop the whole rule: check first, change nothing.
+    if (textIn) {
+      const scrubbed = scrubDeep({ text: textIn }, contextFor(root)).text;
+      if (scrubbed !== textIn && mostlySecret(scrubbed))
+        return text("Nothing was changed: the new text looked like a secret, so the rule is kept as it was. Store where the secret lives instead.", true);
+    }
     const res = mutate(root, (rules) => {
       const r = rules.find((x) => x.id === id);
       if (!r) return { rules, value: null };
@@ -243,11 +278,15 @@ const updateRule: Tool = {
       if (why) r.why = why;
       if (KINDS.includes(args.kind as Kind)) r.kind = args.kind as Kind;
       if (paths) r.scope.paths = paths;
+      else if (clear(args.paths)) delete r.scope.paths;
       if (tools) r.scope.tools = tools;
+      else if (clear(args.tools)) delete r.scope.tools;
       if (commands) r.scope.commands = commands;
+      else if (clear(args.commands)) delete r.scope.commands;
       if (topics) r.scope.topics = topics.map((t) => t.toLowerCase());
-      else if (textIn || paths) r.scope.topics = deriveTopics(r.text, r.scope.paths);
+      else if (textIn || paths || clear(args.paths)) r.scope.topics = deriveTopics(r.text, r.scope.paths);
       if (expires) r.expires = expires;
+      else if (args.expires === null) delete r.expires;
       return { rules, value: r.id };
     });
     if (!res.value) return text(`No rule with id ${id}.`, true);
@@ -274,7 +313,10 @@ const listRules: Tool = {
     const all = args.status === "all";
     let rules = store.rules.filter((r) => all || r.status === "active");
     const path = str(args.path, "path");
-    if (path) rules = rules.filter((r) => !r.scope.paths?.length || matchesAny(normPath(path), r.scope.paths));
+    if (path) {
+      const rel = relativeTo(root, path) ?? normPath(path); // an absolute path inside the project becomes relative
+      rules = rules.filter((r) => !r.scope.paths?.length || matchesAny(rel, r.scope.paths));
+    }
     const query = str(args.query, "query");
     if (query) {
       const q = words(query);

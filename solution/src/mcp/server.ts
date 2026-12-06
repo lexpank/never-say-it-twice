@@ -8,6 +8,12 @@ const PROTOCOL = "2025-06-18";
 const KNOWN_PROTOCOLS = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 const SERVER_INFO = { name: "never-say-it-twice", version: "0.1.0" };
 
+// Claude Code adds this to the system prompt, so a fresh project with no rules still knows what the memory is for.
+const INSTRUCTIONS =
+  "This server is the project's memory. Call `remember` when the user states a lasting rule, preference, decision or correction: " +
+  "include why (if known), the narrowest scope, and put \"until X\" into expires. Do not call it for one-off task instructions. " +
+  "Never store secrets; say where they live instead. `list_rules` shows what is remembered.";
+
 type Req = { jsonrpc: "2.0"; id?: number | string | null; method: string; params?: Record<string, unknown> };
 type Res = { jsonrpc: "2.0"; id: number | string | null; result?: unknown; error?: { code: number; message: string } };
 
@@ -21,7 +27,7 @@ export function dispatch(req: Req, root: string, tools: Tool[] = TOOLS): Res | n
     case "initialize": {
       const asked = req.params?.protocolVersion;
       const version = typeof asked === "string" && KNOWN_PROTOCOLS.includes(asked) ? asked : PROTOCOL;
-      return ok({ protocolVersion: version, capabilities: { tools: {} }, serverInfo: SERVER_INFO });
+      return ok({ protocolVersion: version, capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: INSTRUCTIONS });
     }
     case "notifications/initialized":
     case "notifications/cancelled":

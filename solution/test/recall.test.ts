@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { globToRegExp, matchesGlob, pathsIn } from "../src/recall/glob.ts";
+import { globToRegExp, matchesGlob, pathsIn, tokenMatchesAny } from "../src/recall/glob.ts";
 import { deriveTopics, words } from "../src/recall/topics.ts";
 import { select, isLive } from "../src/recall/select.ts";
 import { rule } from "./helpers/project.ts";
@@ -25,6 +25,16 @@ test("glob table", () => {
     ["./src/a.ts", "src/a.ts", true],
     ["/src/a.ts", "./src/a.ts", true],
     ["src/a.ts", "src/a.tsx", false],
+    ["src/pages/checkout/**", "src/pages/checkout", true],
+    ["src/pages/checkout/**", "src/pages/checkout/", true],
+    ["*.spec.ts", "src/x/a.spec.ts", true],
+    ["*.spec.ts", "a.spec.ts", true],
+    ["Makefile", "Makefile", true],
+    ["Makefile", "sub/Makefile", true],
+    ["Makefile", "sub/Makefile.bak", false],
+    ["/Makefile", "sub/Makefile", false],
+    ["src/*.spec.ts", "lib/src/a.spec.ts", false],
+    ["docs/Makefile", "sub/docs/Makefile", false],
   ];
   for (const [g, p, want] of cases) assert.equal(matchesGlob(p, g), want, `${g} vs ${p}`);
   assert.ok(globToRegExp("a.b(c)").test("a.b(c)"), "regex characters are escaped");
@@ -34,18 +44,30 @@ test("pathsIn finds paths in prose and commands", () => {
   assert.deepEqual(pathsIn("please fix src/pages/checkout/Summary.tsx now"), ["src/pages/checkout/Summary.tsx"]);
   assert.deepEqual(pathsIn("rm -rf ./build/cache && ls"), ["build/cache"]);
   assert.deepEqual(pathsIn("look at Summary.tsx"), ["Summary.tsx"]);
+  assert.deepEqual(pathsIn("sed -i '' src/pages/checkout/*.tsx"), ["src/pages/checkout/*.tsx"]);
+  assert.deepEqual(pathsIn("ls src/pages/checkout|wc -l"), ["src/pages/checkout"]);
+  assert.deepEqual(pathsIn("cp a.ts src/pages/checkout/>x"), ["a.ts", "src/pages/checkout/"]);
+  assert.deepEqual(pathsIn("see https://example.com/docs, e.g. nothing"), [], "urls and prose are not paths");
+});
+
+test("commands and prompts that touch a rule's folder match, with globs and separators", () => {
+  const globs = ["src/pages/checkout/**"];
+  for (const cmd of [
+    "sed -i '' src/pages/checkout/*.tsx",
+    "ls src/pages/checkout|wc -l",
+    "cp a.ts src/pages/checkout/>x",
+    "rm -rf src/pages/checkout",
+    "git checkout -- src/pages/checkout",
+    "cat src/pages/**/*.tsx",
+  ])
+    assert.ok(pathsIn(cmd).some((t) => tokenMatchesAny(t, globs)), cmd);
+  assert.ok(!pathsIn("ls src/pages/cart/*.tsx").some((t) => tokenMatchesAny(t, globs)));
+  assert.ok(!pathsIn("rm src/pages/checkoutV2").some((t) => tokenMatchesAny(t, globs)));
 });
 
 test("topics: words, stems, derivation", () => {
   assert.deepEqual([...words("Don't run the migrations from now on")].sort(), ["migration"]);
-  assert.deepEqual(deriveTopics("Leave the checkout pages alone until the redesign merges", ["src/pages/checkout/**"]), [
-    "checkout",
-    "page",
-    "src",
-    "leave",
-    "alone",
-    "redesign",
-  ]);
+  assert.deepEqual(deriveTopics("Leave the checkout pages alone until the redesign merges", ["src/pages/checkout/**"]), ["checkout", "redesign", "merge"]);
   assert.deepEqual(deriveTopics("Use pnpm, not npm"), ["pnpm"]);
 });
 
@@ -63,7 +85,10 @@ test("action recall: path, command, tool; never project-wide rules", () => {
   assert.deepEqual(ids(select(rules, { tool: "Bash", command: "pnpm install" })), []);
   assert.deepEqual(ids(select(rules, { tool: "Bash", command: "rm src/pages/checkout/old.ts" })), ["r_co"], "path inside a command");
   assert.deepEqual(ids(select(rules, { tool: "Edit", path: "src/gen/api.ts" })), ["r_ed"]);
-  assert.deepEqual(ids(select(rules, { tool: "Read", path: "src/gen/api.ts" })), [], "tool scope must also fit");
+  assert.deepEqual(ids(select(rules, { tool: "Read", path: "src/gen/api.ts" })), ["r_ed"], "tools are ignored when paths are given");
+  const toolsOnly = rule({ id: "r_to", text: "No edits at all", scope: { tools: ["edit"] } });
+  assert.deepEqual(ids(select([toolsOnly], { tool: "Edit", path: "a.ts" })), ["r_to"], "tool names compare case-insensitively");
+  assert.deepEqual(ids(select([toolsOnly], { tool: "Read", path: "a.ts" })), []);
 });
 
 test("prompt recall: topics and mentioned paths", () => {

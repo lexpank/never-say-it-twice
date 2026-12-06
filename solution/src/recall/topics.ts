@@ -12,6 +12,15 @@ const STOP = new Set(
   ).split(" "),
 );
 
+// Extra words that make poor derived topics: folder names every project has, and everyday verbs.
+// Only deriveTopics drops them: a rule's explicit topics and the prompt's words are left alone.
+const DERIVE_STOP = new Set(
+  (
+    "src lib app apps test tests spec packages package components component pages page utils util index main dist build " +
+    "public assets edit add fix leave keep alone change update touch modify create delete remove write read next source code"
+  ).split(" "),
+);
+
 export function stem(w: string): string {
   if (w.length > 4 && w.endsWith("ies")) return w.slice(0, -3) + "y";
   if (w.length > 4 && w.endsWith("es") && /(?:ss|sh|ch|x|z)es$/.test(w)) return w.slice(0, -2);
@@ -33,7 +42,7 @@ export function words(text: string): Set<string> {
 export function deriveTopics(text: string, paths: string[] = []): string[] {
   const out: string[] = [];
   const add = (w: string) => {
-    if (w.length >= 3 && !STOP.has(w) && !out.includes(w) && out.length < 6) out.push(w);
+    if (w.length >= 4 && !STOP.has(w) && !DERIVE_STOP.has(w) && !out.includes(w) && out.length < 6) out.push(w);
   };
   for (const p of paths) {
     for (const seg of p.split("/").reverse()) {

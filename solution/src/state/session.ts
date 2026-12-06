@@ -4,18 +4,28 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { withLock } from "../store/lock.ts";
-import { atomicWrite } from "../store/store.ts";
+import { atomicWrite, ensureMemoryDir } from "../store/store.ts";
 import { memoryPaths } from "../store/paths.ts";
 import { contextFor, scrubDeep } from "../secrets/scrub.ts";
 
 export type Signal = "strong" | "weak" | null;
 export type Turn = { signal: Signal; snippet?: string; captured: boolean };
+/** "talk": the briefing and prompt-time recall. "action": PreToolUse, just before a tool touches something. */
+export type Channel = "talk" | "action";
+export type ActionShown = { epoch: number; call: number };
 export type SessionState = {
   epoch: number;
-  /** agentKey -> ruleId -> epoch in which it was shown */
+  /** talk channel: agentKey -> ruleId -> epoch in which it was shown */
   surfaced: Record<string, Record<string, number>>;
+  /** action channel: agentKey -> ruleId -> epoch and tool-call count at the last showing */
+  acted: Record<string, Record<string, ActionShown>>;
+  /** agentKey -> tool calls seen by PreToolUse, for showing constraints again after a while */
+  calls: Record<string, number>;
   turn: Turn;
 };
+
+/** Hooks must answer within their budget (1.5 s), so they never wait long for a lock. */
+const LOCK_WAIT_MS = 800;
 
 const MAX_AGE_MS = 14 * 24 * 3600 * 1000;
 
@@ -28,7 +38,7 @@ function fileFor(root: string, sessionId: string): string {
   return join(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
 }
 
-const empty = (): SessionState => ({ epoch: 0, surfaced: {}, turn: { signal: null, captured: false } });
+const empty = (): SessionState => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, turn: { signal: null, captured: false } });
 
 export function readSession(root: string, sessionId: string): SessionState {
   try {
@@ -41,21 +51,44 @@ export function readSession(root: string, sessionId: string): SessionState {
 
 export function updateSession<T>(root: string, sessionId: string, fn: (s: SessionState) => T): T {
   const file = fileFor(root, sessionId);
+  if (!process.env.CLAUDE_PLUGIN_DATA) ensureMemoryDir(memoryPaths(root)); // so the folder's .gitignore exists
   mkdirSync(sessionsDir(root), { recursive: true });
-  return withLock(`${file}.lock`, () => {
-    const s = readSession(root, sessionId);
-    const value = fn(s);
-    atomicWrite(file, JSON.stringify(scrubDeep(s, contextFor(root))));
-    return value;
-  });
+  return withLock(
+    `${file}.lock`,
+    () => {
+      const s = readSession(root, sessionId);
+      const value = fn(s);
+      atomicWrite(file, JSON.stringify(scrubDeep(s, contextFor(root))));
+      return value;
+    },
+    LOCK_WAIT_MS,
+  );
 }
 
 export const agentKey = (agentId: unknown) => (typeof agentId === "string" && agentId ? agentId : "main");
 
-/** Ids already shown in this agent's current context. */
-export function surfacedIn(s: SessionState, agent: string): Set<string> {
-  const seen = s.surfaced[agent] ?? {};
-  return new Set(Object.keys(seen).filter((id) => seen[id] === s.epoch));
+/** How often a constraint may come back on the action channel: after this many tool calls. */
+export const RESHOW_AFTER_CALLS = 25;
+
+/**
+ * Ids already shown in this agent's current context on this channel (so not to be shown again).
+ * On the action channel a constraint counts as unseen again 25 tool calls after its last showing.
+ */
+export function surfacedIn(s: SessionState, agent: string, channel: Channel = "talk", constraints: Set<string> = new Set()): Set<string> {
+  if (channel === "talk") {
+    const seen = s.surfaced[agent] ?? {};
+    return new Set(Object.keys(seen).filter((id) => seen[id] === s.epoch));
+  }
+  const acted = s.acted[agent] ?? {};
+  const now = s.calls[agent] ?? 0;
+  return new Set(
+    Object.keys(acted).filter((id) => acted[id]!.epoch === s.epoch && !(constraints.has(id) && now - acted[id]!.call >= RESHOW_AFTER_CALLS)),
+  );
+}
+
+/** Count one more tool call in this agent's context; returns the new count. */
+export function countCall(root: string, sessionId: string, agent: string): number {
+  return updateSession(root, sessionId, (s) => (s.calls[agent] = (s.calls[agent] ?? 0) + 1));
 }
 
 export function cleanupSessions(root: string): void {

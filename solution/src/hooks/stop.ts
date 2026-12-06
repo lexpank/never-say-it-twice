@@ -11,9 +11,13 @@ export const stop: Handler = (payload, root) => {
   const sid = payload.session_id ?? "unknown";
   const turn = readSession(root, sid).turn;
   if (turn.signal !== "weak" || turn.captured) return;
-  updateSession(root, sid, (s) => {
-    s.turn = { signal: null, captured: false }; // at most once per turn
-  });
+  try {
+    updateSession(root, sid, (s) => {
+      s.turn = { signal: null, captured: false }; // at most once per turn
+    });
+  } catch {
+    /* the check still goes out */
+  }
   const quoted = turn.snippet ? ` ("${turn.snippet}")` : "";
   return context(
     "Stop",

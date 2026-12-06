@@ -3,20 +3,13 @@ import { context, type Handler } from "./io.ts";
 import { isOwnTool } from "./names.ts";
 import { approveMode } from "../config.ts";
 import { load } from "../store/store.ts";
-import { recall, ruleBlock } from "./recall.ts";
-import { normPath } from "../recall/glob.ts";
+import { markShown, recall, ruleBlock } from "./recall.ts";
+import { agentKey, countCall } from "../state/session.ts";
+import { relativeTo } from "../store/paths.ts";
+
+export { relativeTo };
 
 const FILE_TOOLS = new Set(["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"]);
-
-/** Project-relative path of an absolute or relative file path; undefined when it is outside the project. */
-export function relativeTo(root: string, file: string): string | undefined {
-  const r = root.replace(/\\/g, "/").replace(/\/+$/, "");
-  const f = file.replace(/\\/g, "/");
-  if (f.startsWith(r + "/")) return normPath(f.slice(r.length + 1));
-  if (f.startsWith("/")) return undefined;
-  const rel = normPath(f);
-  return rel.split("/").includes("..") ? undefined : rel;
-}
 
 export const preToolUse: Handler = (payload, root) => {
   const name = payload.tool_name;
@@ -47,7 +40,14 @@ export const preToolUse: Handler = (payload, root) => {
 
   const store = load(root);
   if (store.readOnly || store.rules.length === 0) return;
-  const rules = recall(root, payload, store.rules, situation);
+  try {
+    countCall(root, payload.session_id ?? "unknown", agentKey(payload.agent_id)); // lets constraints come back after a while
+  } catch {
+    /* counting is a nicety */
+  }
+  const rules = recall(root, payload, store.rules, situation, "action");
   if (!rules.length) return;
-  return context("PreToolUse", ruleBlock(`never-say-it-twice: project rules for ${label}:`, rules));
+  const out = context("PreToolUse", ruleBlock(`never-say-it-twice: project rules for ${label}:`, rules));
+  markShown(root, payload, rules.map((r) => r.id), "action");
+  return out;
 };

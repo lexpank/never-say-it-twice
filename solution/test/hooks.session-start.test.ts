@@ -1,5 +1,5 @@
 import { test } from "node:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { mutate } from "../src/store/store.ts";
@@ -9,11 +9,12 @@ import { handle } from "../src/hooks/io.ts";
 
 const payload = (cwd: string) => ({ session_id: "s1", cwd, hook_event_name: "SessionStart", source: "startup" });
 
-test("no rules: prints nothing, exits 0", () => {
+test("no rules: one line saying memory is on and empty, exits 0, creates nothing", () => {
   const p = tempProject();
   const r = runHook("session-start", payload(p), p);
   assert.equal(r.code, 0);
-  assert.equal(r.stdout, "");
+  assert.match(r.json.hookSpecificOutput.additionalContext, /is on and empty.*memory__remember/);
+  assert.equal(existsSync(join(p, ".claude")), false);
 });
 
 test("with rules: a briefing of the live ones", () => {

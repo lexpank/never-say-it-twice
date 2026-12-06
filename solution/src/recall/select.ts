@@ -1,6 +1,6 @@
 // Which rules belong to this moment. Pure: rules + situation in, ranked matches out.
 import type { Kind, Rule } from "../store/schema.ts";
-import { matchesAny, normPath, pathsIn } from "./glob.ts";
+import { normPath, pathsIn, tokenMatchesAny } from "./glob.ts";
 import { stem, words } from "./topics.ts";
 
 export type Situation = {
@@ -17,7 +17,7 @@ export type Situation = {
 export type How = "path" | "command" | "tool" | "topic";
 export type Match = { rule: Rule; how: How };
 
-const KIND_RANK: Record<Kind, number> = { constraint: 0, decision: 1, lesson: 2, preference: 3 };
+export const KIND_RANK: Record<Kind, number> = { constraint: 0, decision: 1, lesson: 2, preference: 3 };
 const HOW_RANK: Record<How, number> = { path: 0, command: 0, tool: 1, topic: 2 };
 
 export function isLive(r: Rule, now: Date = new Date()): boolean {
@@ -31,6 +31,9 @@ export function isProjectWide(r: Rule): boolean {
   const s = r.scope;
   return !s.paths?.length && !s.tools?.length && !s.commands?.length;
 }
+
+/** Rules not tied to a folder are about how to work in general (use pnpm, never push to main): brief them at session start. */
+export const isBriefed = (r: Rule) => !r.scope.paths?.length;
 
 function commandMatches(command: string, patterns: string[] | undefined): boolean {
   return !!patterns?.some((p) => {
@@ -49,23 +52,25 @@ function actionMatch(r: Rule, s: Situation): How | null {
   let how: How | null = null;
   if (sc.paths?.length) {
     const targets = s.path ? [normPath(s.path)] : s.command ? pathsIn(s.command) : [];
-    if (!targets.some((t) => matchesAny(t, sc.paths))) return null;
+    if (!targets.some((t) => tokenMatchesAny(t, sc.paths))) return null;
     how = "path";
   }
   if (sc.commands?.length) {
     if (!s.command || !commandMatches(s.command, sc.commands)) return null;
     how = how ?? "command";
   }
-  if (sc.tools?.length) {
-    if (!s.tool || !sc.tools.includes(s.tool)) return null;
-    how = how ?? "tool";
+  // Tools narrow a rule only when nothing else does: "src/gen/**, Edit/Write" must also show on a Read of src/gen/x.ts.
+  if (sc.tools?.length && !sc.paths?.length && !sc.commands?.length) {
+    const t = s.tool?.toLowerCase();
+    if (!t || !sc.tools.some((x) => x.toLowerCase() === t)) return null;
+    how = "tool";
   }
   return how;
 }
 
 /** Does the prompt talk about this rule's subject? */
 function promptMatch(r: Rule, prompt: string, promptWords: Set<string>): How | null {
-  if (r.scope.paths?.length && pathsIn(prompt).some((p) => matchesAny(p, r.scope.paths))) return "path";
+  if (r.scope.paths?.length && pathsIn(prompt).some((p) => tokenMatchesAny(p, r.scope.paths))) return "path";
   if (r.scope.topics?.some((t) => promptWords.has(stem(t.toLowerCase())))) return "topic";
   return null;
 }

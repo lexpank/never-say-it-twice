@@ -18,6 +18,8 @@ test("MCP session: initialize, list tools, call list_rules", async () => {
   const init = await c.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
   assert.equal(init.result.serverInfo.name, "never-say-it-twice");
   assert.ok(init.result.capabilities.tools);
+  const ins = init.result.instructions as string;
+  assert.ok(ins.length <= 600 && /remember/.test(ins) && /list_rules/.test(ins) && /secret/.test(ins), "server instructions tell Claude when to capture");
   c.notify("notifications/initialized");
 
   const list = await c.request("tools/list");

@@ -3,7 +3,7 @@ import { context, type Handler } from "./io.ts";
 import { detect, snippet } from "../capture/phrases.ts";
 import { readSession, updateSession } from "../state/session.ts";
 import { load } from "../store/store.ts";
-import { recall, ruleBlock } from "./recall.ts";
+import { markShown, recall, ruleBlock } from "./recall.ts";
 import { tool } from "./names.ts";
 
 export const NUDGE = `never-say-it-twice: this message may state a lasting rule or decision. If it does, call ${tool("remember")} (narrowest scope; an "until …" condition goes into expires; include why if given). If it only concerns the current task, ignore this.`;
@@ -14,17 +14,25 @@ export const userPromptSubmit: Handler = (payload, root) => {
   const sid = payload.session_id ?? "unknown";
   // A new turn starts: record its signal (or clear the last one). Skip the write when there is nothing to change.
   if (tier || readSession(root, sid).turn.signal) {
-    updateSession(root, sid, (s) => {
-      s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false } : { signal: null, captured: false };
-    });
+    try {
+      updateSession(root, sid, (s) => {
+        s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false } : { signal: null, captured: false };
+      });
+    } catch {
+      /* a failed write must not swallow the rest of the answer */
+    }
   }
 
   const parts: string[] = [];
   if (tier === "strong") parts.push(NUDGE);
   const store = load(root);
+  let shown: string[] = [];
   if (!store.readOnly && prompt) {
-    const rules = recall(root, payload, store.rules, { prompt });
+    const rules = recall(root, payload, store.rules, { prompt }, "talk");
     if (rules.length) parts.push(ruleBlock("never-say-it-twice: project rules related to this request:", rules));
+    shown = rules.map((r) => r.id);
   }
-  return parts.length ? context("UserPromptSubmit", parts.join("\n\n")) : undefined;
+  const out = parts.length ? context("UserPromptSubmit", parts.join("\n\n")) : undefined;
+  markShown(root, payload, shown, "talk");
+  return out;
 };

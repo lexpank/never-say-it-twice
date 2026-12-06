@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TOOLS, runTool } from "../src/mcp/tools.ts";
 import { load } from "../src/store/store.ts";
+import { relativeTo } from "../src/store/paths.ts";
 import { allBytes, tempProject } from "./helpers/project.ts";
 import { fakeSecrets, shapelessSecret } from "./helpers/fake-secrets.ts";
 
@@ -127,4 +128,89 @@ test("list_rules filters by path glob and query, shows who/when/why", () => {
   assert.match(call("list_rules", { path: "a/b.test.ts" }, root).text, /vitest/);
   assert.doesNotMatch(call("list_rules", { path: "a/b.test.tsx" }, root).text, /vitest/);
   assert.match(call("list_rules", { query: "english" }, root).text, /^- \[r_\w+\] Answer in British English/);
+});
+
+test("remember on the same text merges scope: only the fields given change", () => {
+  const root = tempProject();
+  call("remember", { text: "Use pnpm, not npm!", why: "lockfile", paths: ["pkg/**"], commands: ["\\bnpm\\b"], expires: { type: "manual" } }, root);
+  const r = call("remember", { text: "use pnpm not npm", commands: ["\\bnpm i\\b"] }, root);
+  assert.match(r.text, /^already remembered, updated/);
+  const rules = load(root).rules;
+  assert.equal(rules.length, 1, "punctuation and case do not make a new rule");
+  assert.deepEqual(rules[0]!.scope.paths, ["pkg/**"]);
+  assert.deepEqual(rules[0]!.scope.commands, ["\\bnpm i\\b"]);
+  assert.equal(rules[0]!.why, "lockfile");
+  assert.deepEqual(rules[0]!.expires, { type: "manual" });
+});
+
+test("replaces reports unknown ids instead of claiming a replacement", () => {
+  const root = tempProject();
+  call("remember", { text: "Use yarn" }, root);
+  const old = load(root).rules[0]!.id;
+  const r = call("remember", { text: "Use pnpm", replaces: [old, "r_x"] }, root);
+  assert.match(r.text, new RegExp(`Replaced: ${old}\\.`));
+  assert.match(r.text, /Unknown ids, not replaced: r_x\./);
+  const none = call("remember", { text: "Use bun", replaces: ["r_y"] }, root);
+  assert.doesNotMatch(none.text, /Replaced:/);
+  assert.match(none.text, /Unknown ids, not replaced: r_y/);
+  assert.equal(load(root).rules.find((x) => x.text === "Use bun")!.supersedes, undefined);
+});
+
+test("update_rule with a secret as new text leaves the rule untouched", () => {
+  const root = tempProject();
+  call("remember", { text: "Use the staging API", why: "x" }, root);
+  const id = load(root).rules[0]!.id;
+  const key = fakeSecrets()[2]!.value;
+  const r = call("update_rule", { id, text: key }, root);
+  assert.equal(r.isError, true);
+  assert.match(r.text, /Nothing was changed/);
+  const rules = load(root).rules;
+  assert.equal(rules.length, 1);
+  assert.equal(rules[0]!.text, "Use the staging API");
+});
+
+test("update_rule can clear paths, tools, commands and expiry", () => {
+  const root = tempProject();
+  call("remember", { text: "Careful here", paths: ["src/**"], tools: ["Edit"], commands: ["\\bnpm\\b"], expires: { type: "manual" } }, root);
+  const id = load(root).rules[0]!.id;
+  call("update_rule", { id, paths: [], tools: [], commands: [], expires: null }, root);
+  const r = load(root).rules[0]!;
+  assert.equal(r.scope.paths, undefined);
+  assert.equal(r.scope.tools, undefined);
+  assert.equal(r.scope.commands, undefined);
+  assert.equal(r.expires, undefined);
+  const schema = TOOLS.find((t) => t.name === "update_rule")!.inputSchema as any;
+  assert.match(schema.properties.paths.description, /empty list removes/);
+  assert.match(schema.properties.expires.description, /null removes/);
+});
+
+test("paths: absolute inside the project is made relative; siblings and ../ are rejected; globs survive", () => {
+  const root = tempProject();
+  assert.match(call("remember", { text: "a", paths: [`${root}x/foo`] }, root).text, /outside this project/, "sibling folder sharing a name prefix");
+  assert.match(call("remember", { text: "b", paths: ["src/../../x"] }, root).text, /inside the project/);
+  const ok = call("remember", { text: "c", paths: [`${root}/src/gen/**`, "src/**/*.{ts,tsx}", "./lib/", "*.spec.ts", "src/a/../b/**"] }, root);
+  assert.equal(ok.isError, false, ok.text);
+  assert.deepEqual(load(root).rules[0]!.scope.paths, ["src/gen/**", "src/**/*.{ts,tsx}", "lib/", "*.spec.ts", "src/b/**"]);
+});
+
+test("relativeTo resolves .., rejects outside paths, and follows symlinked roots", () => {
+  const root = tempProject();
+  assert.equal(relativeTo(root, `${root}/src/a.ts`), "src/a.ts");
+  assert.equal(relativeTo(root, `${root}/src/../lib/b.ts`), "lib/b.ts");
+  assert.equal(relativeTo(root, `${root}/../etc/passwd`), undefined);
+  assert.equal(relativeTo(root, `${root}x/foo`), undefined, "sibling sharing a prefix");
+  assert.equal(relativeTo(root, "src/../../x"), undefined);
+  assert.equal(relativeTo(root, "src/c.ts"), "src/c.ts");
+  const link = `${root}-link`;
+  symlinkSync(root, link);
+  mkdirSync(`${root}/src`, { recursive: true });
+  assert.equal(relativeTo(root, `${link}/src/new.ts`), "src/new.ts", "file reached through a symlink to the root");
+  assert.equal(relativeTo(link, `${root}/src/new.ts`), "src/new.ts", "root given as a symlink");
+});
+
+test("list_rules path may be absolute inside the project", () => {
+  const root = tempProject();
+  call("remember", { text: "Leave checkout alone", paths: ["src/pages/checkout/**"] }, root);
+  assert.match(call("list_rules", { path: `${root}/src/pages/checkout/a.tsx` }, root).text, /Leave checkout alone/);
+  assert.match(call("list_rules", { path: `${root}/src/lib/a.tsx` }, root).text, /No matching rules/);
 });

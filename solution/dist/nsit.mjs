@@ -229,8 +229,8 @@ function mostlySecret(scrubbed) {
 }
 
 // src/store/paths.ts
-import { existsSync } from "node:fs";
-import { dirname, join as join2, resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join as join2, relative, resolve, sep } from "node:path";
 function projectRoot(cwd) {
   const fromEnv = process.env.CLAUDE_PROJECT_DIR;
   if (fromEnv) return resolve(fromEnv);
@@ -256,6 +256,30 @@ function memoryPaths(root) {
   };
 }
 var MEMORY_GITIGNORE = "# never-say-it-twice: rules.json is shared; these are per-machine\nlog.jsonl\nstate/\n*.lock\n*.tmp\n";
+var inside = (rel) => !isAbsolute(rel) && rel.split(sep)[0] !== "..";
+function relInside(root, file2) {
+  const abs = resolve(root, file2);
+  const roots = [resolve(root)];
+  const files = [abs];
+  try {
+    roots.push(realpathSync(root));
+  } catch {
+  }
+  try {
+    files.push(join2(realpathSync(dirname(abs)), basename(abs)));
+  } catch {
+  }
+  for (const f of files) {
+    for (const r of roots) {
+      const rel = relative(r, f);
+      if (inside(rel)) return rel.split(sep).join("/");
+    }
+  }
+  return void 0;
+}
+function relativeTo(root, file2) {
+  return relInside(root, file2) || void 0;
+}
 
 // src/util/log.ts
 function audit(root, entry) {
@@ -530,38 +554,45 @@ function normPath(p) {
   return p.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "").replace(/\/{2,}/g, "/");
 }
 function globToRegExp(glob) {
-  const g = normPath(glob.trim());
-  const hit = cache2.get(g);
+  const raw = glob.trim();
+  const hit = cache2.get(raw);
   if (hit) return hit;
-  let re;
-  if (!/[*?{]/.test(g)) {
-    const base = g.replace(/\/+$/, "").replace(/[.+^$()|[\]\\]/g, "\\$&");
-    re = `^${base}(?:/.*)?$`;
-  } else {
-    re = "^";
+  let g = normPath(raw);
+  const anchored = /^\.?\//.test(raw) || g.replace(/\/+$/, "").includes("/");
+  const head = anchored ? "^" : "^(?:.*/)?";
+  let tail = "";
+  let body = "";
+  if (g.endsWith("/**")) {
+    g = g.slice(0, -3);
+    tail = "(?:/.*)?";
+  } else if (!/[*?{]/.test(g)) {
+    g = g.replace(/\/+$/, "");
+    tail = "(?:/.*)?";
+  } else if (g.endsWith("/")) tail = ".*";
+  if (!/[*?{]/.test(g)) body = g.replace(/[.+^$()|[\]\\]/g, "\\$&");
+  else {
     for (let i = 0; i < g.length; i++) {
       const c = g[i];
       if (c === "*") {
         if (g[i + 1] === "*") {
           const slashAfter = g[i + 2] === "/";
-          re += slashAfter ? "(?:.*/)?" : ".*";
+          body += slashAfter ? "(?:.*/)?" : ".*";
           i += slashAfter ? 2 : 1;
-        } else re += "[^/]*";
-      } else if (c === "?") re += "[^/]";
+        } else body += "[^/]*";
+      } else if (c === "?") body += "[^/]";
       else if (c === "{") {
         const end = g.indexOf("}", i);
-        if (end < 0) re += "\\{";
+        if (end < 0) body += "\\{";
         else {
-          re += `(?:${g.slice(i + 1, end).split(",").map((s) => s.replace(/[.+^$()|[\]\\*?]/g, "\\$&")).join("|")})`;
+          body += `(?:${g.slice(i + 1, end).split(",").map((s) => s.replace(/[.+^$()|[\]\\*?]/g, "\\$&")).join("|")})`;
           i = end;
         }
-      } else if (".+^$()|[]\\".includes(c)) re += `\\${c}`;
-      else re += c;
+      } else if (".+^$()|[]\\".includes(c)) body += `\\${c}`;
+      else body += c;
     }
-    re += g.endsWith("/") ? ".*$" : "$";
   }
-  const out = new RegExp(re);
-  cache2.set(g, out);
+  const out = new RegExp(`${head}${body}${tail}$`);
+  cache2.set(raw, out);
   return out;
 }
 function matchesGlob(path, glob) {
@@ -570,10 +601,31 @@ function matchesGlob(path, glob) {
 function matchesAny(path, globs) {
   return !!globs?.some((g) => matchesGlob(path, g));
 }
+function fixedDir(g) {
+  const i = g.search(/[*?{[]/);
+  const fixed = i < 0 ? g : g.slice(0, i);
+  return i < 0 ? fixed.replace(/\/+$/, "") : fixed.slice(0, Math.max(0, fixed.lastIndexOf("/"))).replace(/\/+$/, "");
+}
+function tokenMatchesAny(token, globs) {
+  if (!globs?.length) return false;
+  const t = normPath(token);
+  if (!/[*?{[]/.test(t)) return matchesAny(t, globs);
+  const dir = fixedDir(t);
+  if (!dir) return false;
+  return globs.some((g) => {
+    if (matchesGlob(dir, g)) return true;
+    const rule = fixedDir(normPath(g));
+    return rule === dir || rule.startsWith(dir + "/");
+  });
+}
 function pathsIn(text2) {
   const out = /* @__PURE__ */ new Set();
-  for (const m of text2.matchAll(/(?:^|[\s"'`(=])((?:\.{0,2}\/)?[\w@.-]+(?:\/[\w@.-]+)+\/?|[\w-]+\.[a-z]{1,5})(?=$|[\s"'`),:;])/gi)) {
-    out.add(normPath(m[1]));
+  for (const word of text2.split(/[\s|<>&;()"'`=,]+/)) {
+    const w = word.replace(/[:.!?]+$/, "");
+    if (!w || /^[a-z]\.[a-z]$/i.test(w)) continue;
+    const pathy = /^[\w@.~*?{}[\]+-]*\/[\w@.~*?{}[\]/+-]*$/.test(w) && /[\w*?]/.test(w);
+    const file2 = /^[\w@.*?{}-]*[\w*?}-]\.[a-z]{1,5}$/i.test(w);
+    if (pathy || file2) out.add(normPath(w));
   }
   return [...out];
 }
@@ -581,6 +633,9 @@ function pathsIn(text2) {
 // src/recall/topics.ts
 var STOP = new Set(
   "a an the and or but if then else when while for to of in on at by with from into onto over under about after before this that these those it its is are was were be been being do does did done don't dont doesn't not no yes we you i they he she our your my their me us them can could should would will shall may might must always never ever from now on going forward until unless only also just still please make sure remember use using used run running file files code thing things stuff something anything everything here there project repo repository folder dir directory instead because rule rules want need like keep let lets every each all any some more most less very really much many new old good bad same other".split(" ")
+);
+var DERIVE_STOP = new Set(
+  "src lib app apps test tests spec packages package components component pages page utils util index main dist build public assets edit add fix leave keep alone change update touch modify create delete remove write read next source code".split(" ")
 );
 function stem(w) {
   if (w.length > 4 && w.endsWith("ies")) return w.slice(0, -3) + "y";
@@ -599,7 +654,7 @@ function words(text2) {
 function deriveTopics(text2, paths = []) {
   const out = [];
   const add = (w) => {
-    if (w.length >= 3 && !STOP.has(w) && !out.includes(w) && out.length < 6) out.push(w);
+    if (w.length >= 4 && !STOP.has(w) && !DERIVE_STOP.has(w) && !out.includes(w) && out.length < 6) out.push(w);
   };
   for (const p of paths) {
     for (const seg of p.split("/").reverse()) {
@@ -625,6 +680,7 @@ function isProjectWide(r) {
   const s = r.scope;
   return !s.paths?.length && !s.tools?.length && !s.commands?.length;
 }
+var isBriefed = (r) => !r.scope.paths?.length;
 function commandMatches(command, patterns) {
   return !!patterns?.some((p) => {
     try {
@@ -640,21 +696,22 @@ function actionMatch(r, s) {
   let how = null;
   if (sc.paths?.length) {
     const targets = s.path ? [normPath(s.path)] : s.command ? pathsIn(s.command) : [];
-    if (!targets.some((t) => matchesAny(t, sc.paths))) return null;
+    if (!targets.some((t) => tokenMatchesAny(t, sc.paths))) return null;
     how = "path";
   }
   if (sc.commands?.length) {
     if (!s.command || !commandMatches(s.command, sc.commands)) return null;
     how = how ?? "command";
   }
-  if (sc.tools?.length) {
-    if (!s.tool || !sc.tools.includes(s.tool)) return null;
-    how = how ?? "tool";
+  if (sc.tools?.length && !sc.paths?.length && !sc.commands?.length) {
+    const t = s.tool?.toLowerCase();
+    if (!t || !sc.tools.some((x) => x.toLowerCase() === t)) return null;
+    how = "tool";
   }
   return how;
 }
 function promptMatch(r, prompt, promptWords) {
-  if (r.scope.paths?.length && pathsIn(prompt).some((p) => matchesAny(p, r.scope.paths))) return "path";
+  if (r.scope.paths?.length && pathsIn(prompt).some((p) => tokenMatchesAny(p, r.scope.paths))) return "path";
   if (r.scope.topics?.some((t) => promptWords.has(stem(t.toLowerCase())))) return "topic";
   return null;
 }
@@ -676,6 +733,7 @@ function select(rules, s, opts = {}) {
 // src/state/session.ts
 import { existsSync as existsSync4, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync4, statSync as statSync4, unlinkSync as unlinkSync2 } from "node:fs";
 import { join as join3 } from "node:path";
+var LOCK_WAIT_MS = 800;
 var MAX_AGE_MS = 14 * 24 * 3600 * 1e3;
 function sessionsDir(root) {
   const data = process.env.CLAUDE_PLUGIN_DATA;
@@ -684,7 +742,7 @@ function sessionsDir(root) {
 function fileFor(root, sessionId) {
   return join3(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
 }
-var empty = () => ({ epoch: 0, surfaced: {}, turn: { signal: null, captured: false } });
+var empty = () => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, turn: { signal: null, captured: false } });
 function readSession(root, sessionId) {
   try {
     const s = JSON.parse(readFileSync4(fileFor(root, sessionId), "utf8"));
@@ -695,18 +753,34 @@ function readSession(root, sessionId) {
 }
 function updateSession(root, sessionId, fn) {
   const file2 = fileFor(root, sessionId);
+  if (!process.env.CLAUDE_PLUGIN_DATA) ensureMemoryDir(memoryPaths(root));
   mkdirSync2(sessionsDir(root), { recursive: true });
-  return withLock(`${file2}.lock`, () => {
-    const s = readSession(root, sessionId);
-    const value = fn(s);
-    atomicWrite(file2, JSON.stringify(scrubDeep(s, contextFor(root))));
-    return value;
-  });
+  return withLock(
+    `${file2}.lock`,
+    () => {
+      const s = readSession(root, sessionId);
+      const value = fn(s);
+      atomicWrite(file2, JSON.stringify(scrubDeep(s, contextFor(root))));
+      return value;
+    },
+    LOCK_WAIT_MS
+  );
 }
 var agentKey = (agentId) => typeof agentId === "string" && agentId ? agentId : "main";
-function surfacedIn(s, agent) {
-  const seen = s.surfaced[agent] ?? {};
-  return new Set(Object.keys(seen).filter((id) => seen[id] === s.epoch));
+var RESHOW_AFTER_CALLS = 25;
+function surfacedIn(s, agent, channel = "talk", constraints = /* @__PURE__ */ new Set()) {
+  if (channel === "talk") {
+    const seen = s.surfaced[agent] ?? {};
+    return new Set(Object.keys(seen).filter((id) => seen[id] === s.epoch));
+  }
+  const acted = s.acted[agent] ?? {};
+  const now = s.calls[agent] ?? 0;
+  return new Set(
+    Object.keys(acted).filter((id) => acted[id].epoch === s.epoch && !(constraints.has(id) && now - acted[id].call >= RESHOW_AFTER_CALLS))
+  );
+}
+function countCall(root, sessionId, agent) {
+  return updateSession(root, sessionId, (s) => s.calls[agent] = (s.calls[agent] ?? 0) + 1);
 }
 function cleanupSessions(root) {
   const dir = sessionsDir(root);
@@ -762,12 +836,18 @@ function readStats(root) {
 }
 function updateStats(root, fn) {
   const f = file(root);
+  ensureMemoryDir(memoryPaths(root));
   mkdirSync3(memoryPaths(root).state, { recursive: true });
-  withLock(`${f}.lock`, () => {
-    const s = readStats(root);
-    fn(s);
-    atomicWrite(f, JSON.stringify(s, null, 1));
-  });
+  withLock(
+    `${f}.lock`,
+    () => {
+      const s = readStats(root);
+      fn(s);
+      atomicWrite(f, JSON.stringify(s, null, 1));
+    },
+    800
+    // under the hook budget
+  );
 }
 function countSurfaced(root, ids) {
   if (!ids.length) return;
@@ -782,22 +862,28 @@ function countSurfaced(root, ids) {
 }
 
 // src/hooks/recall.ts
-function recall(root, payload, rules, situation, limit = 3) {
-  const sid = payload.session_id ?? "unknown";
-  const agent = agentKey(payload.agent_id);
-  const seen = surfacedIn(readSession(root, sid), agent);
-  const picked = select(rules, situation, { limit, exclude: seen }).map((m) => m.rule);
-  if (picked.length) markSurfaced(root, payload, picked.map((r) => r.id));
-  return picked;
+function recall(root, payload, rules, situation, channel, limit = 3) {
+  const state = readSession(root, payload.session_id ?? "unknown");
+  const constraints = new Set(rules.filter((r) => r.kind === "constraint").map((r) => r.id));
+  const seen = surfacedIn(state, agentKey(payload.agent_id), channel, constraints);
+  return select(rules, situation, { limit, exclude: seen }).map((m) => m.rule);
 }
-function markSurfaced(root, payload, ids) {
+function markShown(root, payload, ids, channel) {
   if (!ids.length) return;
   const agent = agentKey(payload.agent_id);
-  updateSession(root, payload.session_id ?? "unknown", (s) => {
-    const m = s.surfaced[agent] ??= {};
-    for (const id of ids) m[id] = s.epoch;
-  });
-  countSurfaced(root, ids);
+  try {
+    updateSession(root, payload.session_id ?? "unknown", (s) => {
+      for (const id of ids) {
+        if (channel === "talk") (s.surfaced[agent] ??= {})[id] = s.epoch;
+        else (s.acted[agent] ??= {})[id] = { epoch: s.epoch, call: s.calls[agent] ?? 0 };
+      }
+    });
+  } catch {
+  }
+  try {
+    countSurfaced(root, ids);
+  } catch {
+  }
 }
 function ruleBlock(title, rules) {
   return [title, ...rules.map(contextLine)].join("\n");
@@ -810,8 +896,6 @@ var isOwnTool = (name) => typeof name === "string" && name.startsWith(TOOL_PREFI
 
 // src/hooks/session-start.ts
 var MAX_BRIEF = 12;
-var briefed = (r) => !r.scope.paths?.length;
-var KIND_RANK2 = { constraint: 0, decision: 1, lesson: 2, preference: 3 };
 function withScope(r) {
   const s = r.scope;
   const about = [s.commands?.length ? `commands matching /${s.commands.join("/, /")}/` : "", s.tools?.length ? `tools ${s.tools.join(", ")}` : ""].filter(Boolean);
@@ -832,26 +916,37 @@ var sessionStart = (payload, root) => {
     );
   }
   const live = store.rules.filter((r) => isLive(r));
-  if (live.length === 0) return;
-  const wide = live.filter(briefed).sort((a, b) => KIND_RANK2[a.kind] - KIND_RANK2[b.kind] || (a.when < b.when ? 1 : -1)).slice(0, MAX_BRIEF);
-  const scoped = live.filter((r) => !briefed(r)).length;
+  if (live.length === 0) {
+    return context(
+      "SessionStart",
+      `Project memory (never-say-it-twice) is on and empty. When the user states a lasting rule, preference or decision, save it with ${tool("remember")}.`
+    );
+  }
+  const wide = live.filter(isBriefed).sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind] || (a.when < b.when ? 1 : -1)).slice(0, MAX_BRIEF);
+  const scoped = live.filter((r) => !isBriefed(r)).length;
   const lines = [
     `Project memory (never-say-it-twice). To keep a new lasting rule: ${tool("remember")}. To see all: ${tool("list_rules")}.`
   ];
   if (wide.length) lines.push(ruleBlock("Rules for this project:", wide.map(withScope)));
-  const more = live.filter(briefed).length - wide.length;
+  const more = live.filter(isBriefed).length - wide.length;
   if (more > 0) lines.push(`${more} more rule${more === 1 ? "" : "s"} like these: see list_rules.`);
   if (scoped > 0) lines.push(`${scoped} more rule${scoped === 1 ? " applies" : "s apply"} to specific folders; they will be shown when those files are touched.`);
-  markSurfaced(root, payload, wide.map((r) => r.id));
-  return context("SessionStart", lines.join("\n"));
+  const out = context("SessionStart", lines.join("\n"));
+  markShown(root, payload, wide.map((r) => r.id), "talk");
+  return out;
 };
 
 // src/capture/phrases.ts
+var START = String.raw`(?:^|[.!?]\s+|\n\s*)`;
 var STRONG = [
   /\bfrom now on\b/i,
   /\bgoing forward\b/i,
   /\bin (?:this|our) (?:project|repo|repository|codebase|team)\b/i,
-  /\b(?:always|never)\s+\w+/i,
+  // "always"/"never" state a rule at sentence start or after you/we/I, not inside "it never returns…" or "why does this always fail".
+  new RegExp(`${START}(?:always|never)\\b(?!\\s+mind)`, "i"),
+  /\b(?:you|we|i)\s+(?:(?:should|must|will)\s+)?(?:always|never)\s+\w+/i,
+  /\b(?:should|must) (?:always|never)\b/i,
+  new RegExp(`${START}(?:avoid|prefer)\\b`, "i"),
   /\b(?:don'?t|do not|never)\b[^.?!]{0,80}\buntil\b/i,
   /\buntil\b[^.?!]{0,60}\b(?:merged|released|deployed|shipped|launched|finished|fixed|done)\b/i,
   /\bremember (?:that|to|this)\b/i,
@@ -859,23 +954,46 @@ var STRONG = [
   /\bwe (?:decided|agreed|chose|settled on)\b/i,
   /\bthe rule is\b/i,
   /\bstop (?:doing|using|adding|running|creating)\b/i,
-  /\b(?:we|i) (?:prefer|want you to|like to)\b/i,
-  /\b(?:don'?t|do not)\s+(?:ever\s+)?(?:use|touch|edit|change|modify|run|commit|push|delete|remove|add|install|import|call|rename)\b/i,
+  /\b(?:we|i) (?:prefer|want you to)\b/i,
+  // Habits stated as facts.
+  /\bwe (?:use|run|deploy|ship|target|write)\b/i,
+  /\bwe(?:'|’)re on\b|\bwe are on\b/i,
+  /\b(?:goes|go|live|lives|belongs?) (?:in|next to|under)\b/i,
+  /\bis (?:only|never)\b/i,
   /\b(?:use|run|prefer)\b[^.?!]{1,40}\binstead of\b/i,
   /\b(?:is|are) (?:off[- ]limits|frozen|deprecated)\b/i
 ];
+var DONT_VERB = /\b(?:don'?t|do not)\s+(ever\s+)?(?:use|touch|edit|change|modify|run|commit|push|delete|remove|add|install|import|call|rename)\b/gi;
+var TARGET = /[\w.-]+\/[\w.-]*|\w\.[a-z]{1,5}\b|\b(?:files?|folders?|director(?:y|ies)|modules?|packages?|dependenc(?:y|ies)|configs?|tests?|migrations?|branch(?:es)?|main|master|prod|production|generated|lockfile|npm|yarn|pnpm|pip|git|docker|jest|vitest|eslint|prettier|webpack|vite)\b/i;
+function strongDont(text2) {
+  for (const m of text2.matchAll(DONT_VERB)) {
+    if (m[1]) return true;
+    const after = text2.slice(m.index + m[0].length).match(/^[^.?!\n]*/)?.[0] ?? "";
+    if (/^\s*(?:it|this|that|yet|now|just)\b/i.test(after)) continue;
+    if (/\b(?:again|anymore|any more)\b/i.test(after)) return true;
+    if (TARGET.test(after.split(/\s+/).slice(0, 7).join(" "))) return true;
+  }
+  return false;
+}
+var NORMATIVE = /\b(?:don'?t|do not|never|always|should(?:n'?t)?|must(?:n'?t)?)\b|\buse\b[^.?!]{1,40}\binstead\b/i;
+var NO_CONTENT = String.raw`(?!(?:worries|worry|thanks|thank|problem|rush|need|let me|let's|i'll|i will|hold on|wait|never ?mind|sorry|idea)\b)`;
 var WEAK = [
-  /^\s*(?:no|nope|wrong|actually|not quite|that'?s not|that is not|incorrect)\b/i,
-  /\binstead\b/i,
+  // A correction opens the message and has something after it.
+  new RegExp(String.raw`^\s*(?:no|nope|wrong|actually|not quite|that'?s not|that is not|incorrect)\b[,:\s-]+${NO_CONTENT}\S+(?:\s+\S+){2,}`, "i"),
   /\bthat'?s why\b/i,
   /\bthe reason (?:is|was)\b/i,
-  /\b(?:because|since)\b[^.?!]{3,}/i,
+  /^\s*because\b[^.?!]{3,}/i,
+  // a reason given on its own, as the answer to "why?"
   /\bit (?:should|must) be\b/i
 ];
 var QUESTION = /^\s*(?:how|what|why|when|where|which|who|can|could|should|would|is|are|do|does|did|will)\b[^\n]*\?\s*$/i;
+function isWeak(text2) {
+  if (WEAK.some((r) => r.test(text2))) return true;
+  return /\b(?:because|since)\b[^.?!]{3,}/i.test(text2) && NORMATIVE.test(text2);
+}
 function detect(prompt) {
   const text2 = prompt.slice(0, 4e3);
-  let tier = STRONG.some((r) => r.test(text2)) ? "strong" : WEAK.some((r) => r.test(text2)) ? "weak" : null;
+  let tier = STRONG.some((r) => r.test(text2)) || strongDont(text2) ? "strong" : isWeak(text2) ? "weak" : null;
   if (tier && QUESTION.test(text2.trim())) tier = tier === "strong" ? "weak" : null;
   return tier;
 }
@@ -891,18 +1009,25 @@ var userPromptSubmit = (payload, root) => {
   const tier = detect(prompt);
   const sid = payload.session_id ?? "unknown";
   if (tier || readSession(root, sid).turn.signal) {
-    updateSession(root, sid, (s) => {
-      s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false } : { signal: null, captured: false };
-    });
+    try {
+      updateSession(root, sid, (s) => {
+        s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false } : { signal: null, captured: false };
+      });
+    } catch {
+    }
   }
   const parts = [];
   if (tier === "strong") parts.push(NUDGE);
   const store = load(root);
+  let shown = [];
   if (!store.readOnly && prompt) {
-    const rules = recall(root, payload, store.rules, { prompt });
+    const rules = recall(root, payload, store.rules, { prompt }, "talk");
     if (rules.length) parts.push(ruleBlock("never-say-it-twice: project rules related to this request:", rules));
+    shown = rules.map((r) => r.id);
   }
-  return parts.length ? context("UserPromptSubmit", parts.join("\n\n")) : void 0;
+  const out = parts.length ? context("UserPromptSubmit", parts.join("\n\n")) : void 0;
+  markShown(root, payload, shown, "talk");
+  return out;
 };
 
 // src/config.ts
@@ -930,14 +1055,6 @@ function approveMode(root) {
 
 // src/hooks/pre-tool.ts
 var FILE_TOOLS = /* @__PURE__ */ new Set(["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"]);
-function relativeTo(root, file2) {
-  const r = root.replace(/\\/g, "/").replace(/\/+$/, "");
-  const f = file2.replace(/\\/g, "/");
-  if (f.startsWith(r + "/")) return normPath(f.slice(r.length + 1));
-  if (f.startsWith("/")) return void 0;
-  const rel = normPath(f);
-  return rel.split("/").includes("..") ? void 0 : rel;
-}
 var preToolUse = (payload, root) => {
   const name = payload.tool_name;
   if (isOwnTool(name)) {
@@ -965,9 +1082,15 @@ var preToolUse = (payload, root) => {
   } else return;
   const store = load(root);
   if (store.readOnly || store.rules.length === 0) return;
-  const rules = recall(root, payload, store.rules, situation);
+  try {
+    countCall(root, payload.session_id ?? "unknown", agentKey(payload.agent_id));
+  } catch {
+  }
+  const rules = recall(root, payload, store.rules, situation, "action");
   if (!rules.length) return;
-  return context("PreToolUse", ruleBlock(`never-say-it-twice: project rules for ${label}:`, rules));
+  const out = context("PreToolUse", ruleBlock(`never-say-it-twice: project rules for ${label}:`, rules));
+  markShown(root, payload, rules.map((r) => r.id), "action");
+  return out;
 };
 
 // src/hooks/post-tool.ts
@@ -982,6 +1105,14 @@ function responseText(resp) {
   }
   return "";
 }
+function markCaptured(root, sid) {
+  try {
+    updateSession(root, sid, (s) => {
+      s.turn.captured = true;
+    });
+  } catch {
+  }
+}
 var postToolUse = (payload, root) => {
   if (!isOwnTool(payload.tool_name)) return;
   const toolName = payload.tool_name.slice(TOOL_PREFIX.length);
@@ -993,26 +1124,20 @@ var postToolUse = (payload, root) => {
     const [, verb, id, rest] = saved;
     if (verb === "remembered" && payload.session_id) {
       try {
-        mutate(root, (rules) => {
-          const r = rules.find((x) => x.id === id);
-          if (r && !r.session) r.session = payload.session_id;
-          return { rules, value: null };
+        updateStats(root, (st) => {
+          (st[id] ??= { surfaced: 0 }).session = payload.session_id;
         });
       } catch {
       }
     }
-    updateSession(root, sid, (s) => {
-      s.turn.captured = true;
-    });
+    markCaptured(root, sid);
     const noWhy = /No reason recorded/.test(out) ? " (no reason given; reply with one to add it)" : "";
     const icon = verb === "remembered" ? "\u{1F4CC} remembered" : "\u270F\uFE0F updated";
     return { systemMessage: `${icon}: ${rest}${noWhy}` };
   }
   const forgot = /^forgot \[(r_[a-z2-9]+)\] (.*)$/.exec(first);
   if (forgot && toolName === "forget") {
-    updateSession(root, sid, (s) => {
-      s.turn.captured = true;
-    });
+    markCaptured(root, sid);
     return { systemMessage: `\u{1F5D1} forgot: ${forgot[2]}` };
   }
   return;
@@ -1024,9 +1149,12 @@ var stop = (payload, root) => {
   const sid = payload.session_id ?? "unknown";
   const turn = readSession(root, sid).turn;
   if (turn.signal !== "weak" || turn.captured) return;
-  updateSession(root, sid, (s) => {
-    s.turn = { signal: null, captured: false };
-  });
+  try {
+    updateSession(root, sid, (s) => {
+      s.turn = { signal: null, captured: false };
+    });
+  } catch {
+  }
   const quoted = turn.snippet ? ` ("${turn.snippet}")` : "";
   return context(
     "Stop",
@@ -1038,6 +1166,7 @@ var stop = (payload, root) => {
 import { createInterface } from "node:readline";
 
 // src/mcp/tools.ts
+import { isAbsolute as isAbsolute2 } from "node:path";
 var text = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...isError ? { isError } : {} });
 var InputError = class extends Error {
 };
@@ -1058,12 +1187,18 @@ var strList = (v, name) => {
 };
 function cleanPaths(paths, root) {
   return paths?.map((p) => {
-    let rel = p.replace(/\\/g, "/");
-    const r = root.replace(/\\/g, "/").replace(/\/+$/, "");
-    if (rel.startsWith(r + "/")) rel = rel.slice(r.length + 1);
-    else if (rel.startsWith("/") && !rel.startsWith(r)) throw new InputError(`path ${p} is outside this project`);
-    if (rel.split("/").includes("..")) throw new InputError(`path ${p} must stay inside the project`);
-    return normPath(rel);
+    const raw = p.replace(/\\/g, "/");
+    const wild = raw.search(/[*?{[]/);
+    const fixed = wild < 0 ? raw : raw.slice(0, raw.lastIndexOf("/", wild) + 1);
+    const rest = wild < 0 ? "" : raw.slice(fixed.length);
+    if (rest.split("/").includes("..")) throw new InputError(`path ${p} must stay inside the project`);
+    const rel = relInside(root, fixed || ".");
+    if (rel === void 0) {
+      throw new InputError(isAbsolute2(raw) ? `path ${p} is outside this project` : `path ${p} must stay inside the project`);
+    }
+    const out = [rel, rest].filter(Boolean).join("/");
+    if (!out) throw new InputError(`path ${p} must name a file or folder inside the project`);
+    return fixed.endsWith("/") && !rest && !out.endsWith("/") ? out + "/" : out;
   });
 }
 function checkRegexes(list) {
@@ -1097,7 +1232,7 @@ function parseExpiry(v, root) {
   }
 }
 var KINDS = ["decision", "constraint", "preference", "lesson"];
-var norm = (t) => t.toLowerCase().replace(/\s+/g, " ").replace(/[.!\s]+$/, "").trim();
+var norm = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim();
 function ruleLine(r) {
   const exp = describeExpiry(r);
   return `[${r.id}] ${r.text} \xB7 ${describeScope(r)}${exp ? ` \xB7 ${exp}` : ""}`;
@@ -1144,7 +1279,8 @@ var remember = {
     const tools = strList(args.tools, "tools");
     const commands = checkRegexes(strList(args.commands, "commands"));
     const scope = { ...paths ? { paths } : {}, ...tools ? { tools } : {}, ...commands ? { commands } : {} };
-    const topics = strList(args.topics, "topics")?.map((t) => t.toLowerCase()) ?? deriveTopics(textIn, paths);
+    const givenTopics = strList(args.topics, "topics")?.map((t) => t.toLowerCase());
+    const topics = givenTopics ?? deriveTopics(textIn, paths);
     if (topics.length) scope.topics = topics;
     const expires = parseExpiry(args.expires, root);
     const replaces = strList(args.replaces, "replaces") ?? [];
@@ -1153,17 +1289,23 @@ var remember = {
       const same = rules.find((r) => r.status === "active" && norm(r.text) === norm(textIn));
       if (same) {
         if (why) same.why = why;
-        same.scope = scope;
+        if (paths) same.scope.paths = paths;
+        if (tools) same.scope.tools = tools;
+        if (commands) same.scope.commands = commands;
+        if (givenTopics) same.scope.topics = givenTopics;
         if (expires) same.expires = expires;
-        return { rules, value: { id: same.id, updated: true } };
+        return { rules, value: { id: same.id, updated: true, replaced: [], unknown: [] } };
       }
       const id = newId();
+      const replaced = [];
       for (const r of rules) {
         if (replaces.includes(r.id) && r.status === "active") {
           r.status = "superseded";
           r.supersededBy = id;
+          replaced.push(r.id);
         }
       }
+      const unknown = replaces.filter((x) => !rules.some((r) => r.id === x));
       const rule = {
         id,
         text: textIn,
@@ -1174,9 +1316,9 @@ var remember = {
         scope,
         ...expires ? { expires } : {},
         status: "active",
-        ...replaces.length ? { supersedes: replaces } : {}
+        ...replaced.length ? { supersedes: replaced } : {}
       };
-      return { rules: [...rules, rule], value: { id, updated: false } };
+      return { rules: [...rules, rule], value: { id, updated: false, replaced, unknown } };
     });
     if (res.rejected.includes(res.value.id))
       return text(
@@ -1187,7 +1329,8 @@ var remember = {
     const lines = [`${res.value.updated ? "already remembered, updated" : "remembered"} ${ruleLine(saved)}`];
     if (saved.text.includes(MARK)) lines.push("Part of it looked like a secret and was removed before saving.");
     if (!saved.why) lines.push(`No reason recorded. If the user gives one, call update_rule with id ${saved.id} and why.`);
-    if (replaces.length) lines.push(`Replaced: ${replaces.join(", ")}.`);
+    if (res.value.replaced.length) lines.push(`Replaced: ${res.value.replaced.join(", ")}.`);
+    if (res.value.unknown.length) lines.push(`Unknown ids, not replaced: ${res.value.unknown.join(", ")}.`);
     lines.push("Tell the user in one short line what you remembered.");
     return text(lines.join("\n"));
   }
@@ -1226,7 +1369,7 @@ ${hits.map((r) => `- ${ruleLine(r)}`).join("\n")}`);
 };
 var updateRule = {
   name: "update_rule",
-  description: 'Change a remembered rule in place: its text, reason, scope or expiry. Use it when the user corrects or adds to a rule ("that applies to all of src/pages", "because the API is rate limited").',
+  description: 'Change a remembered rule in place: its text, reason, scope or expiry. Use it when the user corrects or adds to a rule ("that applies to all of src/pages", "because the API is rate limited"). To remove a scope field pass an empty list (paths: [], tools: [], commands: []); to remove the expiry pass expires: null.',
   inputSchema: {
     type: "object",
     properties: {
@@ -1234,7 +1377,11 @@ var updateRule = {
       text: { type: "string" },
       why: { type: "string" },
       kind: { type: "string", enum: KINDS },
-      ...SCOPE_PROPS
+      ...SCOPE_PROPS,
+      paths: { ...SCOPE_PROPS.paths, description: `${SCOPE_PROPS.paths.description} An empty list removes the path scope.` },
+      tools: { ...SCOPE_PROPS.tools, description: `${SCOPE_PROPS.tools.description} An empty list removes the tool scope.` },
+      commands: { ...SCOPE_PROPS.commands, description: `${SCOPE_PROPS.commands.description} An empty list removes the command scope.` },
+      expires: { ...SCOPE_PROPS.expires, type: ["object", "null"], description: `${SCOPE_PROPS.expires.description} null removes the expiry.` }
     },
     required: ["id"],
     additionalProperties: false
@@ -1243,11 +1390,17 @@ var updateRule = {
     const id = str(args.id, "id", true);
     const textIn = str(args.text, "text");
     const why = str(args.why, "why");
+    const clear = (v) => Array.isArray(v) && v.length === 0;
     const paths = cleanPaths(strList(args.paths, "paths"), root);
     const tools = strList(args.tools, "tools");
     const commands = checkRegexes(strList(args.commands, "commands"));
     const topics = strList(args.topics, "topics");
     const expires = parseExpiry(args.expires, root);
+    if (textIn) {
+      const scrubbed = scrubDeep({ text: textIn }, contextFor(root)).text;
+      if (scrubbed !== textIn && mostlySecret(scrubbed))
+        return text("Nothing was changed: the new text looked like a secret, so the rule is kept as it was. Store where the secret lives instead.", true);
+    }
     const res = mutate(root, (rules) => {
       const r = rules.find((x) => x.id === id);
       if (!r) return { rules, value: null };
@@ -1255,11 +1408,15 @@ var updateRule = {
       if (why) r.why = why;
       if (KINDS.includes(args.kind)) r.kind = args.kind;
       if (paths) r.scope.paths = paths;
+      else if (clear(args.paths)) delete r.scope.paths;
       if (tools) r.scope.tools = tools;
+      else if (clear(args.tools)) delete r.scope.tools;
       if (commands) r.scope.commands = commands;
+      else if (clear(args.commands)) delete r.scope.commands;
       if (topics) r.scope.topics = topics.map((t) => t.toLowerCase());
-      else if (textIn || paths) r.scope.topics = deriveTopics(r.text, r.scope.paths);
+      else if (textIn || paths || clear(args.paths)) r.scope.topics = deriveTopics(r.text, r.scope.paths);
       if (expires) r.expires = expires;
+      else if (args.expires === null) delete r.expires;
       return { rules, value: r.id };
     });
     if (!res.value) return text(`No rule with id ${id}.`, true);
@@ -1285,7 +1442,10 @@ var listRules = {
     const all = args.status === "all";
     let rules = store.rules.filter((r) => all || r.status === "active");
     const path = str(args.path, "path");
-    if (path) rules = rules.filter((r) => !r.scope.paths?.length || matchesAny(normPath(path), r.scope.paths));
+    if (path) {
+      const rel = relativeTo(root, path) ?? normPath(path);
+      rules = rules.filter((r) => !r.scope.paths?.length || matchesAny(rel, r.scope.paths));
+    }
     const query = str(args.query, "query");
     if (query) {
       const q = words(query);
@@ -1316,6 +1476,7 @@ function runTool(tool2, args, root) {
 var PROTOCOL = "2025-06-18";
 var KNOWN_PROTOCOLS = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 var SERVER_INFO = { name: "never-say-it-twice", version: "0.1.0" };
+var INSTRUCTIONS = 'This server is the project\'s memory. Call `remember` when the user states a lasting rule, preference, decision or correction: include why (if known), the narrowest scope, and put "until X" into expires. Do not call it for one-off task instructions. Never store secrets; say where they live instead. `list_rules` shows what is remembered.';
 function dispatch(req, root, tools = TOOLS) {
   const id = req.id ?? null;
   const isNotification = req.id === void 0;
@@ -1325,7 +1486,7 @@ function dispatch(req, root, tools = TOOLS) {
     case "initialize": {
       const asked = req.params?.protocolVersion;
       const version = typeof asked === "string" && KNOWN_PROTOCOLS.includes(asked) ? asked : PROTOCOL;
-      return ok({ protocolVersion: version, capabilities: { tools: {} }, serverInfo: SERVER_INFO });
+      return ok({ protocolVersion: version, capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: INSTRUCTIONS });
     }
     case "notifications/initialized":
     case "notifications/cancelled":
