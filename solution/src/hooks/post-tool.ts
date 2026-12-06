@@ -47,13 +47,19 @@ function afterMove(payload: Parameters<Handler>[0], root: string): { context: st
   }
 }
 
+/** One PostToolUse answer from several checks: contexts and user messages are joined, so no check hides another. */
+export function mergeOutputs(event: string, ...outs: (HookOutput | void)[]): HookOutput | void {
+  const got = outs.filter((o): o is HookOutput => !!o);
+  if (got.length < 2) return got[0];
+  const ctx = got.map((o) => (o.hookSpecificOutput as { additionalContext?: string } | undefined)?.additionalContext).filter(Boolean).join("\n");
+  const user = got.map((o) => o.systemMessage).filter(Boolean).join("\n");
+  return { ...Object.assign({}, ...got), ...(ctx ? context(event, ctx) : {}), ...(user ? { systemMessage: user } : {}) };
+}
+
 /** The Bash hook's own answer plus the sweep's, under the one event (a failed command can have moved files too). */
 export function withSweep(done: HookOutput | void, payload: Parameters<Handler>[0], root: string, event: string): HookOutput | void {
   const moved = afterMove(payload, root);
-  if (!moved) return done;
-  // Both may speak: the S3 hook's context and the sweep's.
-  const ctx = [(done?.hookSpecificOutput as { additionalContext?: string } | undefined)?.additionalContext, moved.context].filter(Boolean).join("\n");
-  return { ...done, ...(ctx ? context(event, ctx) : {}), ...(moved.user ? { systemMessage: moved.user } : {}) };
+  return mergeOutputs(event, done, moved && { ...(moved.context ? context(event, moved.context) : {}), ...(moved.user ? { systemMessage: moved.user } : {}) });
 }
 
 export const postToolUse: Handler = (payload, root) => {
@@ -62,7 +68,7 @@ export const postToolUse: Handler = (payload, root) => {
   }
   if (payload.tool_name === "Edit" || payload.tool_name === "Write" || payload.tool_name === "MultiEdit") {
     try {
-      return afterEdit(root, (payload.tool_input ?? {}) as Record<string, unknown>);
+      return mergeOutputs("PostToolUse", afterEdit(root, (payload.tool_input ?? {}) as Record<string, unknown>));
     } catch {
       return; // a re-check must not hide the edit's own result
     }

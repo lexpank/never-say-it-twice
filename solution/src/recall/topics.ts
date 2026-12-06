@@ -1,6 +1,6 @@
 // Keywords for prompt-time recall: deterministic, so tests can pin them.
 
-const STOP = new Set(
+export const STOP = new Set(
   (
     "a an the and or but if then else when while for to of in on at by with from into onto over under about after before " +
     "this that these those it its is are was were be been being do does did done don't dont doesn't not no yes " +

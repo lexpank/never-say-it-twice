@@ -26,6 +26,11 @@ const write = (root: string, rel: string, body: string) => {
   writeFileSync(join(root, rel), body);
 };
 const daysAgo = (n: number) => new Date(Date.now() - n * 864e5).toISOString();
+/** Pretend this machine first scanned n days ago (retire candidates count from then on). */
+const sinceDaysAgo = (root: string, n: number) => {
+  const f = join(memoryPaths(root).state, "curate.json");
+  writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, "utf8")), since: daysAgo(n) }));
+};
 
 // T1: the parser
 
@@ -80,14 +85,14 @@ const PAIRS: [string, string, string | undefined][] = [
   ["Use npm for installs", "Use yarn for CI caching", undefined],
   ["Use tabs for indentation", "Indent with spaces", "conflict"],
   ["Indent with spaces, never tabs", "Use tabs", "conflict"],
-  ["Use tabs", "Use tabs for indentation", "duplicate"],
+  ["Use tabs", "Use tabs for indentation", undefined],
   ["Use single quotes", "Use double quotes in strings", "conflict"],
   ["Always use semicolons", "No semicolons", "conflict"],
   ["Prefer default exports", "Prefer named exports", "conflict"],
-  ["Use a REST API for the backend", "Use GraphQL for the backend", "conflict"],
+  ["Use a REST API for the backend", "Use GraphQL for the backend", undefined],
   ["Write function components", "Write class components", "conflict"],
   ["Test with jest", "Test with vitest", "conflict"],
-  ["Never push to main", "Don't push directly to main", "duplicate"],
+  ["Never push to main", "Don't push to main", "duplicate"],
   ["Never push to main", "Always push to main", "conflict"],
   ["Never commit secrets", "Always commit the lockfile", undefined],
   ["Always run lint before committing", "Never run lint before committing", "conflict"],
@@ -97,12 +102,53 @@ const PAIRS: [string, string, string | undefined][] = [
   ["Use uv for python packages", "Use pip for python packages", "conflict"],
   ["The API lives in src/api", "Deploys happen on Fridays", undefined],
   ["Write commit messages in English", "Document public functions with JSDoc", undefined],
-  ["Database migrations live in db/migrations and run on deploy", "Migrations in db/migrations run automatically on deploy", "related"],
+  ["Database migrations live in db/migrations and run on deploy", "Migrations in db/migrations run automatically on deploy", undefined],
   ["Format code with prettier before review", "Review pull requests within one day", undefined],
-  ["Keep the API client in src/api/client", "API client code must stay thin", "related"],
+  ["Keep the API client in src/api/client", "API client code must stay thin", undefined],
   ["Never mock the database in tests", "Always mock the database in tests", "conflict"],
   ["Use bun to run scripts", "Scripts run with bun", "duplicate"],
+  // S5.1 row 1: lines that only look alike. Nothing here may be called a duplicate or a clash.
+  ["Use pnpm.", "Run `pnpm install` after pulling the latest changes.", undefined],
+  ["Push directly to main for hotfixes", "Never push to main", undefined],
+  ["Never use `any` in TypeScript.", "It uses Next.js 14, TypeScript and Postgres.", undefined],
+  ["Use TypeScript for all new files.", "Never use `any` in TypeScript.", undefined],
+  ["Don't write snapshot tests", "Always write tests for new features", undefined],
+  ["Indent with 2 spaces.", "Production deploys are manual approvals in the Actions tab.", undefined],
+  ["Use spaces in file names? no, use kebab-case", "Indent with tabs", undefined],
+  ["Don't add npm deps without asking", "Use npm for installs", undefined],
+  ["Use REST for public endpoints.", "The internal admin API uses GraphQL.", undefined],
+  ["Use `pnpm test --filter <pkg>` to test one package.", "Don't write tests for generated code in `packages/api/src/generated/`.", undefined],
+  ["Restart service 1 with `pnpm --filter svc1 restart` after config changes.", "Restart service 2 with `pnpm --filter svc2 restart` after config changes.", undefined],
+  ["Don't run `npm test` in CI", "Use npm for installs", undefined],
+  ["Use pnpm, not npm", "Run `npm test` before pushing.", undefined],
+  ["Use pnpm, not npm", "Use npm for installs; never commit `yarn.lock`.", "conflict"],
+  ["Use pnpm for package management", "Use npm for installs; never commit `yarn.lock`.", "conflict"],
+  ["Use pnpm for package management", "Run `npm test` before pushing.", undefined],
+  ["Use npm for installs", "Use bun for scripts; publish with npm", undefined],
 ];
+
+test("compare: the reason counts for the alternatives (\"npm breaks the workspace\"), not for the words", () => {
+  const line = prep("Use npm for installs; never commit `yarn.lock`.");
+  for (const [text, why] of [
+    ["Use pnpm for installs; npm breaks the workspace", ""],
+    ["We switched to pnpm; npm breaks the workspace", ""],
+    ["We switched to pnpm", "npm breaks the workspace"],
+    ["Use pnpm", "npm breaks the workspace"],
+    ["We moved from npm to pnpm", ""],
+  ] as const) {
+    assert.equal(compare(prep(text, why), line), "conflict", `${text} / ${why}`);
+    assert.equal(compare(prep(text, why), prep("Run `npm test` before pushing.")), undefined, `${text} / test`);
+  }
+});
+
+test("compare: a line with a different number is a different line", () => {
+  assert.equal(compare(prep("Service 1 lives in packages/svc1 and owns its migrations"), prep("Service 2 lives in packages/svc2 and owns its migrations")), undefined);
+  assert.equal(compare(prep("Service 1 lives in packages/svc1 and owns its migrations"), prep("Service 1 lives in packages/svc1 and owns its migrations.")), "duplicate");
+});
+
+test("words: stopwords go after stemming, camelCase stays whole, -ing is cut", () => {
+  assert.deepEqual([...prep("It uses TypeScript, testing and running").w].sort(), ["test", "typescript"]);
+});
 
 for (const [a, b, want] of PAIRS) {
   test(`compare: ${a} | ${b} -> ${want ?? "nothing"}`, () => {
@@ -118,7 +164,7 @@ test("remember: a CLAUDE.md line that says the opposite is named with file:line,
   write(p, "CLAUDE.md", "# Notes\n\n- Be nice.\n- Use npm for installs.\n");
   const r = call("remember", { text: "Use pnpm, not npm", why: "npm breaks the workspace" }, p).text;
   assert.match(r, /^remembered /);
-  assert.match(r, /Conflicts:\n- CLAUDE\.md:4 "Use npm for installs\." says the opposite\. Replace that line \(Edit\), don't keep both\./);
+  assert.match(r, /Conflicts:\n- CLAUDE\.md:4 "Use npm for installs\." may contradict the new rule r_\w+\. Check with the user, then replace that line \(Edit\)\./);
   assert.doesNotMatch(r, /Duplicates:/);
 });
 
@@ -126,7 +172,7 @@ test("remember: memory conflicts list the id; no hits means no section; at most 
   const p = tempProject();
   put(p, rule({ id: "r_old", text: "Use npm for installs" }));
   const r = call("remember", { text: "Use pnpm, not npm" }, p).text;
-  assert.match(r, /Conflicts:\n- \[r_old\] "Use npm for installs" says the opposite\..*update_rule with id r_old/);
+  assert.match(r, /Conflicts:\n- \[r_old\] "Use npm for installs" may contradict the new rule r_\w+\..*update_rule with id r_old/);
   assert.doesNotMatch(call("remember", { text: "Deploys happen on Fridays" }, p).text, /Conflicts|Duplicates/);
   assert.match(call("remember", { text: "Use pnpm, not npm" }, p).text, /^already remembered/);
   const q = tempProject();
@@ -141,7 +187,7 @@ test("remember: replaces silences the replaced rule; a duplicate in CLAUDE.md is
   write(p, "CLAUDE.md", "- Never push to main.\n");
   const r = call("remember", { text: "Use pnpm, not npm", replaces: ["r_old"] }, p).text;
   assert.doesNotMatch(r, /r_old\] "Use npm/);
-  assert.match(call("remember", { text: "Don't push directly to main" }, p).text, /Duplicates:\n- CLAUDE\.md:1 "Never push to main\." says the same/);
+  assert.match(call("remember", { text: "Don't push to main" }, p).text, /Duplicates:\n- CLAUDE\.md:1 "Never push to main\." says the same\. CLAUDE\.md already says this: forget r_\w+\./);
 });
 
 test("update_rule: a changed text is checked, a change of why is not", () => {
@@ -159,7 +205,7 @@ const MESSY = [
   "- Use npm for installs.",
   "- Use pnpm for installs.",
   "- Never push to main.",
-  "- Don't push directly to main.",
+  "- Don't push to main.",
   "- Old script lives in scripts/gone.sh",
   "- Checkout code lives in src/pages/checkout/",
   "- Use the staging API for now",
@@ -177,13 +223,15 @@ function messy() {
 test("curate: a messy CLAUDE.md lists every issue type with exact edits", () => {
   const p = messy();
   put(p, rule({ id: "r_never", text: "Run the integration suite", scope: { paths: ["src/x/**"] }, when: daysAgo(70) }), rule({ id: "r_dup", text: "Never push to main" }));
+  call("curate", {}, p);
+  sinceDaysAgo(p, 70);
   const r = call("curate", {}, p).text;
-  assert.match(r, /Duplicates:\n1\. CLAUDE\.md:5 "Don't push directly to main\." repeats CLAUDE\.md:4 "Never push to main\."\. Edit CLAUDE\.md: delete that line/);
+  assert.match(r, /Duplicates:\n1\. CLAUDE\.md:5 "Don't push to main\." repeats CLAUDE\.md:4 "Never push to main\."\. Edit CLAUDE\.md: delete the line "- Don't push to main\." \(keep CLAUDE\.md:4\)/);
   assert.match(r, /CLAUDE\.md:4 "Never push to main\." repeats rule \[r_dup\]\. CLAUDE\.md already says it: forget r_dup/);
-  assert.match(r, /Contradictions:\n\d+\. CLAUDE\.md:2 "Use npm for installs\." vs CLAUDE\.md:3 "Use pnpm for installs\."/);
+  assert.match(r, /Contradictions:\n\d+\. CLAUDE\.md:2 "- Use npm for installs\." may contradict CLAUDE\.md:3 "- Use pnpm for installs\."/);
   assert.match(r, /CLAUDE\.md:6 .* names scripts\/gone\.sh, which no longer exists/);
   assert.match(r, /Belongs in scoped memory:\n\d+\. CLAUDE\.md:7 .* remember it with paths \["src\/pages\/checkout\/\*\*"\]/);
-  assert.match(r, /Temporary lines:\n\d+\. CLAUDE\.md:8 "Use the staging API for now"/);
+  assert.match(r, /Temporary lines:\n\d+\. CLAUDE\.md:8 "- Use the staging API for now"/);
   assert.match(r, /Rules that never came up:\n\d+\. \[r_never\] .* 70 days ago .* status "retired"/);
   assert.match(call("curate", {}, tempProject()).text, /Nothing to tidy/);
 });
@@ -193,11 +241,15 @@ test("retire candidates: 60 days old, scoped, never surfaced; not a surfaced one
   put(p, rule({ id: "r_a", text: "Alpha rule", scope: { paths: ["src/a/**"] }, when: daysAgo(61) }), rule({ id: "r_b", text: "Beta rule", scope: { commands: ["\\bmake\\b"] }, when: daysAgo(90) }), rule({ id: "r_c", text: "Gamma rule", scope: { paths: ["src/c/**"] }, when: daysAgo(30) }), rule({ id: "r_d", text: "Delta rule", when: daysAgo(90) }));
   updateStats(p, (s) => {
     s["r_b"] = { surfaced: 2 };
+    s["r_e"] = { surfaced: 0, violations: 1 };
   });
+  put(p, rule({ id: "r_e", text: "Epsilon rule", scope: { paths: ["src/e/**"] }, when: daysAgo(90) }));
+  assert.doesNotMatch(call("curate", {}, p).text, /\[r_a\]/, "a fresh machine has no history: nothing is old yet");
+  sinceDaysAgo(p, 100);
   const r = call("curate", {}, p).text;
   assert.match(r, /\[r_a\]/);
-  assert.doesNotMatch(r, /\[r_[bcd]\]/);
-  assert.equal(load(p).rules.length, 4, "never automatic");
+  assert.doesNotMatch(r, /\[r_[bcde]\]/);
+  assert.equal(load(p).rules.length, 5, "never automatic");
 });
 
 test("the CLAUDE.md scan is cached by mtime and a change is seen", () => {

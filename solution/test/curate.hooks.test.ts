@@ -32,7 +32,7 @@ const MESSY = [
   "- Use npm for installs.",
   "- Use pnpm for installs.",
   "- Never push to main.",
-  "- Don't push directly to main.",
+  "- Don't push to main.",
   "- Old script lives in scripts/gone.sh",
   "- Checkout code lives in src/pages/checkout/",
   "- Use the staging API for now",
@@ -60,8 +60,8 @@ test("PostToolUse Edit/Write of CLAUDE.md: an added contradicting line gives one
   const r = post(p, "Edit", { file_path: file, old_string: "- Be kind.", new_string: "- Be kind.\n- Use pnpm for installs." });
   assert.equal(r.json.hookSpecificOutput.hookEventName, "PostToolUse");
   const c = r.json.hookSpecificOutput.additionalContext as string;
-  assert.match(c, /CLAUDE\.md:3 "Use pnpm for installs\." now contradicts CLAUDE\.md:1 "Use npm for installs\."/);
-  assert.equal((c.match(/now contradicts/g) ?? []).length, 1);
+  assert.match(c, /CLAUDE\.md:3 "Use pnpm for installs\." may now contradict CLAUDE\.md:1 "Use npm for installs\."/);
+  assert.equal((c.match(/may now contradict/g) ?? []).length, 1);
   write(p, "CLAUDE.md", "- Use npm for installs.\n- Be kind.\n- Sign commits.\n");
   assert.equal(post(p, "Write", { file_path: file, content: "- Use npm for installs.\n- Be kind.\n- Sign commits.\n" }).stdout, "");
   assert.equal(post(p, "Edit", { file_path: join(p, "src.ts"), new_string: "- Use pnpm for installs." }).stdout, "", "not an instruction file");
@@ -72,7 +72,7 @@ test("PostToolUse: an added line that contradicts a remembered rule names the ru
   put(p, rule({ id: "r_x", text: "Never push to main" }));
   write(p, "CLAUDE.md", "- Always push to main.\n");
   const c = post(p, "Write", { file_path: join(p, "CLAUDE.md"), content: "- Always push to main.\n" }).json.hookSpecificOutput.additionalContext;
-  assert.match(c, /CLAUDE\.md:1 "Always push to main\." now contradicts \[r_x\] "Never push to main"/);
+  assert.match(c, /CLAUDE\.md:1 "Always push to main\." may now contradict \[r_x\] "Never push to main"/);
 });
 
 test("PostToolUse on Bash and own tools still work next to the CLAUDE.md check", async () => {
@@ -96,6 +96,10 @@ test("SessionStart hint: one line with the counts, at most once a day", () => {
   const c = JSON.parse(readFileSync(f, "utf8"));
   c.hintAt = daysAgo(2);
   writeFileSync(f, JSON.stringify(c));
+  assert.doesNotMatch(start(p).json.hookSpecificOutput.additionalContext, /Run \/tidy/, "a day later, but the issues are the same");
+  write(p, "CLAUDE.md", MESSY + "- Use yarn for installs.\n");
+  c.hintAt = daysAgo(2);
+  writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, "utf8")), hintAt: c.hintAt }));
   assert.match(start(p).json.hookSpecificOutput.additionalContext, /Run \/tidy/);
   assert.doesNotMatch(start(p, "compact").json.hookSpecificOutput.additionalContext, /Run \/tidy/);
 });

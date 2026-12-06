@@ -138,9 +138,9 @@ function readEnvValues(projectRoot2, env = process.env) {
         continue;
       }
       for (const line of body.split(/\r?\n/)) {
-        const m = /^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*=\s*(.*)$/.exec(line);
-        if (!m) continue;
-        let v = (m[1] ?? "").trim();
+        const m2 = /^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*=\s*(.*)$/.exec(line);
+        if (!m2) continue;
+        let v = (m2[1] ?? "").trim();
         if (v.startsWith('"') && v.endsWith('"') || v.startsWith("'") && v.endsWith("'")) v = v.slice(1, -1);
         else v = v.replace(/\s+#.*$/, "");
         if (usefulValue(v)) values.add(v);
@@ -224,8 +224,8 @@ function scrubDeep(value, ctx, out = [], key) {
   return value;
 }
 function mostlySecret(scrubbed) {
-  const words2 = scrubbed.split(MARK).join(" ").match(/[A-Za-z]{2,}/g) ?? [];
-  return words2.length < 3;
+  const words3 = scrubbed.split(MARK).join(" ").match(/[A-Za-z]{2,}/g) ?? [];
+  return words3.length < 3;
 }
 
 // src/store/paths.ts
@@ -886,12 +886,12 @@ function updateStats(root, fn) {
 }
 function countSurfaced(root, ids) {
   if (!ids.length) return;
-  const at = (/* @__PURE__ */ new Date()).toISOString();
+  const at2 = (/* @__PURE__ */ new Date()).toISOString();
   updateStats(root, (s) => {
     for (const id of ids) {
       const r = s[id] ??= { surfaced: 0 };
       r.surfaced++;
-      r.lastSurfaced = at;
+      r.lastSurfaced = at2;
     }
   });
 }
@@ -904,7 +904,7 @@ function recall(root, payload, rules, situation, channel, limit = 3) {
   if (channel === "action" && situation.command) {
     for (const r of rules) if (r.kind === "lesson" && r.scope.commands?.length) seen.delete(r.id);
   }
-  return select(rules, situation, { limit, exclude: seen }).map((m) => m.rule);
+  return select(rules, situation, { limit, exclude: seen }).map((m2) => m2.rule);
 }
 function markShown(root, payload, ids, channel) {
   if (!ids.length) return;
@@ -933,42 +933,66 @@ var tool = (name) => `${TOOL_PREFIX}${name}`;
 var isOwnTool = (name) => typeof name === "string" && name.startsWith(TOOL_PREFIX);
 
 // src/curate/report.ts
+import { createHash } from "node:crypto";
 import { existsSync as existsSync7, statSync as statSync6 } from "node:fs";
 import { dirname as dirname2, join as join8 } from "node:path";
 
 // src/curate/compare.ts
+function words2(text2) {
+  const out = /* @__PURE__ */ new Set();
+  for (const w of text2.replace(/['’]/g, "").toLowerCase().match(/[a-z][a-z0-9]+/g) ?? []) {
+    let s = stem(w);
+    const base = s.slice(0, -3).replace(/(.)\1$/, "$1");
+    if (s.length > 5 && s.endsWith("ing") && (base.length >= 4 || STOP.has(base))) s = base;
+    if (!STOP.has(s) && !STOP.has(w)) out.add(s);
+  }
+  return out;
+}
+var m = (...names) => names.map((n) => [n, new RegExp(`\\b${n}\\b`, "gi")]);
 var GROUPS = [
-  { subject: false, members: ["npm", "pnpm", "yarn", "bun"].map((m) => [m, new RegExp(`\\b${m}\\b`, "gi")]) },
-  { subject: false, members: ["jest", "vitest", "mocha"].map((m) => [m, new RegExp(`\\b${m}\\b`, "gi")]) },
-  { subject: false, members: ["pytest", "unittest"].map((m) => [m, new RegExp(`\\b${m}\\b`, "gi")]) },
-  { subject: false, members: ["pip", "uv", "poetry"].map((m) => [m, new RegExp(`\\b${m}\\b`, "gi")]) },
-  { subject: true, members: [["tabs", /\btabs?\b/gi], ["spaces", /\bspaces?\b/gi]] },
+  { tool: true, pm: true, members: m("npm", "pnpm", "yarn", "bun") },
+  { tool: true, subject: true, members: m("jest", "vitest", "mocha") },
+  { tool: true, members: m("pytest", "unittest") },
+  { tool: true, members: m("pip", "uv", "poetry") },
+  { subject: true, members: [["tabs", /\btabs\b|\bindent\w* with (?:a )?tabs?\b/gi], ["spaces", /\bspaces?\b(?! in (?:file|folder|path|name))/gi]] },
   { subject: true, members: [["single", /\bsingle[- ]quotes?\b/gi], ["double", /\bdouble[- ]quotes?\b/gi]] },
   { subject: true, members: [["semicolons", /\bsemicolons?\b|\bsemi-colons?\b/gi]] },
   { subject: true, members: [["default", /\bdefault exports?\b/gi], ["named", /\bnamed exports?\b/gi]] },
-  { subject: true, members: [["rest", /\bREST(?:ful)?\b/g], ["graphql", /\bgraphql\b/gi]] },
   { subject: true, members: [["class", /\bclass(?:-based)? components?\b/gi], ["function", /\bfunction(?:al)? components?\b/gi]] }
 ];
-var NEG_CLAUSE = /\b(not|never|don'?t|do not|doesn'?t|avoid|no|instead of|rather than|without|stop|banned?|forbid\w*)\b/i;
 var NEG_LINE = /\b(never|don'?t|do not|doesn'?t|avoid|must not|should not|shouldn'?t|mustn'?t|no|not allowed|forbidden|banned?)\b/i;
+var NEG_CLAUSE = /\b(not|never|don'?t|do not|doesn'?t|avoid|no|instead of|rather than|without|stop|banned?|forbid\w*)\b/i;
 var POS_LINE = /\b(always|must|prefer|should|use|run|write|keep)\b/i;
-function prep(text2) {
-  const w = words(text2);
+var PICK = /\b(use|using|install\w*|switch\w*|moved?|migrat\w*|package manag\w*|dependenc\w*|deps|workspace|with|via|instead|prefer\w*|not|never|don'?t)\b/i;
+var CHOOSE = /\b(?:use|using|used|install\w*|with|via|switch\w*|migrat\w*)\b/i;
+var ONLY_NEG = /^\W*(?:and |but )?(?:not|no|instead of|rather than)\W*$/i;
+var BAD = /^\s*(?:breaks?|broke|is broken|are broken|fails?|is deprecated|no longer)\b/i;
+var FROM = /\b(?:switch\w*|moved?|migrat\w*) from\s*$/i;
+var PM_TOPIC = /\b(install\w*|package manag\w*|dependenc\w*|deps|workspace|monorepo)\b/i;
+var PUBLISH = /\b(registry|publish\w*)\b/i;
+function prep(text2, why = "") {
+  const w = words2(text2);
   const core = new Set(w);
   const alt = /* @__PURE__ */ new Map();
+  const all = why ? `${text2}; ${why}` : text2;
   GROUPS.forEach((g, gi) => {
     for (const [name, re] of g.members) {
-      for (const m of text2.matchAll(re)) {
-        const clause = text2.slice(0, m.index).split(/[,;:()]|\.\s|\bbut\b/i).pop();
+      for (const hit of all.matchAll(re)) {
+        for (const x of words2(hit[0])) core.delete(x);
+        const clause = all.slice(0, hit.index).split(/[,;:()]|\.\s|\bbut\b/i).pop();
+        let side = "pref";
+        if (g.tool && !PICK.test(all)) side = void 0;
+        else if (BAD.test(all.slice(hit.index + hit[0].length)) || FROM.test(clause)) side = "neg";
+        else if (NEG_CLAUSE.test(clause)) side = !g.tool || CHOOSE.test(clause) || ONLY_NEG.test(clause) ? "neg" : void 0;
+        if (!side) continue;
         const e = alt.get(gi) ?? { pref: /* @__PURE__ */ new Set(), neg: /* @__PURE__ */ new Set() };
-        (NEG_CLAUSE.test(clause) ? e.neg : e.pref).add(name);
+        (side === "neg" ? e.neg : e.pref).add(name);
         alt.set(gi, e);
-        for (const x of words(m[0])) core.delete(x);
       }
     }
   });
-  for (const e of alt.values()) for (const m of e.neg) e.pref.delete(m);
-  return { w, core, pol: NEG_LINE.test(text2) ? "neg" : POS_LINE.test(text2) ? "pos" : "", alt };
+  for (const e of alt.values()) for (const n of e.neg) e.pref.delete(n);
+  return { w, core, pol: NEG_LINE.test(text2) ? "neg" : POS_LINE.test(text2) ? "pos" : "", nums: (text2.match(/\d+/g) ?? []).join(","), pm: PM_TOPIC.test(all) && !PUBLISH.test(all), alt };
 }
 var count = (a, b) => [...a].filter((x) => b.has(x)).length;
 var same = (a, b) => a.size === b.size && count(a, b) === a.size;
@@ -985,16 +1009,17 @@ function compare(a, b) {
     }
     differ = true;
     if (count(x.pref, y.neg) + count(y.pref, x.neg) > 0) return "conflict";
+    const g = GROUPS[gi];
     const other = x.pref.size && y.pref.size && !count(x.pref, y.pref);
-    if (other && (GROUPS[gi].subject || core > 0 || !a.core.size || !b.core.size)) return "conflict";
+    if (other && (g.subject || g.pm && a.pm && b.pm || core > 0 || !a.core.size || !b.core.size)) return "conflict";
   }
-  if (!agree && core >= 2 && a.pol && b.pol && a.pol !== b.pol) return "conflict";
-  const shared = count(a.w, b.w);
-  if (!differ) {
-    const small = a.w.size <= b.w.size ? a.w : b.w;
-    if (shared / (a.w.size + b.w.size - shared || 1) >= 0.75 || small.size >= (agree ? 1 : 2) && shared === small.size) return "duplicate";
+  if (!agree && a.pol && b.pol && a.pol !== b.pol && (core >= 3 || core >= 2 && same(a.core, b.core))) return "conflict";
+  if (!differ && a.pol === b.pol && a.nums === b.nums) {
+    const shared = count(a.w, b.w);
+    const small = a.core.size <= b.core.size ? a.core : b.core;
+    if (small.size >= 3 && count(a.core, b.core) === small.size || shared >= 2 && shared / (a.w.size + b.w.size - shared) >= 0.75) return "duplicate";
   }
-  return shared >= 2 ? "related" : void 0;
+  return void 0;
 }
 
 // src/curate/claudemd.ts
@@ -1004,6 +1029,13 @@ var SKIP_DIRS = /* @__PURE__ */ new Set(["node_modules", "dist", "build", "out",
 var MAX_FILES = 40;
 var MAX_LINES = 400;
 var isInstructionFile = (rel) => /(^|\/)CLAUDE\.md$/.test(rel) || /^\.claude\/rules\/.+\.md$/.test(rel);
+var isFile = (p) => {
+  try {
+    return statSync5(p).isFile();
+  } catch {
+    return false;
+  }
+};
 function findFiles(root) {
   const out = [];
   let visited = 0;
@@ -1017,7 +1049,7 @@ function findFiles(root) {
     }
     for (const e of ents) {
       const r = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isFile() && e.name === "CLAUDE.md") out.push(r);
+      if (e.name === "CLAUDE.md" && (e.isFile() || e.isSymbolicLink() && isFile(join6(root, r)))) out.push(r);
       else if (e.isDirectory() && depth < 3 && !e.name.startsWith(".") && !SKIP_DIRS.has(e.name)) walk2(r, depth + 1);
     }
   };
@@ -1059,12 +1091,13 @@ function parseLines(md, file3 = "") {
     const li = /^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/.exec(t);
     if (li) {
       const text2 = clean(li[1]);
-      if (nWords(text2) >= 2) out.push({ file: file3, line: i + 1, text: text2 });
+      if (nWords(text2) >= 2) out.push({ file: file3, line: i + 1, text: text2, raw: t });
       return;
     }
-    for (const s of t.split(/(?<=[.!?])\s+/)) {
+    const parts = t.split(/(?<=[.!?])\s+/);
+    for (const s of parts) {
       const text2 = clean(s);
-      if (nWords(text2) >= 3) out.push({ file: file3, line: i + 1, text: text2 });
+      if (nWords(text2) >= 3) out.push({ file: file3, line: i + 1, text: text2, raw: t, ...parts.length > 1 ? { part: s } : {} });
     }
   });
   return out;
@@ -1096,13 +1129,14 @@ function updateCache(root, fn) {
 }
 function scan(root) {
   const files = findFiles(root);
-  const key = files.map((f) => {
+  const key = ["v2", ...files.map((f) => {
     try {
-      return `${f}:${statSync5(join6(root, f)).mtimeMs}`;
+      const st = statSync5(join6(root, f));
+      return `${f}:${st.mtimeMs}:${st.size}`;
     } catch {
       return `${f}:?`;
     }
-  }).join("|");
+  })].join("|");
   const c = readCache(root);
   if (c.key === key && c.lines) return { files, lines: c.lines };
   const ctx = contextFor(root);
@@ -1112,7 +1146,7 @@ function scan(root) {
     } catch {
       return [];
     }
-  }).slice(0, MAX_LINES).map((l) => ({ ...l, text: scrub(l.text, ctx).text }));
+  }).map((l) => ({ ...l, text: scrub(l.text, ctx).text, raw: scrub(l.raw, ctx).text, ...l.part ? { part: scrub(l.part, ctx).text } : {} }));
   updateCache(root, (x) => {
     x.key = key;
     x.lines = lines;
@@ -1255,11 +1289,12 @@ function existingAnchors(root, list) {
   return [...new Set(list)].filter((a) => anchorMissing(root, a) === false && kept(a));
 }
 function deriveAnchors(root, text2, paths, extra = []) {
-  const words2 = pathsIn(text2).filter((p) => !/[*?{[]/.test(p));
-  return existingAnchors(root, [...extra, ...(paths ?? []).map(fixedPrefix).filter(Boolean), ...words2]);
+  const words3 = pathsIn(text2).filter((p) => !/[*?{[]/.test(p));
+  return existingAnchors(root, [...extra, ...(paths ?? []).map(fixedPrefix).filter(Boolean), ...words3]);
 }
 
 // src/curate/report.ts
+import { basename as basename2 } from "node:path";
 var DAY = 864e5;
 var RETIRE_AFTER_DAYS = 60;
 var PRUNE_AFTER_DAYS = 90;
@@ -1276,8 +1311,8 @@ function ruleKind(a, pa, b, pb) {
   if (k === "duplicate" || k === "conflict") return k;
   return sameScope(a, b) && [...pa.core].some((w) => pb.core.has(w)) ? "conflict" : k;
 }
-function hitsFor(root, text2, lines, rules, skip) {
-  const p = prep(text2);
+function hitsFor(root, text2, lines, rules, skip, why) {
+  const p = prep(text2, why);
   const out = [];
   const ctx = contextFor(root);
   for (const l of lines) {
@@ -1290,10 +1325,10 @@ function hitsFor(root, text2, lines, rules, skip) {
   }
   return out.sort((a, b) => a.kind === b.kind ? 0 : a.kind === "conflict" ? -1 : 1);
 }
-function conflictsSection(root, text2, others) {
+function conflictsSection(root, id, text2, why, others) {
   let hits;
   try {
-    hits = hitsFor(root, text2, scan(root).lines, others.filter(live)).slice(0, 3);
+    hits = hitsFor(root, text2, scan(root).lines, others.filter(live), void 0, why).slice(0, 3);
   } catch {
     return "";
   }
@@ -1303,8 +1338,8 @@ function conflictsSection(root, text2, others) {
     if (!mine.length) continue;
     lines.push(head);
     for (const { other: o } of mine) {
-      const say = kind === "conflict" ? "says the opposite" : "says the same";
-      const act = o.rule ? kind === "conflict" ? `If the new rule replaces it, call update_rule with id ${o.rule} and status "retired".` : `Keep one: call forget for the one that is not needed (id ${o.rule}).` : kind === "conflict" ? "Replace that line (Edit), don't keep both." : "No need to say it twice: delete one of the two (Edit).";
+      const say = kind === "conflict" ? `may contradict the new rule ${id}` : "says the same";
+      const act = o.rule ? kind === "conflict" ? `Check with the user; if the new rule replaces it, call update_rule with id ${o.rule} and status "retired".` : `Keep one: call forget for the one that is not needed (id ${o.rule}).` : kind === "conflict" ? "Check with the user, then replace that line (Edit)." : `CLAUDE.md already says this: forget ${id}.`;
       lines.push(`- ${o.ref} ${q(o.text)} ${say}. ${act}`);
     }
   }
@@ -1313,24 +1348,38 @@ function conflictsSection(root, text2, others) {
 function afterEdit(root, input) {
   const file3 = typeof input.file_path === "string" ? relInside(root, input.file_path) : void 0;
   if (!file3 || !isInstructionFile(file3)) return;
-  const edits = Array.isArray(input.edits) ? input.edits.map((e) => e.new_string) : [];
-  const added = [input.new_string, input.content, ...edits].filter((s) => typeof s === "string").join("\n");
   const ctx = contextFor(root);
-  const mine = new Set(parseLines(added).map((l) => scrub(l.text, ctx).text));
+  const before = readCache(root).lines;
+  const texts = (xs) => new Set(xs.filter((x) => typeof x === "string").flatMap((x) => parseLines(x).map((l) => scrub(l.text, ctx).text)));
+  const edits = Array.isArray(input.edits) ? input.edits : [];
+  const gone = typeof input.content === "string" ? new Set((before ?? []).filter((l) => l.file === file3).map((l) => l.text)) : texts([input.old_string, ...edits.map((e) => e.old_string)]);
+  const mine = new Set([...texts([input.new_string, input.content, ...edits.map((e) => e.new_string)])].filter((t) => !gone.has(t)));
   if (!mine.size) return;
   const { lines } = scan(root);
   const rules = load(root).rules.filter(live);
+  const seen = /* @__PURE__ */ new Set();
   const notes = [];
   for (const l of lines.filter((x) => x.file === file3 && mine.has(x.text))) {
     for (const h of hitsFor(root, l.text, lines, rules, (o) => o.file === l.file && o.line === l.line)) {
-      notes.push(`${file3}:${l.line} ${q(l.text)} now ${h.kind === "conflict" ? "contradicts" : "repeats"} ${h.other.ref} ${q(h.other.text)}`);
+      const pair = [`${file3}:${l.line}`, h.other.ref].sort().join("|");
+      if (seen.has(pair)) continue;
+      seen.add(pair);
+      notes.push(`${file3}:${l.line} ${q(l.text)} ${h.kind === "conflict" ? "may now contradict" : "now repeats"} ${h.other.ref} ${q(h.other.text)}`);
     }
   }
   if (!notes.length) return;
   const more = notes.length > 3 ? ` (+${notes.length - 3} more)` : "";
-  return context("PostToolUse", `never-say-it-twice: ${notes.slice(0, 3).join("; ")}${more}. Keep one line: edit or delete the other (or update_rule/forget if it is a remembered rule), and ask the user if unsure which holds.`);
+  return context("PostToolUse", `never-say-it-twice: ${notes.slice(0, 3).join("; ")}${more}. Check with the user which holds, then edit or delete the other line (or update_rule/forget if it is a remembered rule).`);
 }
-var TEMP = /\b(for now|until|temporar(?:y|ily)|right now|currently|this (?:week|sprint|month|quarter)|deadline|by (?:mon|tues|wednes|thurs|fri)day)\b|\b\d{4}-\d{2}-\d{2}\b/i;
+var MONTH = "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*";
+var TEMP = new RegExp(`\\bfor now\\b|\\btemporar(?:y|ily)\\b|\\buntil\\s+(?:the\\s+)?(?:\\d{4}-\\d{2}-\\d{2}|${MONTH}\\b)|\\buntil\\b.*\\b(?:is fixed|lands|ships|merges)\\b`, "i");
+var FRAMEWORK = /^[A-Z]\w*\.js$/;
+var commonDir = (dirs) => {
+  const segs = dirs.map((d) => d.split("/"));
+  let n = 0;
+  while (segs.every((x) => x[n] !== void 0 && x[n] === segs[0][n]) && n < segs[0].length) n++;
+  return segs[0].slice(0, n).join("/");
+};
 function analyze(root) {
   const { files, lines } = scan(root);
   const store = load(root);
@@ -1339,14 +1388,15 @@ function analyze(root) {
   const pl = lines.map((l) => prep(l.text));
   const pr = rules.map((r) => prep(r.text));
   const pairs = [];
+  const n = Math.min(lines.length, MAX_LINES);
   for (let i = 0; i < lines.length; i++) {
-    for (let j = i + 1; j < lines.length; j++) {
+    for (let j = i + 1; j < n && i < n; j++) {
       const kind = compare(pl[i], pl[j]);
-      if (kind) pairs.push({ a: lineRef(lines[i]), b: lineRef(lines[j]), fileA: lines[i], kind });
+      if (kind) pairs.push({ a: lineRef(lines[i]), b: lineRef(lines[j]), la: lines[i], lb: lines[j], kind });
     }
     for (let j = 0; j < rules.length; j++) {
       const kind = compare(pl[i], pr[j]);
-      if (kind) pairs.push({ a: lineRef(lines[i]), b: ruleRef(rules[j], ctx), fileA: lines[i], kind, memory: true });
+      if (kind) pairs.push({ a: lineRef(lines[i]), b: ruleRef(rules[j], ctx), la: lines[i], kind, memory: true });
     }
   }
   for (let i = 0; i < rules.length; i++) {
@@ -1359,25 +1409,42 @@ function analyze(root) {
   const scoped = [];
   const g = newG(root);
   let ren;
+  let lost;
+  const wasTracked = (name) => {
+    if (!lost) {
+      const out = hasGit(g) ? git(g, ["log", "--diff-filter=D", "--name-only", "--format=", "-n", "200"])?.out : "";
+      const now = new Set((hasGit(g) ? lsFiles(g) ?? [] : []).map((f) => basename2(f)));
+      lost = new Set((out ?? "").split("\n").filter(Boolean).map((f) => basename2(f)).filter((f) => !now.has(f)));
+    }
+    return lost.has(name);
+  };
   for (const l of lines) {
+    const dirs = [];
     for (const p of pathsIn(l.text)) {
-      if (/[*?{[]/.test(p) || /^https?:/.test(p)) continue;
+      if (/[*?{[]/.test(p) || /^https?:/.test(p) || FRAMEWORK.test(p)) continue;
+      if (!p.includes("/") && !wasTracked(p)) continue;
       const firm = /\.\w{1,5}$/.test(p) || p.endsWith("/");
       const rel = fixedPrefix(p);
       const near = join8(dirname2(l.file), rel).replace(/^\.\//, "");
       if (firm && anchorMissing(root, rel) && anchorMissing(root, near)) {
+        if (NEG_LINE.test(l.text)) continue;
         ren ??= hasGit(g) ? renames(g) : [];
         stale.push({ l, path: p, to: renamedTo(ren, rel) });
       } else if (rel.includes("/") && (!l.file.includes("/") || l.file === ".claude/CLAUDE.md")) {
         try {
-          if (anchorMissing(root, rel) === false && statSync6(join8(root, rel)).isDirectory()) scoped.push({ l, path: rel });
+          if (anchorMissing(root, rel) === false && statSync6(join8(root, rel)).isDirectory()) dirs.push(rel);
         } catch {
         }
       }
     }
+    const common = dirs.length && dirs.length < 3 ? commonDir(dirs) : "";
+    if (common) scoped.push({ l, path: common });
   }
+  const since = readCache(root).since;
+  if (!since) updateCache(root, (x) => void (x.since ??= (/* @__PURE__ */ new Date()).toISOString()));
+  const from = Date.parse(since ?? "") || Date.now();
   const stats = readStats(root);
-  const retire = rules.filter((r) => r.status === "active" && (r.scope.paths?.length || r.scope.commands?.length) && (stats[r.id]?.surfaced ?? 0) === 0).map((r) => ({ r, days: Math.floor((Date.now() - Date.parse(r.when)) / DAY) })).filter((x) => x.days >= RETIRE_AFTER_DAYS);
+  const retire = rules.filter((r) => r.status === "active" && (r.scope.paths?.length || r.scope.commands?.length) && (stats[r.id]?.surfaced ?? 0) === 0 && !stats[r.id]?.violations).map((r) => ({ r, days: Math.floor((Date.now() - Math.max(Date.parse(r.when), from)) / DAY) })).filter((x) => x.days >= RETIRE_AFTER_DAYS);
   return { files: files.length, lines: lines.length, pairs, stale, scoped, temp: lines.filter((l) => TEMP.test(l.text)), retire };
 }
 function hint(root) {
@@ -1385,47 +1452,46 @@ function hint(root) {
   const c = readCache(root);
   if (c.hintAt && Date.now() - Date.parse(c.hintAt) < DAY) return "";
   const a = analyze(root);
-  const mine = a.pairs.filter((p) => p.fileA && p.kind !== "related");
-  const parts = [
-    [mine.filter((p) => p.kind === "duplicate").length, "duplicate"],
-    [mine.filter((p) => p.kind === "conflict").length, "contradiction"],
-    [a.stale.length, "stale line"]
-  ];
+  const mine = a.pairs.filter((p) => p.la);
+  const dup = mine.filter((p) => p.kind === "duplicate");
+  const con = mine.filter((p) => p.kind === "conflict");
+  const parts = [[dup.length, "duplicate"], [con.length, "contradiction"], [a.stale.length, "stale line"]];
   const total = parts.reduce((n, [k]) => n + k, 0);
-  if (!total) return "";
+  const key = total ? createHash("sha1").update([...dup, ...con].map((p) => `${p.kind}|${p.a.text}|${p.b.text}`).concat(a.stale.map((s) => s.l.raw)).join("\n")).digest("hex").slice(0, 12) : "";
+  if (key === (c.hintKey ?? "")) return "";
   updateCache(root, (x) => {
-    x.hintAt = (/* @__PURE__ */ new Date()).toISOString();
+    x.hintKey = key;
+    if (total) x.hintAt = (/* @__PURE__ */ new Date()).toISOString();
   });
-  const what = parts.filter(([k]) => k).map(([k, w]) => `${k} ${w}${k === 1 ? "" : "s"}`);
-  return `CLAUDE.md has ${total} issue${total === 1 ? "" : "s"} (${what.join(", ")}). Run /tidy when convenient.`;
+  if (!total) return "";
+  const what2 = parts.filter(([k]) => k).map(([k, w]) => `${k} ${w}${k === 1 ? "" : "s"}`);
+  return `CLAUDE.md has ${total} issue${total === 1 ? "" : "s"} (${what2.join(", ")}). Run /tidy when convenient.`;
 }
 var capped = (items, max = 8) => items.length > max ? [...items.slice(0, max), `(+${items.length - max} more)`] : items;
+var Q = (l) => `"${l.part ?? l.raw}"`;
+var at = (l) => `${l.file}:${l.line}`;
+var what = (l) => l.part ? `the sentence ${Q(l)} from line ${l.line}` : `the line ${Q(l)}`;
 function curate(root) {
   const a = analyze(root);
   const sec = [];
-  const edit = (l) => `${l.file}:${l.line}`;
-  const dup = a.pairs.filter((p) => p.kind === "duplicate");
+  const pairs = (kind) => a.pairs.filter((p) => p.kind === kind);
   sec.push([
     "Duplicates",
-    dup.map(
-      (p) => p.a.rule && p.b.rule ? `${p.a.ref} ${q(p.a.text)} repeats ${p.b.ref} ${q(p.b.text)}. forget ${p.b.rule}.` : p.memory ? `${p.a.ref} ${q(p.a.text)} repeats rule ${p.b.ref}. CLAUDE.md already says it: forget ${p.b.rule}.` : `${p.b.ref} ${q(p.b.text)} repeats ${p.a.ref} ${q(p.a.text)}. Edit ${p.b.ref.split(":")[0]}: delete that line (keep ${p.a.ref}).`
+    pairs("duplicate").map(
+      (p) => p.a.rule && p.b.rule ? `${p.a.ref} ${q(p.a.text)} repeats ${p.b.ref} ${q(p.b.text)}. forget ${p.b.rule}.` : p.memory ? `${p.a.ref} ${q(p.a.text)} repeats rule ${p.b.ref}. CLAUDE.md already says it: forget ${p.b.rule}.` : `${at(p.lb)} ${q(p.b.text)} repeats ${p.a.ref} ${q(p.a.text)}. Edit ${p.lb.file}: delete ${what(p.lb)} (keep ${p.a.ref}).`
     )
   ]);
-  sec.push([
-    "Contradictions",
-    a.pairs.filter((p) => p.kind === "conflict").map(
-      (p) => p.a.rule ? `${p.a.ref} ${q(p.a.text)} vs ${p.b.ref} ${q(p.b.text)}. Ask the user which holds; update_rule status "retired" on the other.` : p.memory ? `${p.a.ref} ${q(p.a.text)} vs rule ${p.b.ref} ${q(p.b.text)}. Ask the user which holds: Edit ${p.a.ref} to match the rule, or update_rule/forget ${p.b.rule}.` : `${p.a.ref} ${q(p.a.text)} vs ${p.b.ref} ${q(p.b.text)}. Ask the user which holds; Edit the other one (change or delete it).`
-    )
-  ]);
-  sec.push(["Stale lines (the path is gone)", a.stale.map((s) => `${edit(s.l)} ${q(s.l.text)} names ${s.path}, which no longer exists${s.to ? ` (git shows it moved to ${s.to}: Edit the line to say so)` : ": Edit the line to the new path, or delete it"}.`)]);
-  sec.push(["Belongs in scoped memory", a.scoped.map((s) => `${edit(s.l)} ${q(s.l.text)} is about ${s.path}. remember it with paths ["${s.path}/**"], then Edit ${s.l.file}: delete the line.`)]);
-  sec.push(["Temporary lines", a.temp.map((l) => `${edit(l)} ${q(l.text)} looks temporary. remember it with an expires, then Edit ${l.file}: delete the line.`)]);
+  const clash = (p) => p.a.rule ? `${p.a.ref} ${q(p.a.text)} may contradict ${p.b.ref} ${q(p.b.text)}. Ask the user which holds; update_rule status "retired" on the other.` : p.memory ? `${at(p.la)} ${Q(p.la)} may contradict rule ${p.b.ref} ${q(p.b.text)}. Ask the user which holds: Edit that line to match the rule, or update_rule/forget ${p.b.rule}.` : `${at(p.la)} ${Q(p.la)} may contradict ${at(p.lb)} ${Q(p.lb)}. Check with the user, then Edit the one that no longer holds.`;
+  sec.push(["Contradictions", pairs("conflict").map((p) => clash(p))]);
+  sec.push(["Stale lines (the path is gone)", a.stale.map((s) => `${at(s.l)} ${Q(s.l)} names ${s.path}, which no longer exists${s.to ? ` (git shows it moved to ${s.to}: Edit the line to say so)` : ": Edit the line to the new path, or delete it"}.`)]);
+  sec.push(["Belongs in scoped memory", a.scoped.map((s) => `${at(s.l)} ${Q(s.l)} is about ${s.path}. remember it with paths ["${s.path}/**"], then Edit ${s.l.file}: delete ${what(s.l)}.`)]);
+  sec.push(["Temporary lines", a.temp.map((l) => `${at(l)} ${Q(l)} looks temporary. remember it with an expires, then Edit ${l.file}: delete ${what(l)}.`)]);
   sec.push(["Rules that never came up", a.retire.map((x) => `[${x.r.id}] ${q(scrub(x.r.text, contextFor(root)).text)} was saved ${x.days} days ago and was never surfaced. Retire it? If the user agrees: update_rule id ${x.r.id} status "retired".`)]);
-  sec.push(["Related, maybe merge", a.pairs.filter((p) => p.kind === "related" && !p.memory).map((p) => `${p.a.ref} ${q(p.a.text)} and ${p.b.ref} ${q(p.b.text)} overlap. Merge them if they say one thing.`)]);
   let n = 0;
   const out = sec.filter(([, items]) => items.length).map(([title, items]) => `${title}:
 ${capped(items).map((s) => s.startsWith("(+") ? s : `${++n}. ${s}`).join("\n")}`);
-  const head = `Checked ${a.files} instruction file${a.files === 1 ? "" : "s"}, ${a.lines} lines.`;
+  const cut = a.lines > MAX_LINES ? ` Line-against-line checks covered the first ${MAX_LINES} lines only.` : "";
+  const head = `Checked ${a.files} instruction file${a.files === 1 ? "" : "s"}, ${a.lines} lines.${cut}`;
   return out.length ? `${head}
 ${out.join("\n")}
 Propose each change to the user one at a time.` : `${head} Nothing to tidy.`;
@@ -1533,9 +1599,9 @@ function checkAnchors(r, c) {
   const gone = [];
   let unknown = false;
   for (const a of r.anchors ?? []) {
-    const m = anchorMissing(c.root, a);
-    if (m === void 0) unknown = true;
-    else if (m) {
+    const m2 = anchorMissing(c.root, a);
+    if (m2 === void 0) unknown = true;
+    else if (m2) {
       const path = a.split("#")[0];
       const to = a === path ? renamedTo(c.ren ??= [...c.moves, ...c.git ? renames(c.g) : []], path) : void 0;
       gone.push(`${a} is gone${to ? `; git shows it renamed to ${to}` : ""}`);
@@ -1561,7 +1627,7 @@ function sweep(root, opts = {}) {
   const before = JSON.stringify(life);
   const c = { root, g, git: hasGit(g), now: /* @__PURE__ */ new Date(), life, moves: opts.moves ?? [], notes: [], sets: /* @__PURE__ */ new Map(), squash: {} };
   const clean2 = (t) => scrub(t, contextFor(root)).text;
-  const at = c.now.toISOString();
+  const at2 = c.now.toISOString();
   const changes = [];
   const expired = /* @__PURE__ */ new Map();
   for (const r of rules) {
@@ -1572,7 +1638,7 @@ function sweep(root, opts = {}) {
       expired.set(r.id, why);
       continue;
     }
-    if (v.status === "stale") life.stale[r.id] = { why, at };
+    if (v.status === "stale") life.stale[r.id] = { why, at: at2 };
     else delete life.stale[r.id];
     changes.push({ id: r.id, text: r.text, from: r.status, to: v.status, why });
   }
@@ -1583,7 +1649,7 @@ function sweep(root, opts = {}) {
         const why = expired.get(r.id);
         if (why === void 0 || r.status !== "active") continue;
         r.status = "expired";
-        r.ended = { at, why };
+        r.ended = { at: at2, why };
         done2.push(r.id);
       }
       return { rules: all, value: done2 };
@@ -1611,15 +1677,15 @@ function commandFilter(command, root) {
   const switches = SWITCHES.test(command);
   if (!switches && !MOVES.test(command)) return void 0;
   const rel = (w) => relInside(root, w.replace(/^["']|["']$/g, "")) || void 0;
-  const words2 = command.split(/[\s|<>&;()"'`=,]+/).map(rel).filter((t) => !!t);
-  const m = /\b(?:git )?mv\s+([^;&|\n]*)/.exec(command);
-  const ops = (m?.[1] ?? "").split(/\s+/).filter((t) => t && !t.startsWith("-")).map(rel);
+  const words3 = command.split(/[\s|<>&;()"'`=,]+/).map(rel).filter((t) => !!t);
+  const m2 = /\b(?:git )?mv\s+([^;&|\n]*)/.exec(command);
+  const ops = (m2?.[1] ?? "").split(/\s+/).filter((t) => t && !t.startsWith("-")).map(rel);
   const moves = ops.length === 2 && ops[0] && ops[1] ? [[ops[0], ops[1]]] : [];
   const only = (r) => {
     if (switches) return true;
     if (/\bgit commit\b/.test(command) && r.expires?.type === "until-merged") return true;
     const points = [...(r.anchors ?? []).map((a) => a.split("#")[0]), ...r.expires?.type === "until-file-gone" ? [r.expires.path] : []];
-    return points.some((a) => words2.some((w) => a === w || a.startsWith(w + "/") || w.startsWith(a + "/")));
+    return points.some((a) => words3.some((w) => a === w || a.startsWith(w + "/") || w.startsWith(a + "/")));
   };
   return { only, moves };
 }
@@ -1752,9 +1818,9 @@ var STRONG = [
 var DONT_VERB = /\b(?:don'?t|do not)\s+(ever\s+)?(?:use|touch|edit|change|modify|run|commit|push|delete|remove|add|install|import|call|rename)\b/gi;
 var TARGET = /[\w.-]+\/[\w.-]*|\w\.[a-z]{1,5}\b|\b(?:files?|folders?|director(?:y|ies)|modules?|packages?|dependenc(?:y|ies)|configs?|tests?|migrations?|branch(?:es)?|main|master|prod|production|generated|lockfile|npm|yarn|pnpm|pip|git|docker|jest|vitest|eslint|prettier|webpack|vite)\b/i;
 function strongDont(text2) {
-  for (const m of text2.matchAll(DONT_VERB)) {
-    if (m[1]) return true;
-    const after = text2.slice(m.index + m[0].length).match(/^[^.?!\n]*/)?.[0] ?? "";
+  for (const m2 of text2.matchAll(DONT_VERB)) {
+    if (m2[1]) return true;
+    const after = text2.slice(m2.index + m2[0].length).match(/^[^.?!\n]*/)?.[0] ?? "";
     if (/^\s*(?:it|this|that|yet|now|just)\b/i.test(after)) continue;
     if (/\b(?:again|anymore|any more)\b/i.test(after)) return true;
     if (TARGET.test(after.split(/\s+/).slice(0, 7).join(" "))) return true;
@@ -1886,7 +1952,7 @@ var preToolUse = (payload, root) => {
 };
 
 // src/learn/command.ts
-import { basename as basename2 } from "node:path";
+import { basename as basename3 } from "node:path";
 var FAMILIES = {
   js: ["npm", "pnpm", "yarn", "bun", "npx", "node", "tsx", "vitest", "jest"],
   py: ["python", "python3", "pip", "pytest", "uv", "poetry", "pipenv"],
@@ -1930,15 +1996,15 @@ function parseCommand(command, error = "") {
       else if ((w === "pnpm" || w === "yarn") && (t[1] === "exec" || t[1] === "dlx")) lead.push(...t.splice(0, 2));
       else break;
     }
-    const base = basename2(t[0]);
-    const words2 = [base];
-    if (t[1] === "-m" && t[2]) words2.push("-m", t[2]);
+    const base = basename3(t[0]);
+    const words3 = [base];
+    if (t[1] === "-m" && t[2]) words3.push("-m", t[2]);
     else if (t[1] && /^[a-z][\w:-]*$/.test(t[1])) {
-      words2.push(t[1]);
-      if (t[1] === "run" && t[2] && /^[\w:.-]+$/.test(t[2])) words2.push(t[2]);
+      words3.push(t[1]);
+      if (t[1] === "run" && t[2] && /^[\w:.-]+$/.test(t[2])) words3.push(t[2]);
     }
-    const last = stages.length > 1 ? basename2(stages.at(-1)[0] ?? "") : "";
-    return [{ lead, words: words2, base, filtered: FILTERS.has(last) }];
+    const last = stages.length > 1 ? basename3(stages.at(-1)[0] ?? "") : "";
+    return [{ lead, words: words3, base, filtered: FILTERS.has(last) }];
   });
   const x = found.length === 1 ? found[0] : found.find((f) => error.toLowerCase().includes(f.words.join(" ").toLowerCase()));
   const pick = x ?? found.at(-1);
@@ -1950,9 +2016,9 @@ function parseCommand(command, error = "") {
   return { program, base: pick.base, family: FAMILY.get(pick.base) ?? pick.base, filtered: pick.filtered, ...regex ? { regex } : {}, ...script ? { script } : {} };
 }
 function distinguish(regex, working) {
-  const m = new RegExp(regex).exec(working);
-  if (!m) return regex;
-  const next = (working.slice(m.index + m[0].length).match(TOKEN) ?? [])[0];
+  const m2 = new RegExp(regex).exec(working);
+  if (!m2) return regex;
+  const next = (working.slice(m2.index + m2[0].length).match(TOKEN) ?? [])[0];
   if (!next || /^(?:&&|\|\||[;|\n])$/.test(next)) return void 0;
   const out = `${regex}(?!\\s+${esc(next)}(?=\\s|$))`;
   return new RegExp(out).test(working) ? void 0 : out;
@@ -1972,7 +2038,7 @@ var isTransient = (error) => /ETIMEDOUT|ECONNRESET|EAI_AGAIN|socket hang up|\b5\
 var isHowTo = (text2) => /command not found|not recognized as|Missing script|No module named|no test specified|not set\b|is undefined|unbound variable|unknown (?:command|option|flag)|unrecognized (?:command|option|arguments?)|No rule to make target|No targets specified|no makefile|ENOENT/i.test(text2);
 
 // src/learn/failure.ts
-import { createHash } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 import { existsSync as existsSync9, mkdirSync as mkdirSync6, readFileSync as readFileSync10 } from "node:fs";
 import { join as join11 } from "node:path";
 var BEST = /\S*Error\b|error[:\[]|npm ERR!|fatal:/;
@@ -1989,7 +2055,7 @@ function cleanText(root, text2) {
 }
 var cleanCommand = (root, command) => squash(cleanText(root, command)).slice(0, 300);
 var normalise = (s) => s.replace(/"[^"]*"|'[^']*'|`[^`]*`/g, "Q").replace(/\S*\/\S*/g, "P").replace(/\b0x[0-9a-f]+\b|\b[0-9a-f]{7,}\b/gi, "H").replace(/\d+/g, "N").toLowerCase();
-var signature = (program, error) => "f_" + createHash("sha1").update(`${program}
+var signature = (program, error) => "f_" + createHash2("sha1").update(`${program}
 ${normalise(error)}`).digest("hex").slice(0, 12);
 var MAX_SIGS = 200;
 var MAX_AGE_MS2 = 30 * 24 * 3600 * 1e3;
@@ -2070,8 +2136,8 @@ function bashText(resp) {
   return responseText(resp);
 }
 var exitCodeOf = (text2) => {
-  const m = /^\s*(?:error:\s*)?exit code:?\s*(\d+)/i.exec(text2);
-  return m ? Number(m[1]) : void 0;
+  const m2 = /^\s*(?:error:\s*)?exit code:?\s*(\d+)/i.exec(text2);
+  return m2 ? Number(m2[1]) : void 0;
 };
 var commandOf = (p) => {
   const c = p.tool_input?.command;
@@ -2107,7 +2173,7 @@ function failed(payload, root, event, errorText, code) {
     const rules = load(root).rules;
     const prior = readLog(root)[sig];
     count2 = (prior?.count ?? 0) + 1;
-    const lessons = select(rules, { tool: "Bash", command }).map((m) => m.rule).filter((r) => r.kind === "lesson" && r.id === prior?.lessonId);
+    const lessons = select(rules, { tool: "Bash", command }).map((m2) => m2.rule).filter((r) => r.kind === "lesson" && r.id === prior?.lessonId);
     const linked = !!prior?.lessonId && rules.some((r) => r.id === prior.lessonId && isLive(r));
     const s = readSession(root, sid);
     if (lessons.length) {
@@ -2169,7 +2235,7 @@ function succeeded(payload, root) {
   const regex = failedCmd.regex && overlap ? distinguish(failedCmd.regex, cleaned) : failedCmd.regex;
   let known = false;
   try {
-    known = select(load(root).rules, { tool: "Bash", command: f.command }).some((m) => m.rule.kind === "lesson");
+    known = select(load(root).rules, { tool: "Bash", command: f.command }).some((m2) => m2.rule.kind === "lesson");
   } catch {
   }
   resolve2(open);
@@ -2215,11 +2281,16 @@ function afterMove(payload, root) {
     return;
   }
 }
+function mergeOutputs(event, ...outs) {
+  const got = outs.filter((o) => !!o);
+  if (got.length < 2) return got[0];
+  const ctx = got.map((o) => o.hookSpecificOutput?.additionalContext).filter(Boolean).join("\n");
+  const user = got.map((o) => o.systemMessage).filter(Boolean).join("\n");
+  return { ...Object.assign({}, ...got), ...ctx ? context(event, ctx) : {}, ...user ? { systemMessage: user } : {} };
+}
 function withSweep(done, payload, root, event) {
   const moved = afterMove(payload, root);
-  if (!moved) return done;
-  const ctx = [done?.hookSpecificOutput?.additionalContext, moved.context].filter(Boolean).join("\n");
-  return { ...done, ...ctx ? context(event, ctx) : {}, ...moved.user ? { systemMessage: moved.user } : {} };
+  return mergeOutputs(event, done, moved && { ...moved.context ? context(event, moved.context) : {}, ...moved.user ? { systemMessage: moved.user } : {} });
 }
 var postToolUse = (payload, root) => {
   if (payload.tool_name === "Bash") {
@@ -2227,7 +2298,7 @@ var postToolUse = (payload, root) => {
   }
   if (payload.tool_name === "Edit" || payload.tool_name === "Write" || payload.tool_name === "MultiEdit") {
     try {
-      return afterEdit(root, payload.tool_input ?? {});
+      return mergeOutputs("PostToolUse", afterEdit(root, payload.tool_input ?? {}));
     } catch {
       return;
     }
@@ -2355,9 +2426,9 @@ function parseExpiry(v, root) {
   const e = v;
   switch (e.type) {
     case "date": {
-      const at = str(e.at, "expires.at", true);
-      if (Number.isNaN(Date.parse(at))) throw new InputError("expires.at must be a date like 2026-12-20");
-      return { type: "date", at };
+      const at2 = str(e.at, "expires.at", true);
+      if (Number.isNaN(Date.parse(at2))) throw new InputError("expires.at must be a date like 2026-12-20");
+      return { type: "date", at: at2 };
     }
     case "until-merged": {
       const g = newG(root);
@@ -2487,7 +2558,7 @@ var remember = {
     if (!saved.why) lines.push(`No reason recorded. If the user gives one, call update_rule with id ${saved.id} and why.`);
     if (res.value.replaced.length) lines.push(`Replaced: ${res.value.replaced.join(", ")}.`);
     if (res.value.unknown.length) lines.push(`Unknown ids, not replaced: ${res.value.unknown.join(", ")}.`);
-    const clash = res.value.updated ? "" : conflictsSection(root, saved.text, res.rules.filter((r) => r.id !== saved.id));
+    const clash = res.value.updated ? "" : conflictsSection(root, saved.id, saved.text, saved.why, res.rules.filter((r) => r.id !== saved.id));
     if (clash) lines.push(clash);
     lines.push("Tell the user in one short line what you remembered.");
     return text(lines.join("\n"));
@@ -2641,7 +2712,7 @@ var updateRule = {
     const lines = [`updated ${ruleLine(res.rules.find((r) => r.id === id))}`];
     if (missing.length) lines.push(`Not found, so not recorded: ${missing.join(", ")}.`);
     if (wasStale && !cleared) lines.push("Still flagged stale: none of the new paths exist. Give paths that exist, or status active to keep the rule as it is.");
-    const clash = textIn ? conflictsSection(root, textIn, res.rules.filter((r) => r.id !== id)) : "";
+    const clash = textIn ? conflictsSection(root, id, textIn, res.rules.find((r) => r.id === id)?.why, res.rules.filter((r) => r.id !== id)) : "";
     if (clash) lines.push(clash);
     return text(lines.join("\n"));
   }

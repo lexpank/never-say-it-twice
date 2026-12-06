@@ -6,14 +6,23 @@ import { withLock } from "../store/lock.ts";
 import { atomicWrite } from "../store/store.ts";
 import { contextFor, scrub } from "../secrets/scrub.ts";
 
-export type Line = { file: string; line: number; text: string };
+/** `raw` is the line as written in the file (scrubbed), so it works as an Edit old_string; `part` is the one sentence of a prose line that holds several. */
+export type Line = { file: string; line: number; text: string; raw: string; part?: string };
 
 const SKIP_DIRS = new Set(["node_modules", "dist", "build", "out", "vendor", "coverage", "target", "venv", "__pycache__"]);
 const MAX_FILES = 40;
-const MAX_LINES = 400; // the pair checks grow with the square of this
+export const MAX_LINES = 400; // the line-against-line checks grow with the square of this
 
 /** CLAUDE.md and .claude/rules/*.md files are instructions; CLAUDE.local.md is personal and never matches. */
 export const isInstructionFile = (rel: string) => /(^|\/)CLAUDE\.md$/.test(rel) || /^\.claude\/rules\/.+\.md$/.test(rel);
+
+const isFile = (p: string) => {
+  try {
+    return statSync(p).isFile(); // follows a symlink; a link to a folder is not a file
+  } catch {
+    return false;
+  }
+};
 
 /** Project-relative paths of the instruction files, 3 folder levels deep, without the usual big folders. */
 export function findFiles(root: string): string[] {
@@ -29,7 +38,7 @@ export function findFiles(root: string): string[] {
     }
     for (const e of ents) {
       const r = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isFile() && e.name === "CLAUDE.md") out.push(r);
+      if (e.name === "CLAUDE.md" && (e.isFile() || (e.isSymbolicLink() && isFile(join(root, r))))) out.push(r);
       else if (e.isDirectory() && depth < 3 && !e.name.startsWith(".") && !SKIP_DIRS.has(e.name)) walk(r, depth + 1);
     }
   };
@@ -80,18 +89,19 @@ export function parseLines(md: string, file = ""): Line[] {
     const li = /^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/.exec(t);
     if (li) {
       const text = clean(li[1]!);
-      if (nWords(text) >= 2) out.push({ file, line: i + 1, text });
+      if (nWords(text) >= 2) out.push({ file, line: i + 1, text, raw: t });
       return;
     }
-    for (const s of t.split(/(?<=[.!?])\s+/)) {
+    const parts = t.split(/(?<=[.!?])\s+/);
+    for (const s of parts) {
       const text = clean(s);
-      if (nWords(text) >= 3) out.push({ file, line: i + 1, text });
+      if (nWords(text) >= 3) out.push({ file, line: i + 1, text, raw: t, ...(parts.length > 1 ? { part: s } : {}) });
     }
   });
   return out;
 }
 
-type Cache = { key?: string; lines?: Line[]; hintAt?: string };
+type Cache = { key?: string; lines?: Line[]; hintAt?: string; hintKey?: string; /** when this machine first scanned: retire candidates count from here */ since?: string };
 const cacheFile = (root: string) => join(memoryPaths(root).state, "curate.json");
 
 export function readCache(root: string): Cache {
@@ -125,14 +135,15 @@ export function updateCache(root: string, fn: (c: Cache) => void): void {
 /** All instruction lines (secrets scrubbed), cached by the files' mtimes in state/curate.json. */
 export function scan(root: string): { files: string[]; lines: Line[] } {
   const files = findFiles(root);
-  const key = files
+  const key = ["v2", ...files
     .map((f) => {
       try {
-        return `${f}:${statSync(join(root, f)).mtimeMs}`;
+        const st = statSync(join(root, f));
+        return `${f}:${st.mtimeMs}:${st.size}`;
       } catch {
         return `${f}:?`;
       }
-    })
+    })]
     .join("|");
   const c = readCache(root);
   if (c.key === key && c.lines) return { files, lines: c.lines };
@@ -145,8 +156,7 @@ export function scan(root: string): { files: string[]; lines: Line[] } {
         return [];
       }
     })
-    .slice(0, MAX_LINES)
-    .map((l) => ({ ...l, text: scrub(l.text, ctx).text }));
+    .map((l) => ({ ...l, text: scrub(l.text, ctx).text, raw: scrub(l.raw, ctx).text, ...(l.part ? { part: scrub(l.part, ctx).text } : {}) }));
   updateCache(root, (x) => {
     x.key = key;
     x.lines = lines;

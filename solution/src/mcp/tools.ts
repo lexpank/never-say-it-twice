@@ -247,7 +247,7 @@ const remember: Tool = {
     if (res.value.replaced.length) lines.push(`Replaced: ${res.value.replaced.join(", ")}.`);
     if (res.value.unknown.length) lines.push(`Unknown ids, not replaced: ${res.value.unknown.join(", ")}.`);
     // A merge into an existing rule is not new wording, so only a fresh rule is checked for collisions.
-    const clash = res.value.updated ? "" : conflictsSection(root, saved.text, res.rules.filter((r) => r.id !== saved.id));
+    const clash = res.value.updated ? "" : conflictsSection(root, saved.id, saved.text, saved.why, res.rules.filter((r) => r.id !== saved.id));
     if (clash) lines.push(clash);
     lines.push("Tell the user in one short line what you remembered.");
     return text(lines.join("\n"));
@@ -412,7 +412,7 @@ const updateRule: Tool = {
     const lines = [`updated ${ruleLine(res.rules.find((r) => r.id === id)!)}`];
     if (missing.length) lines.push(`Not found, so not recorded: ${missing.join(", ")}.`);
     if (wasStale && !cleared) lines.push("Still flagged stale: none of the new paths exist. Give paths that exist, or status active to keep the rule as it is.");
-    const clash = textIn ? conflictsSection(root, textIn, res.rules.filter((r) => r.id !== id)) : "";
+    const clash = textIn ? conflictsSection(root, id, textIn, res.rules.find((r) => r.id === id)?.why, res.rules.filter((r) => r.id !== id)) : "";
     if (clash) lines.push(clash);
     return text(lines.join("\n"));
   },
