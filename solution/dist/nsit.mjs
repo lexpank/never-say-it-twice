@@ -2065,8 +2065,10 @@ function forbiddenPaths(text3) {
   const out = [];
   for (const m2 of text3.matchAll(FORBID)) {
     const clause = /^(?:[^;,\n.]|\.(?=\S))*/.exec(text3.slice(m2.index + m2[0].length))[0];
-    if (inverted(clause) || !/\b(?:edit|touch|modify|change|write|commit to)\b/i.test(clause)) continue;
-    for (const t of clause.match(/`[^`\s]+`|[\w@.~-]+\/[\w@.~\-/*]*|[\w-]+\.[a-z0-9]{1,5}\b/g) ?? []) {
+    if (inverted(clause)) continue;
+    const verb = /\b(?:edit|touch|modify|change|write|commit to)\s+(?:(?:the|any|anything|files?|code|in|inside|under|within|to|of|this|that)\s+){0,3}(?=`[^`\s]+`|[\w@.~-]+\/|[\w-]+\.[a-z0-9]{1,5}\b)/i.exec(clause);
+    if (!verb) continue;
+    for (const t of clause.slice(verb.index + verb[0].length).match(/`[^`\s]+`|[\w@.~-]+\/[\w@.~\-/*]*|[\w-]+\.[a-z0-9]{1,5}\b/g) ?? []) {
       const p = t.replace(/`/g, "");
       if (!p.includes("/") && !/\.\w{1,5}$/.test(p)) continue;
       if (/[*?{]/.test(p)) out.push(p);

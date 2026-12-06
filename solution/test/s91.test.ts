@@ -100,3 +100,10 @@ test("S9.1 F6 habit phrases: folders with a trailing slash, 'next to'", () => {
   assert.ok(detect("Config files live in config/"));
   assert.ok(detect("Tests go in the __tests__ folder next to the component"));
 });
+
+test("S9.2 F8 md path rules need the verb to reach the path", () => {
+  assert.deepEqual(derived("- Never write tests in src/, put them in test/\n"), []);
+  assert.deepEqual(derived("- Don't edit files in `dist/`\n"), [{ paths: ["dist", "dist/**"] }]);
+  assert.deepEqual(derived("- Never touch src/legacy/\n"), [{ paths: ["src/legacy", "src/legacy/**"] }]);
+  assert.deepEqual(derived("- Do not modify anything under vendor/\n"), [{ paths: ["vendor", "vendor/**"] }]);
+});
