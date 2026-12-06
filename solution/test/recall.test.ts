@@ -1,0 +1,86 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { globToRegExp, matchesGlob, pathsIn } from "../src/recall/glob.ts";
+import { deriveTopics, words } from "../src/recall/topics.ts";
+import { select, isLive } from "../src/recall/select.ts";
+import { rule } from "./helpers/project.ts";
+
+test("glob table", () => {
+  const cases: [string, string, boolean][] = [
+    ["src/pages/checkout/**", "src/pages/checkout/Summary.tsx", true],
+    ["src/pages/checkout/**", "src/pages/checkout/a/b/c.ts", true],
+    ["src/pages/checkout/**", "src/pages/checkoutV2/x.ts", false],
+    ["src/pages/checkout", "src/pages/checkout/Summary.tsx", true],
+    ["src/pages/checkout", "src/pages/checkout", true],
+    ["src/pages/checkout/", "src/pages/checkout/x.ts", true],
+    ["src/pages/checkout", "src/pages/checkout-old/x.ts", false],
+    ["**/*.test.ts", "a/b/c.test.ts", true],
+    ["**/*.test.ts", "c.test.ts", true],
+    ["**/*.test.ts", "c.test.tsx", false],
+    ["src/*.ts", "src/a.ts", true],
+    ["src/*.ts", "src/a/b.ts", false],
+    ["src/**/*.{ts,tsx}", "src/x/y.tsx", true],
+    ["src/**/*.{ts,tsx}", "src/x/y.js", false],
+    ["migrations/????_*.sql", "migrations/0001_init.sql", true],
+    ["./src/a.ts", "src/a.ts", true],
+    ["/src/a.ts", "./src/a.ts", true],
+    ["src/a.ts", "src/a.tsx", false],
+  ];
+  for (const [g, p, want] of cases) assert.equal(matchesGlob(p, g), want, `${g} vs ${p}`);
+  assert.ok(globToRegExp("a.b(c)").test("a.b(c)"), "regex characters are escaped");
+});
+
+test("pathsIn finds paths in prose and commands", () => {
+  assert.deepEqual(pathsIn("please fix src/pages/checkout/Summary.tsx now"), ["src/pages/checkout/Summary.tsx"]);
+  assert.deepEqual(pathsIn("rm -rf ./build/cache && ls"), ["build/cache"]);
+  assert.deepEqual(pathsIn("look at Summary.tsx"), ["Summary.tsx"]);
+});
+
+test("topics: words, stems, derivation", () => {
+  assert.deepEqual([...words("Don't run the migrations from now on")].sort(), ["migration"]);
+  assert.deepEqual(deriveTopics("Leave the checkout pages alone until the redesign merges", ["src/pages/checkout/**"]), [
+    "checkout",
+    "page",
+    "src",
+    "leave",
+    "alone",
+    "redesign",
+  ]);
+  assert.deepEqual(deriveTopics("Use pnpm, not npm"), ["pnpm"]);
+});
+
+const checkout = rule({ id: "r_co", text: "Leave checkout alone", kind: "constraint", scope: { paths: ["src/pages/checkout/**"], topics: ["checkout"] } });
+const pnpm = rule({ id: "r_pn", text: "Use pnpm", scope: { commands: ["\\bnpm\\b"], topics: ["pnpm", "npm"] } });
+const editOnly = rule({ id: "r_ed", text: "No edits to generated files", scope: { paths: ["src/gen/**"], tools: ["Edit", "Write"] } });
+const wide = rule({ id: "r_wide", text: "Answer in British English", scope: { topics: ["english"] } });
+const rules = [checkout, pnpm, editOnly, wide];
+const ids = (ms: { rule: { id: string } }[]) => ms.map((m) => m.rule.id);
+
+test("action recall: path, command, tool; never project-wide rules", () => {
+  assert.deepEqual(ids(select(rules, { tool: "Read", path: "src/pages/checkout/Summary.tsx" })), ["r_co"]);
+  assert.deepEqual(ids(select(rules, { tool: "Edit", path: "src/lib/x.ts" })), []);
+  assert.deepEqual(ids(select(rules, { tool: "Bash", command: "npm install left-pad" })), ["r_pn"]);
+  assert.deepEqual(ids(select(rules, { tool: "Bash", command: "pnpm install" })), []);
+  assert.deepEqual(ids(select(rules, { tool: "Bash", command: "rm src/pages/checkout/old.ts" })), ["r_co"], "path inside a command");
+  assert.deepEqual(ids(select(rules, { tool: "Edit", path: "src/gen/api.ts" })), ["r_ed"]);
+  assert.deepEqual(ids(select(rules, { tool: "Read", path: "src/gen/api.ts" })), [], "tool scope must also fit");
+});
+
+test("prompt recall: topics and mentioned paths", () => {
+  assert.deepEqual(ids(select(rules, { prompt: "can you refactor the checkout summary?" })), ["r_co"]);
+  assert.deepEqual(ids(select(rules, { prompt: "open src/pages/checkout/Summary.tsx" })), ["r_co"]);
+  assert.deepEqual(ids(select(rules, { prompt: "add a dependency with npm" })), ["r_pn"]);
+  assert.deepEqual(ids(select(rules, { prompt: "fix the header styles" })), []);
+});
+
+test("exclusions, expiry, status, limit and ranking", () => {
+  assert.deepEqual(ids(select(rules, { prompt: "checkout" }, { exclude: new Set(["r_co"]) })), []);
+  const past = rule({ id: "r_past", scope: { topics: ["deploy"] }, expires: { type: "date", at: "2020-01-01" } });
+  const gone = rule({ id: "r_gone", scope: { topics: ["deploy"] }, status: "superseded" });
+  assert.equal(isLive(past), false);
+  assert.deepEqual(ids(select([past, gone], { prompt: "deploy now" })), []);
+  const many = Array.from({ length: 6 }, (_, i) =>
+    rule({ id: `r_${i}`, kind: i === 4 ? "constraint" : "preference", when: `2026-12-0${i + 1}T00:00:00Z`, scope: { topics: ["deploy"] } }),
+  );
+  assert.deepEqual(ids(select(many, { prompt: "deploy" })), ["r_4", "r_5", "r_3"], "constraint first, then newest");
+});
