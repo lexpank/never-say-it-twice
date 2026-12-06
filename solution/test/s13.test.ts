@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mutate } from "../src/store/store.ts";
 import { readStats, updateStats } from "../src/state/stats.ts";
@@ -137,4 +137,45 @@ test("S13 T3 budget: injected chars are counted; over the cap ordinary reminders
   const after = readSession(root, "s1").injected;
   assert.ok(after.chars > 0 && after.chars < 1000 && after.events === 1);
   delete process.env.CLAUDE_PLUGIN_DATA;
+});
+
+test("S13 T4 RULES.md: grouped, ordered, no counters, Ended capped, written on every store write", () => {
+  const root = tempProject();
+  const ended = Array.from({ length: 12 }, (_, i) => rule({ id: `r_e${String(i).padStart(2, "0")}`, text: `Old ${i}`, status: "retired", ended: { at: `2026-11-${String(i + 1).padStart(2, "0")}T00:00:00Z`, why: "retired with update_rule" } }));
+  mutate(root, () => ({
+    rules: [
+      rule({ id: "r_b", text: "Use pnpm,\nnever npm", why: "npm breaks the workspace", when: "2026-12-06T10:00:00Z", scope: { commands: ["\\bnpm\\b"] } }),
+      rule({ id: "r_a", text: "Keep it short", when: "2026-12-05T10:00:00Z" }),
+      rule({ id: "r_c", text: "Don't edit until the redesign PR is merged.", when: "2026-12-06T09:00:00Z", scope: { paths: ["src/pages/checkout/**"] }, expires: { type: "until-merged", branch: "feature/checkout-redesign" } }),
+      ...ended,
+    ],
+    value: 0,
+  }));
+  const md = readFileSync(join(root, ".claude/memory/RULES.md"), "utf8");
+  assert.equal(
+    md.split("\n").slice(0, 13).join("\n"),
+    [
+      "# Project rules (never-say-it-twice)",
+      "<!-- generated from rules.json; edit with /remember, /forget, update_rule -->",
+      "",
+      "## Everywhere",
+      "- Keep it short · user, 2026-12-05 · r_a",
+      "",
+      "## src/pages/checkout/**",
+      "- Don't edit until the redesign PR is merged. · user, 2026-12-06 · until feature/checkout-redesign is merged · r_c",
+      "",
+      "## Commands: npm",
+      "- Use pnpm, never npm — why: npm breaks the workspace · user, 2026-12-06 · r_b",
+      "",
+      "## Ended",
+    ].join("\n"),
+  );
+  const lines = md.trimEnd().split("\n");
+  const endedLines = lines.slice(lines.indexOf("## Ended") + 1);
+  assert.equal(endedLines.length, 10);
+  assert.equal(endedLines[0], "- ~~Old 11~~ — retired 2026-11-12 (retired with update_rule)");
+  assert.doesNotMatch(md, /shown|saves|broken/);
+  // forget removes the line
+  call("forget", { id: "r_a" }, root);
+  assert.doesNotMatch(readFileSync(join(root, ".claude/memory/RULES.md"), "utf8"), /Keep it short/);
 });

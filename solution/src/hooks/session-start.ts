@@ -5,6 +5,7 @@ import { readLife } from "../store/lifestate.ts";
 import { isBriefed, isLive, KIND_RANK } from "../recall/select.ts";
 import type { Rule } from "../store/schema.ts";
 import { cleanupSessions, updateSession } from "../state/session.ts";
+import { readable } from "../recall/format.ts";
 import { markShown, ruleBlock } from "./recall.ts";
 import { tool } from "./names.ts";
 import { hint, inClaudeMd, prune } from "../curate/report.ts";
@@ -16,7 +17,6 @@ const MAX_BRIEF = 12;
 /** In the briefing, a command- or tool-scoped rule says what it is about. */
 function withScope(r: Rule): Rule {
   const s = r.scope;
-  const readable = (p: string) => p.replace(/\\b/g, "").replace(/\\(.)/g, "$1");
   const about = [s.commands?.length ? s.commands.map(readable).join(", ") : "", s.tools?.length ? `tools ${s.tools.join(", ")}` : ""].filter(Boolean);
   return about.length ? { ...r, text: `${r.text} [applies to: ${about.join("; ")}]` } : r;
 }

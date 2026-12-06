@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { MEMORY_GITIGNORE, memoryPaths, type MemoryPaths } from "./paths.ts";
 import { normalize, ruleProblem, sortRules, STORE_VERSION, type Rule } from "./schema.ts";
 import { withLock } from "./lock.ts";
+import { render } from "./rulesmd.ts";
 import { overlayStale, writeLife as writeLifeFile, type Life } from "./lifestate.ts";
 import { contextFor, mostlySecret, scrubDeep, type Redaction } from "../secrets/scrub.ts";
 import { audit } from "../util/log.ts";
@@ -107,6 +108,12 @@ export function mutate<T>(root: string, fn: (rules: Rule[]) => { rules: Rule[]; 
       rules: [...sortRules(clean).map(ordered), ...current.invalid.map((i) => scrubDeep(i.record, ctx))],
     };
     atomicWrite(paths.rules, JSON.stringify(file, null, 2) + "\n");
+    try {
+      const md = render(clean);
+      if (!existsSync(paths.rulesmd) || readFileSync(paths.rulesmd, "utf8") !== md) atomicWrite(paths.rulesmd, md);
+    } catch {
+      /* the readable copy is best effort: rules.json is the record */
+    }
 
     const before = new Map(current.rules.map((r) => [r.id, JSON.stringify(r)]));
     const after = new Set(clean.map((r) => r.id));

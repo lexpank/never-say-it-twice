@@ -249,6 +249,7 @@ function memoryPaths(root) {
     root,
     dir,
     rules: join2(dir, "rules.json"),
+    rulesmd: join2(dir, "RULES.md"),
     lock: join2(dir, "rules.json.lock"),
     log: join2(dir, "log.jsonl"),
     state: join2(dir, "state"),
@@ -416,6 +417,62 @@ function sortRules(rules) {
   return [...rules].sort((a, b) => a.when < b.when ? -1 : a.when > b.when ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
+// src/recall/format.ts
+var readable = (p) => p.replace(/\\b/g, "").replace(/\\(.)/g, "$1");
+function describeScope(r) {
+  const s = r.scope;
+  const parts = [];
+  if (s.paths?.length) parts.push(s.paths.join(", "));
+  if (s.tools?.length) parts.push(`tools ${s.tools.join(", ")}`);
+  if (s.commands?.length) parts.push(`commands /${s.commands.join("/, /")}/`);
+  return parts.length ? parts.join("; ") : "whole project";
+}
+function describeExpiry(r) {
+  const e = r.expires;
+  if (!e) return "";
+  switch (e.type) {
+    case "date":
+      return `until ${e.at.slice(0, 10)}`;
+    case "until-merged":
+      return `until ${e.branch} is merged`;
+    case "until-file-gone":
+      return `until ${e.path} is gone`;
+    case "manual":
+      return "until told otherwise";
+  }
+}
+function contextLine(r) {
+  const meta = [r.why ? `why: ${r.why}` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeExpiry(r)].filter(Boolean).join("; ");
+  return `- ${r.text} (${meta}) [${r.id}]`;
+}
+
+// src/store/rulesmd.ts
+var ENDED_SHOWN = 10;
+var one = (t) => t.replace(/\s+/g, " ").trim();
+function heading(r) {
+  const s = r.scope;
+  if (s.paths?.length) return `1${s.paths.join(", ")}`;
+  if (s.commands?.length) return `2Commands: ${s.commands.map(readable).join(", ")}`;
+  if (s.tools?.length) return `3Tools: ${s.tools.join(", ")}`;
+  return "";
+}
+function render(rules) {
+  const out = ["# Project rules (never-say-it-twice)", "<!-- generated from rules.json; edit with /remember, /forget, update_rule -->"];
+  const live2 = rules.filter((r) => r.status === "active");
+  const groups = /* @__PURE__ */ new Map();
+  for (const r of live2) groups.set(heading(r), [...groups.get(heading(r)) ?? [], r]);
+  for (const key of [...groups.keys()].sort()) {
+    out.push("", `## ${key ? key.slice(1) : "Everywhere"}`);
+    for (const r of groups.get(key).sort((a, b) => a.id < b.id ? -1 : 1)) {
+      const meta = [`${r.who}, ${r.when.slice(0, 10)}`, describeExpiry(r), r.id].filter(Boolean).join(" \xB7 ");
+      out.push(`- ${one(r.text)}${r.why ? ` \u2014 why: ${one(r.why)}` : ""} \xB7 ${meta}`);
+    }
+  }
+  const ended = rules.filter((r) => r.status !== "active" && r.ended).sort((a, b) => a.ended.at < b.ended.at ? 1 : a.ended.at > b.ended.at ? -1 : a.id < b.id ? -1 : 1).slice(0, ENDED_SHOWN);
+  if (ended.length) out.push("", "## Ended", ...ended.map((r) => `- ~~${one(r.text)}~~ \u2014 ${r.status} ${r.ended.at.slice(0, 10)}${r.ended.why ? ` (${one(r.ended.why)})` : ""}`));
+  return out.join("\n") + "\n";
+}
+
 // src/store/lifestate.ts
 import { mkdirSync, readFileSync as readFileSync3 } from "node:fs";
 import { join as join3 } from "node:path";
@@ -517,6 +574,11 @@ function mutate(root, fn) {
       rules: [...sortRules(clean2).map(ordered), ...current.invalid.map((i) => scrubDeep(i.record, ctx))]
     };
     atomicWrite(paths.rules, JSON.stringify(file3, null, 2) + "\n");
+    try {
+      const md = render(clean2);
+      if (!existsSync3(paths.rulesmd) || readFileSync4(paths.rulesmd, "utf8") !== md) atomicWrite(paths.rulesmd, md);
+    } catch {
+    }
     const before = new Map(current.rules.map((r) => [r.id, JSON.stringify(r)]));
     const after = new Set(clean2.map((r) => r.id));
     audit(root, {
@@ -855,34 +917,6 @@ function select(rules, s, opts = {}) {
     (a, b) => HOW_RANK[a.how] - HOW_RANK[b.how] || KIND_RANK[a.rule.kind] - KIND_RANK[b.rule.kind] || (a.rule.when < b.rule.when ? 1 : a.rule.when > b.rule.when ? -1 : 0)
   );
   return out.slice(0, opts.limit ?? 3);
-}
-
-// src/recall/format.ts
-function describeScope(r) {
-  const s = r.scope;
-  const parts = [];
-  if (s.paths?.length) parts.push(s.paths.join(", "));
-  if (s.tools?.length) parts.push(`tools ${s.tools.join(", ")}`);
-  if (s.commands?.length) parts.push(`commands /${s.commands.join("/, /")}/`);
-  return parts.length ? parts.join("; ") : "whole project";
-}
-function describeExpiry(r) {
-  const e = r.expires;
-  if (!e) return "";
-  switch (e.type) {
-    case "date":
-      return `until ${e.at.slice(0, 10)}`;
-    case "until-merged":
-      return `until ${e.branch} is merged`;
-    case "until-file-gone":
-      return `until ${e.path} is gone`;
-    case "manual":
-      return "until told otherwise";
-  }
-}
-function contextLine(r) {
-  const meta = [r.why ? `why: ${r.why}` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeExpiry(r)].filter(Boolean).join("; ");
-  return `- ${r.text} (${meta}) [${r.id}]`;
 }
 
 // src/curate/report.ts
@@ -2140,7 +2174,6 @@ function report(changes) {
 var MAX_BRIEF = 12;
 function withScope(r) {
   const s = r.scope;
-  const readable = (p) => p.replace(/\\b/g, "").replace(/\\(.)/g, "$1");
   const about = [s.commands?.length ? s.commands.map(readable).join(", ") : "", s.tools?.length ? `tools ${s.tools.join(", ")}` : ""].filter(Boolean);
   return about.length ? { ...r, text: `${r.text} [applies to: ${about.join("; ")}]` } : r;
 }
@@ -2292,8 +2325,8 @@ function detect(prompt) {
   return tier;
 }
 function snippet(prompt, max = 200) {
-  const one = prompt.replace(/\s+/g, " ").trim();
-  return one.length > max ? one.slice(0, max - 1) + "\u2026" : one;
+  const one2 = prompt.replace(/\s+/g, " ").trim();
+  return one2.length > max ? one2.slice(0, max - 1) + "\u2026" : one2;
 }
 
 // src/learn/failure.ts

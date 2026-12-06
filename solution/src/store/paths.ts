@@ -19,6 +19,8 @@ export type MemoryPaths = {
   root: string;
   dir: string;
   rules: string;
+  /** A readable copy of the rules, for pull requests. */
+  rulesmd: string;
   lock: string;
   log: string;
   state: string;
@@ -31,6 +33,7 @@ export function memoryPaths(root: string): MemoryPaths {
     root,
     dir,
     rules: join(dir, "rules.json"),
+    rulesmd: join(dir, "RULES.md"),
     lock: join(dir, "rules.json.lock"),
     log: join(dir, "log.jsonl"),
     state: join(dir, "state"),
