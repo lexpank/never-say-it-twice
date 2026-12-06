@@ -96,7 +96,7 @@ export const sessionStart: Handler = (payload, root) => {
   if (wide.length) lines.push(ruleBlock("Rules for this project:", wide.map(withScope)));
   const more = live.filter((r) => isBriefed(r) && !dup.has(r.id)).length - wide.length;
   if (more > 0) lines.push(`${more} more rule${more === 1 ? "" : "s"} like these: see list_rules.`);
-  if (scoped > 0) lines.push(`${scoped} more rule${scoped === 1 ? " applies" : "s apply"} to specific folders; they will be shown when those files are touched.`);
+  if (scoped > 0) lines.push(`${scoped} more rule${scoped === 1 ? " applies" : "s apply"} to specific folders; ${scoped === 1 ? "it" : "they"} will be shown when those files are touched.`);
   const out = finish(lines);
   markShown(root, payload, wide.map((r) => r.id), "talk");
   return out;
