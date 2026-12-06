@@ -98,7 +98,7 @@ export function mutate<T>(root: string, fn: (rules: Rule[]) => { rules: Rule[]; 
     }
     const file = {
       version: STORE_VERSION,
-      rules: [...sortRules(clean), ...current.invalid.map((i) => scrubDeep(i.record, ctx))],
+      rules: [...sortRules(clean).map(ordered), ...current.invalid.map((i) => scrubDeep(i.record, ctx))],
     };
     atomicWrite(paths.rules, JSON.stringify(file, null, 2) + "\n");
 
@@ -115,6 +115,15 @@ export function mutate<T>(root: string, fn: (rules: Rule[]) => { rules: Rule[]; 
     });
     return { value, rules: clean, rejected, redactions };
   });
+}
+
+// Fields in reading order, so rules.json reads well in a diff; unknown fields keep their place at the end.
+const ORDER = ["id", "text", "why", "who", "when", "kind", "scope", "expires", "anchors", "enforce", "status", "supersedes", "supersededBy", "session"];
+function ordered(r: Rule): Rule {
+  const out: Record<string, unknown> = {};
+  for (const k of ORDER) if ((r as Record<string, unknown>)[k] !== undefined) out[k] = (r as Record<string, unknown>)[k];
+  for (const [k, v] of Object.entries(r)) if (!(k in out)) out[k] = v;
+  return out as Rule;
 }
 
 const B32 = "abcdefghijkmnpqrstuvwxyz23456789";

@@ -123,8 +123,10 @@ test("Stop: checks once after a signal without a capture; never loops; silent ot
   const r = hook("stop", { stop_hook_active: false });
   assert.match(ctx(r)!, /before finishing, check whether the user's last message \("no, the config lives in config\/app\.yaml"\)/);
   assert.equal(hook("stop", { stop_hook_active: false }).stdout, "", "only once per turn");
-  hook("user-prompt-submit", { prompt: "from now on use pnpm" });
+  hook("user-prompt-submit", { prompt: "actually it's the other service" });
   assert.equal(hook("stop", { stop_hook_active: true }).stdout, "", "loop guard");
+  hook("user-prompt-submit", { prompt: "add a lodash dependency (don't run it)" });
+  assert.equal(hook("stop", {}).stdout, "", "strong phrases were nudged at prompt time; not asked again");
 });
 
 test("SessionStart: briefing of project-wide rules, count of scoped ones; compact allows repeats", () => {
@@ -134,14 +136,17 @@ test("SessionStart: briefing of project-wide rules, count of scoped ones; compac
       ...r,
       rule({ id: "r_w1", text: "Use pnpm, not npm", why: "npm rewrites the lockfile", scope: { topics: ["pnpm", "npm"] } }),
       rule({ id: "r_s1", text: "Leave checkout alone", scope: { paths: ["src/pages/checkout/**"] } }),
+      rule({ id: "r_c1", text: "Run tests with npm run test:unit", scope: { commands: ["\\bjest\\b"] } }),
       rule({ id: "r_old", text: "Old", status: "superseded" }),
     ],
     value: null,
   }));
   const r = ctx(hook("session-start", { hook_event_name: "SessionStart", source: "startup" }))!;
   assert.match(r, /Project memory \(never-say-it-twice\)/);
-  assert.match(r, /Rules for this whole project:\n- Use pnpm, not npm \(why: npm rewrites the lockfile; user, /);
-  assert.match(r, /1 more rule applies to specific folders, tools or commands/);
+  assert.match(r, /Rules for this project:\n/);
+  assert.match(r, /- Use pnpm, not npm \(why: npm rewrites the lockfile; user, /);
+  assert.match(r, /- Run tests with npm run test:unit \[applies to commands matching \/\\bjest\\b\/\]/, "command rules are briefed, with what they apply to");
+  assert.match(r, /1 more rule applies to specific folders/);
   assert.doesNotMatch(r, /Old/);
   assert.equal(hook("user-prompt-submit", { prompt: "install it with npm, pnpm" }).stdout, "", "briefed rules aren't repeated");
   assert.match(ctx(hook("session-start", { source: "compact" }))!, /Use pnpm/, "after compaction the briefing brings it back");

@@ -493,7 +493,7 @@ function mutate(root, fn) {
     }
     const file2 = {
       version: STORE_VERSION,
-      rules: [...sortRules(clean), ...current.invalid.map((i) => scrubDeep(i.record, ctx))]
+      rules: [...sortRules(clean).map(ordered), ...current.invalid.map((i) => scrubDeep(i.record, ctx))]
     };
     atomicWrite(paths.rules, JSON.stringify(file2, null, 2) + "\n");
     const before = new Map(current.rules.map((r) => [r.id, JSON.stringify(r)]));
@@ -509,6 +509,13 @@ function mutate(root, fn) {
     });
     return { value, rules: clean, rejected, redactions };
   });
+}
+var ORDER = ["id", "text", "why", "who", "when", "kind", "scope", "expires", "anchors", "enforce", "status", "supersedes", "supersededBy", "session"];
+function ordered(r) {
+  const out = {};
+  for (const k of ORDER) if (r[k] !== void 0) out[k] = r[k];
+  for (const [k, v] of Object.entries(r)) if (!(k in out)) out[k] = v;
+  return out;
 }
 var B322 = "abcdefghijkmnpqrstuvwxyz23456789";
 function newId() {
@@ -803,7 +810,13 @@ var isOwnTool = (name) => typeof name === "string" && name.startsWith(TOOL_PREFI
 
 // src/hooks/session-start.ts
 var MAX_BRIEF = 12;
+var briefed = (r) => !r.scope.paths?.length;
 var KIND_RANK2 = { constraint: 0, decision: 1, lesson: 2, preference: 3 };
+function withScope(r) {
+  const s = r.scope;
+  const about = [s.commands?.length ? `commands matching /${s.commands.join("/, /")}/` : "", s.tools?.length ? `tools ${s.tools.join(", ")}` : ""].filter(Boolean);
+  return about.length ? { ...r, text: `${r.text} [applies to ${about.join("; ")}]` } : r;
+}
 var sessionStart = (payload, root) => {
   const sid = payload.session_id ?? "unknown";
   if (payload.source === "compact" || payload.source === "clear") {
@@ -820,15 +833,15 @@ var sessionStart = (payload, root) => {
   }
   const live = store.rules.filter((r) => isLive(r));
   if (live.length === 0) return;
-  const wide = live.filter(isProjectWide).sort((a, b) => KIND_RANK2[a.kind] - KIND_RANK2[b.kind] || (a.when < b.when ? 1 : -1)).slice(0, MAX_BRIEF);
-  const scoped = live.length - live.filter(isProjectWide).length;
+  const wide = live.filter(briefed).sort((a, b) => KIND_RANK2[a.kind] - KIND_RANK2[b.kind] || (a.when < b.when ? 1 : -1)).slice(0, MAX_BRIEF);
+  const scoped = live.filter((r) => !briefed(r)).length;
   const lines = [
     `Project memory (never-say-it-twice). To keep a new lasting rule: ${tool("remember")}. To see all: ${tool("list_rules")}.`
   ];
-  if (wide.length) lines.push(ruleBlock("Rules for this whole project:", wide));
-  const more = live.filter(isProjectWide).length - wide.length;
-  if (more > 0) lines.push(`${more} more project-wide rule${more === 1 ? "" : "s"}: see list_rules.`);
-  if (scoped > 0) lines.push(`${scoped} more rule${scoped === 1 ? " applies" : "s apply"} to specific folders, tools or commands; they will be shown when relevant.`);
+  if (wide.length) lines.push(ruleBlock("Rules for this project:", wide.map(withScope)));
+  const more = live.filter(briefed).length - wide.length;
+  if (more > 0) lines.push(`${more} more rule${more === 1 ? "" : "s"} like these: see list_rules.`);
+  if (scoped > 0) lines.push(`${scoped} more rule${scoped === 1 ? " applies" : "s apply"} to specific folders; they will be shown when those files are touched.`);
   markSurfaced(root, payload, wide.map((r) => r.id));
   return context("SessionStart", lines.join("\n"));
 };
@@ -1010,14 +1023,14 @@ var stop = (payload, root) => {
   if (payload.stop_hook_active) return;
   const sid = payload.session_id ?? "unknown";
   const turn = readSession(root, sid).turn;
-  if (!turn.signal || turn.captured) return;
+  if (turn.signal !== "weak" || turn.captured) return;
   updateSession(root, sid, (s) => {
     s.turn = { signal: null, captured: false };
   });
   const quoted = turn.snippet ? ` ("${turn.snippet}")` : "";
   return context(
     "Stop",
-    `never-say-it-twice: before finishing, check whether the user's last message${quoted} set a lasting rule, gave a correction or a reason worth keeping. If yes, call ${tool("remember")} (or ${tool("update_rule")} to add a reason to an existing rule). If not, just stop; no reply is needed.`
+    `never-say-it-twice: before finishing, check whether the user's last message${quoted} set a lasting rule, gave a correction or a reason worth keeping. If yes, call ${tool("remember")} (or ${tool("update_rule")} to add a reason to an existing rule). If there is nothing worth keeping, end your turn without writing anything more: your previous message stays the answer.`
   );
 };
 
