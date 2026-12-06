@@ -1301,7 +1301,9 @@ var bashDone = (payload, root) => {
   const resp = payload.tool_response;
   if (resp && typeof resp === "object" && resp.interrupted === true) return;
   const text2 = bashText(resp);
-  const code = exitCodeOf(text2);
+  let code = exitCodeOf(text2);
+  const cmd2 = commandOf(payload);
+  if (!code && cmd2 && isHowTo(text2) && parseCommand(cleanCommand(root, cmd2))?.filtered) code = 1;
   return code ? failed(payload, root, "PostToolUse", text2, code) : succeeded(payload, root);
 };
 var bashFailed = (payload, root) => {
@@ -1362,9 +1364,9 @@ function succeeded(payload, root) {
   const cleaned = cleanCommand(root, command);
   const worked = parseCommand(cleaned);
   const st = readSession(root, sid);
-  if (!worked || worked.filtered || isLookup(worked, cleaned)) return;
+  if (!worked || isLookup(worked, cleaned)) return;
   const open = (st.failures[agent] ?? []).filter((x) => !x.resolved && parseCommand(x.command)?.family === worked.family);
-  if (!open.length) return;
+  if (!open.length || worked.filtered && !open.some((x) => x.how)) return;
   const resolve2 = (done) => {
     try {
       updateSession(root, sid, (s) => {
@@ -1379,6 +1381,7 @@ function succeeded(payload, root) {
   const f = near.at(-1);
   if (!f) return;
   if (new Set(near.map((x) => x.command)).size > 1) return resolve2(open);
+  if (worked.filtered && !f.how) return;
   const failedCmd = parseCommand(f.command, f.error);
   if (!failedCmd || isTypo(failedCmd.base, worked.base) || isTransient(f.error)) return;
   const overlap = !!failedCmd.regex && new RegExp(failedCmd.regex).test(cleaned);

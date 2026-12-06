@@ -270,3 +270,27 @@ test("a lesson links to the failure of its failure_command, not to every failure
   const log = JSON.parse(readFileSync(join(memoryPaths(p).state, "failures.json"), "utf8"));
   assert.equal(Object.values<any>(log).filter((e) => e.lessonId).length, 1);
 });
+
+test("S3.2: a piped how-to failure is learned, and a piped command is a working form for it", () => {
+  const { ok, ctx } = session();
+  const cmd = "npm test 2>&1 | tail -50";
+  const msg = "Error: no test specified. This project runs tests with: npm run test:unit";
+  const r = (stdout: string) => ({ stdout, stderr: "", interrupted: false });
+  assert.equal(ok(cmd, r(`> live-s3@1.0.0 test\n> echo '${msg}' >&2 && exit 1\n\n${msg}`)).stdout, "", "recorded quietly");
+  assert.equal(ok("cat package.json").stdout, "");
+  const out = ctx(ok("npm run test:unit 2>&1 | tail -20", r("> live-s3@1.0.0 test:unit\n> node -e ...\n\n3 tests passed")))!;
+  assert.match(out, /earlier `npm test 2>&1 \| tail -50` failed/);
+  assert.match(out, /no test specified/);
+  const regex = JSON.parse(/commands (\[".*?"\]), /.exec(out)![1]!)[0] as string;
+  for (const c of [cmd, "npm test"]) assert.ok(new RegExp(regex).test(c), c);
+  assert.ok(!new RegExp(regex).test("npm run test:unit"));
+});
+
+test("S3.2: a piped test failure is no how-to failure, and a piped rerun of a code bug stays quiet", () => {
+  const s = session();
+  s.fail("npm test", TEST_FAIL);
+  assert.equal(s.ok("npm test 2>&1 | tail -40").stdout, "");
+  const t = session();
+  t.ok("npm test 2>&1 | tail -40", { stdout: TEST_FAIL, stderr: "", interrupted: false });
+  assert.equal(t.ok("npm run test:unit 2>&1 | tail -20").stdout, "", "nothing was recorded");
+});

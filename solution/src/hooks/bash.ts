@@ -37,7 +37,10 @@ export const bashDone: Handler = (payload, root) => {
   const resp = payload.tool_response;
   if (resp && typeof resp === "object" && (resp as Record<string, unknown>).interrupted === true) return;
   const text = bashText(resp);
-  const code = exitCodeOf(text);
+  let code = exitCodeOf(text);
+  // A pipe into tail/grep hides the exit status: a "how to run it" error in the output counts as the failure.
+  const cmd = commandOf(payload);
+  if (!code && cmd && isHowTo(text) && parseCommand(cleanCommand(root, cmd))?.filtered) code = 1;
   return code ? failed(payload, root, "PostToolUse", text, code) : succeeded(payload, root);
 };
 
@@ -110,9 +113,10 @@ function succeeded(payload: HookPayload, root: string): HookOutput | void {
   const worked = parseCommand(cleaned);
   const st = readSession(root, sid);
   // A working command that goes through tail/grep proves nothing (the exit code is theirs); a lookup is no way round.
-  if (!worked || worked.filtered || isLookup(worked, cleaned)) return;
+  // ...unless the failure it answers was a how-to error and its own output (not routed to failed()) is clean.
+  if (!worked || isLookup(worked, cleaned)) return;
   const open = (st.failures[agent] ?? []).filter((x) => !x.resolved && parseCommand(x.command)?.family === worked.family);
-  if (!open.length) return;
+  if (!open.length || (worked.filtered && !open.some((x) => x.how))) return;
 
   const resolve = (done: typeof open) => {
     try {
@@ -131,6 +135,7 @@ function succeeded(payload: HookPayload, root: string): HookOutput | void {
   if (!f) return;
   // Several different commands failed: which one this answers is a guess.
   if (new Set(near.map((x) => x.command)).size > 1) return resolve(open);
+  if (worked.filtered && !f.how) return;
   const failedCmd = parseCommand(f.command, f.error);
   if (!failedCmd || isTypo(failedCmd.base, worked.base) || isTransient(f.error)) return;
   // Only "how to run it" errors, or the same failure twice, are worth a lesson; a code bug is not.
