@@ -109,6 +109,21 @@ test("S11.1 K9 a question exempts only the next user turn; a ? in a URL is no qu
   assert.equal(askedQuestion(file("url2", a([{ type: "text", text: "Docs: https://example.com/a?x=1 Run it?" }]))), true);
 });
 
+test("S11.2 K14 the current prompt already in the transcript doesn't hide the question", async () => {
+  const { askedQuestion } = await import("../src/hooks/prompt.ts");
+  const dir = tmpDir("nsit-tr-");
+  const a = (t: string) => JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: t }] } });
+  const u = (t: string) => JSON.stringify({ type: "user", message: { content: t } });
+  const file = (name: string, ...lines: string[]) => {
+    const f = join(dir, name);
+    writeFileSync(f, lines.join("\n"));
+    return f;
+  };
+  assert.equal(askedQuestion(file("with", a("Run it?"), u("yes")), "yes"), true);
+  assert.equal(askedQuestion(file("without", a("Run it?")), "yes"), true);
+  assert.equal(askedQuestion(file("older", a("Run it?"), u("other"), u("yes")), "yes"), false);
+});
+
 test("S11.1 K10 the scan cache key carries the plugin version", async () => {
   const { readCache } = await import("../src/curate/claudemd.ts");
   const { version } = JSON.parse(readFileSync(join(import.meta.dirname, "../.claude-plugin/plugin.json"), "utf8"));

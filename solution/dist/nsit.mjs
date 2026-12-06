@@ -2590,7 +2590,7 @@ function asked(prompt, rules) {
   }).map((r) => r.id);
 }
 var AFFIRM = /^\s*(yes|yep|yeah|y|ok(ay)?|sure|go ahead|do it|proceed|fine|please do|confirmed?)\b/i;
-function askedQuestion(file3) {
+function askedQuestion(file3, prompt) {
   if (typeof file3 !== "string") return false;
   try {
     const fd = openSync3(file3, "r");
@@ -2604,6 +2604,7 @@ function askedQuestion(file3) {
     } finally {
       closeSync3(fd);
     }
+    let skipCurrent = typeof prompt === "string";
     for (const line of tail.split("\n").reverse()) {
       let e;
       try {
@@ -2612,6 +2613,13 @@ function askedQuestion(file3) {
         continue;
       }
       const c = e.message?.content;
+      if (e.type === "user" && skipCurrent) {
+        const own = typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n") : "";
+        if (own.trim() === prompt.trim()) {
+          skipCurrent = false;
+          continue;
+        }
+      }
       if (e.type === "user" && (typeof c === "string" || Array.isArray(c) && c.some((b) => b?.type !== "tool_result"))) return false;
       if (e.type !== "assistant") continue;
       const text3 = typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n") : "";
@@ -2640,7 +2648,7 @@ var userPromptSubmit = (payload, root) => {
       broken = hit.map((r) => r.id);
       broke = hit.filter((r) => !last.broken.includes(r.id));
       askedIds = asked(prompt, all);
-      if (prompt.length < 80 && AFFIRM.test(prompt) && askedQuestion(payload.transcript_path)) askedIds.push(...all.filter((r) => last.shown?.includes(r.id) && isLive(r) && r.enforce?.mode !== "block" && !askedIds.includes(r.id)).map((r) => r.id));
+      if (prompt.length < 80 && AFFIRM.test(prompt) && askedQuestion(payload.transcript_path, prompt)) askedIds.push(...all.filter((r) => last.shown?.includes(r.id) && isLive(r) && r.enforce?.mode !== "block" && !askedIds.includes(r.id)).map((r) => r.id));
     }
   } catch {
   }

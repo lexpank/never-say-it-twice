@@ -38,7 +38,7 @@ export function asked(prompt: string, rules: Rule[]): string[] {
 const AFFIRM = /^\s*(yes|yep|yeah|y|ok(ay)?|sure|go ahead|do it|proceed|fine|please do|confirmed?)\b/i;
 
 /** Did Claude's last message ask something? Reads the tail of the transcript; unsure (no file, no text, bad JSON) is "no". */
-export function askedQuestion(file: unknown): boolean {
+export function askedQuestion(file: unknown, prompt?: string): boolean {
   if (typeof file !== "string") return false;
   try {
     const fd = openSync(file, "r");
@@ -52,6 +52,7 @@ export function askedQuestion(file: unknown): boolean {
     } finally {
       closeSync(fd);
     }
+    let skipCurrent = typeof prompt === "string"; // the current prompt may already be in the transcript: skip it once
     for (const line of tail.split("\n").reverse()) {
       let e: { type?: string; message?: { content?: unknown } };
       try {
@@ -61,6 +62,13 @@ export function askedQuestion(file: unknown): boolean {
       }
       const c = e.message?.content;
       // a real user message (not a tool_result) ends the walk: an older question is not the one being answered
+      if (e.type === "user" && skipCurrent) {
+        const own = typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n") : "";
+        if (own.trim() === prompt!.trim()) {
+          skipCurrent = false;
+          continue;
+        }
+      }
       if (e.type === "user" && (typeof c === "string" || (Array.isArray(c) && c.some((b) => b?.type !== "tool_result")))) return false;
       if (e.type !== "assistant") continue;
       const text = typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n") : "";
@@ -94,7 +102,7 @@ export const userPromptSubmit: Handler = (payload, root) => {
       broke = hit.filter((r) => !last.broken.includes(r.id));
       askedIds = asked(prompt, all);
       // "yes, go ahead" answers a question Claude just asked (the reminder it raised): those rules' actions are the user's say-so (a blocking rule still needs allow_once)
-      if (prompt.length < 80 && AFFIRM.test(prompt) && askedQuestion(payload.transcript_path)) askedIds.push(...all.filter((r) => last.shown?.includes(r.id) && isLive(r) && r.enforce?.mode !== "block" && !askedIds.includes(r.id)).map((r) => r.id));
+      if (prompt.length < 80 && AFFIRM.test(prompt) && askedQuestion(payload.transcript_path, prompt)) askedIds.push(...all.filter((r) => last.shown?.includes(r.id) && isLive(r) && r.enforce?.mode !== "block" && !askedIds.includes(r.id)).map((r) => r.id));
     }
   } catch {
     /* no correction counted */
