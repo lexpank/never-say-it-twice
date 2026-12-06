@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { memoryPaths } from "../store/paths.ts";
 import { withLock } from "../store/lock.ts";
 import { atomicWrite } from "../store/store.ts";
+import type { Rule } from "../store/schema.ts";
 import { contextFor, scrub } from "../secrets/scrub.ts";
 
 /** `raw` is the line as written in the file (scrubbed), so it works as an Edit old_string; `part` is the one sentence of a prose line that holds several. */
@@ -101,7 +102,7 @@ export function parseLines(md: string, file = ""): Line[] {
   return out;
 }
 
-type Cache = { key?: string; lines?: Line[]; hintAt?: string; hintKey?: string; /** when this machine first scanned: retire candidates count from here */ since?: string };
+type Cache = { key?: string; lines?: Line[]; /** virtual rules derived from the lines (enforce/mdrules.ts) */ md?: Rule[]; hintAt?: string; hintKey?: string; /** when this machine first scanned: retire candidates count from here */ since?: string };
 const cacheFile = (root: string) => join(memoryPaths(root).state, "curate.json");
 
 export function readCache(root: string): Cache {
@@ -160,6 +161,7 @@ export function scan(root: string): { files: string[]; lines: Line[] } {
   updateCache(root, (x) => {
     x.key = key;
     x.lines = lines;
+    delete x.md;
   });
   return { files, lines };
 }

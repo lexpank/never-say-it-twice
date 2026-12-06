@@ -1,0 +1,81 @@
+// CLAUDE.md lines as virtual rules: they remind and enforce at action time, but are written to rules.json only when they escalate.
+import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
+import { join } from "node:path";
+import type { Rule } from "../store/schema.ts";
+import { readCache, scan, updateCache } from "../curate/claudemd.ts";
+import { loadedAtStart } from "../curate/report.ts";
+import { compare, prep } from "../curate/compare.ts";
+import { FORBID, forbiddenCommands } from "./match.ts";
+
+// "go" and "make" are left out: they are everyday words, so only a backticked form counts for them.
+const PROGRAMS = "npm yarn pnpm bun npx pip pip3 pipenv poetry uv conda jest vitest mocha pytest docker podman docker-compose make cargo go gradle mvn".split(" ").filter((w) => w !== "go" && w !== "make");
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Folders and files an "edit/touch/…" clause after a forbid word names. */
+function forbiddenPaths(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(FORBID)) {
+    const clause = /^(?:[^;,\n.]|\.(?=\S))*/.exec(text.slice(m.index + m[0].length))![0];
+    if (!/\b(?:edit|touch|modify|change|write|commit to)\b/i.test(clause)) continue;
+    for (const t of clause.match(/`[^`\s]+`|[\w@.~-]+\/[\w@.~\-/*]*|[\w-]+\.[a-z0-9]{1,5}\b/g) ?? []) {
+      const p = t.replace(/`/g, "");
+      if (!p.includes("/") && !/\.\w{1,5}$/.test(p)) continue;
+      if (/[*?{]/.test(p)) out.push(p);
+      else if (p.endsWith("/")) out.push(p.slice(0, -1), p + "**");
+      else if (!/\.\w{1,5}$/.test(p)) out.push(p, p + "/**");
+      else out.push(p);
+    }
+  }
+  return out;
+}
+
+function derive(root: string): Rule[] {
+  const rules: Rule[] = [];
+  for (const l of scan(root).lines) {
+    if (!loadedAtStart(root, l.file)) continue;
+    const text = l.part ?? l.text;
+    const candidates = [...PROGRAMS.filter((w) => text.includes(w)).map((w) => `\\b${esc(w)}\\b`), ...[...text.matchAll(/`([^`]+)`/g)].map((m) => esc(m[1]!))];
+    const paths = forbiddenPaths(text); // an edit clause naming a path is a path rule, not a command
+    const commands = paths.length ? [] : forbiddenCommands(text, candidates);
+    if (!commands.length && !paths.length) continue;
+    let when = new Date(0).toISOString();
+    try {
+      when = statSync(join(root, l.file)).mtime.toISOString();
+    } catch {
+      /* the file went away: the rule dies with the next scan */
+    }
+    rules.push({
+      id: "md_" + createHash("sha1").update(l.file + text).digest("hex").slice(0, 8),
+      text,
+      why: `written in ${l.file}:${l.line}`,
+      who: "user",
+      when,
+      kind: "constraint",
+      scope: commands.length ? { commands } : { paths },
+      status: "active",
+    });
+  }
+  return rules;
+}
+
+/** The enforceable CLAUDE.md lines that no stored rule covers yet. Memoized in state/curate.json next to the scan. */
+export function mdRules(root: string, rules: Rule[]): Rule[] {
+  try {
+    scan(root); // refreshes the cache and drops a stale md entry
+    let md = readCache(root).md;
+    if (!md) {
+      md = derive(root);
+      updateCache(root, (c) => {
+        c.md = md;
+      });
+    }
+    const stored = rules.map((r) => ({ id: r.id, status: r.status, p: prep(r.text) }));
+    return md.filter((v) => {
+      const p = prep(v.text);
+      return !stored.some((r) => r.id === v.id || (r.status === "active" && compare(p, r.p) === "duplicate"));
+    });
+  } catch {
+    return [];
+  }
+}

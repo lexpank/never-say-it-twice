@@ -8,6 +8,7 @@ import { markShown, recall, ruleBlock } from "./recall.ts";
 import { agentKey, countCall } from "../state/session.ts";
 import { relativeTo } from "../store/paths.ts";
 import type { Action } from "../enforce/match.ts";
+import { mdRules } from "../enforce/mdrules.ts";
 import { denyReason, notePending, stickyRules } from "../enforce/violations.ts";
 
 export { relativeTo };
@@ -47,22 +48,24 @@ export const preToolUse: Handler = (payload, root) => {
     /* counting is a nicety */
   }
   const store = load(root);
-  if (store.readOnly || store.rules.length === 0) return;
+  if (store.readOnly) return;
+  const all = [...store.rules, ...mdRules(root, store.rules)];
+  if (all.length === 0) return;
   const action = situation;
   let reason: string | undefined;
   let passed: string[] = [];
   let sticky: Rule[] = [];
   try {
-    ({ reason, passed } = denyReason(root, payload, store.rules, action));
-    if (!reason) sticky = stickyRules(root, store.rules, action);
+    ({ reason, passed } = denyReason(root, payload, all, action));
+    if (!reason) sticky = stickyRules(root, all, action);
   } catch {
     /* enforcing is on top of reminding: fall back to the reminder */
   }
   if (reason) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
   // A rule broken before is shown every time, whatever this context has seen.
   const stickyIds = new Set(sticky.map((r) => r.id));
-  const rules = recall(root, payload, store.rules, situation, "action").filter((r) => !stickyIds.has(r.id));
-  notePending(root, payload, store.rules, action, passed, [...stickyIds, ...rules.map((r) => r.id)]);
+  const rules = recall(root, payload, all, situation, "action").filter((r) => !stickyIds.has(r.id));
+  notePending(root, payload, all, action, passed, [...stickyIds, ...rules.map((r) => r.id)]);
   if (!rules.length && !sticky.length) return;
   const text = [
     sticky.length ? ruleBlock("never-say-it-twice: You broke this rule before, do not do it again:", sticky) : "",

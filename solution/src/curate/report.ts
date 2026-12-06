@@ -87,7 +87,7 @@ export function conflictsSection(root: string, id: string, text: string, why: st
 }
 
 /** Claude Code loads these at the start: the root CLAUDE.md, .claude/CLAUDE.md and rules files without a `paths:` condition. A nested CLAUDE.md or a scoped rules file may never have been read. */
-function loadedAtStart(root: string, file: string): boolean {
+export function loadedAtStart(root: string, file: string): boolean {
   if (file === "CLAUDE.md" || file === ".claude/CLAUDE.md") return true;
   if (!file.startsWith(".claude/rules/")) return false;
   try {

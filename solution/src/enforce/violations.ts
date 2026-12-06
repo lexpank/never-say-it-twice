@@ -9,6 +9,7 @@ import { readStats, updateStats, violationCount } from "../state/stats.ts";
 import { cleanCommand } from "../learn/failure.ts";
 import { inClaudeMd } from "../curate/report.ts";
 import { audit } from "../util/log.ts";
+import { mdRules } from "./mdrules.ts";
 import { hits, type Action } from "./match.ts";
 
 const escalates = (r: Rule) => !r.enforce || (r.enforce.mode === "remind" && !r.enforce.lowered);
@@ -111,7 +112,7 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
     const agent = agentKey(payload.agent_id);
     const a = actionOf(payload, root);
     const store = load(root);
-    const hit = a && !payload.is_interrupt && !store.readOnly ? store.rules.filter((r) => isLive(r) && (!failed || r.kind === "lesson") && hits(r, a)) : [];
+    const hit = a && !payload.is_interrupt && !store.readOnly ? [...store.rules, ...mdRules(root, store.rules)].filter((r) => isLive(r) && (!failed || r.kind === "lesson") && hits(r, a)) : [];
     const broken = updateSession(root, sid, (s) => {
       const p = s.pending[id];
       delete s.pending[id];
@@ -140,7 +141,8 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
         let changed = false;
         try {
           mutate(root, (rules) => {
-            const x = rules.find((y) => y.id === r.id);
+            let x = rules.find((y) => y.id === r.id);
+            if (!x && r.id.startsWith("md_")) rules.push((x = { ...r })); // a CLAUDE.md line becomes a stored rule, same id
             if (x && escalates(x)) {
               x.enforce = { ...x.enforce, mode: "block" };
               changed = true;

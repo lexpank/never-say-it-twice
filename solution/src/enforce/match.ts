@@ -9,7 +9,7 @@ export type Action = { tool: string; path?: string; command?: string; root?: str
 type Match = NonNullable<NonNullable<Rule["enforce"]>["match"]>;
 
 const EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
-const FORBID = /\b(?:not|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
+export const FORBID = /\b(?:not|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
 
 const regex = (p: string) => {
   try {
@@ -20,7 +20,7 @@ const regex = (p: string) => {
 };
 
 /** Commands the rule text forbids: named after a forbid word (up to the next , ; .) and nowhere else in the text, so the allowed form is never the trigger. */
-function forbiddenCommands(text: string, commands: string[]): string[] {
+export function forbiddenCommands(text: string, commands: string[]): string[] {
   return commands.filter((p) => {
     const re = regex(p);
     return [...text.matchAll(FORBID)].some((m) => {
