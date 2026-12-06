@@ -187,7 +187,7 @@ test("remember: replaces silences the replaced rule; a duplicate in CLAUDE.md is
   write(p, "CLAUDE.md", "- Never push to main.\n");
   const r = call("remember", { text: "Use pnpm, not npm", replaces: ["r_old"] }, p).text;
   assert.doesNotMatch(r, /r_old\] "Use npm/);
-  assert.match(call("remember", { text: "Don't push to main" }, p).text, /Duplicates:\n- CLAUDE\.md:1 "Never push to main\." says the same\. CLAUDE\.md already says this: forget r_\w+\./);
+  assert.match(call("remember", { text: "Don't push to main" }, p).text, /Duplicates:\n- CLAUDE\.md:1 "Never push to main\." says the same\. CLAUDE\.md already says this \(CLAUDE\.md:1\); kept as the record/);
 });
 
 test("update_rule: a changed text is checked, a change of why is not", () => {
@@ -227,7 +227,7 @@ test("curate: a messy CLAUDE.md lists every issue type with exact edits", () => 
   sinceDaysAgo(p, 70);
   const r = call("curate", {}, p).text;
   assert.match(r, /Duplicates:\n1\. CLAUDE\.md:5 "Don't push to main\." repeats CLAUDE\.md:4 "Never push to main\."\. Edit CLAUDE\.md: delete the line "- Don't push to main\." \(keep CLAUDE\.md:4\)/);
-  assert.match(r, /CLAUDE\.md:4 "Never push to main\." repeats rule \[r_dup\]\. CLAUDE\.md already says it: forget r_dup/);
+  assert.doesNotMatch(r, /forget r_dup/);
   assert.match(r, /Contradictions:\n\d+\. CLAUDE\.md:2 "- Use npm for installs\." may contradict CLAUDE\.md:3 "- Use pnpm for installs\."/);
   assert.match(r, /CLAUDE\.md:6 .* names scripts\/gone\.sh, which no longer exists/);
   assert.match(r, /Belongs in scoped memory:\n\d+\. CLAUDE\.md:7 .* remember it with paths \["src\/pages\/checkout\/\*\*"\]/);

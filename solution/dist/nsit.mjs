@@ -858,80 +858,6 @@ function contextLine(r) {
   return `- ${r.text} (${meta}) [${r.id}]`;
 }
 
-// src/state/stats.ts
-import { mkdirSync as mkdirSync4, readFileSync as readFileSync6 } from "node:fs";
-import { join as join5 } from "node:path";
-var file2 = (root) => join5(memoryPaths(root).state, "stats.json");
-function readStats(root) {
-  try {
-    return JSON.parse(readFileSync6(file2(root), "utf8"));
-  } catch {
-    return {};
-  }
-}
-function updateStats(root, fn) {
-  const f = file2(root);
-  ensureMemoryDir(memoryPaths(root));
-  mkdirSync4(memoryPaths(root).state, { recursive: true });
-  withLock(
-    `${f}.lock`,
-    () => {
-      const s = readStats(root);
-      fn(s);
-      atomicWrite(f, JSON.stringify(s, null, 1));
-    },
-    800
-    // under the hook budget
-  );
-}
-function countSurfaced(root, ids) {
-  if (!ids.length) return;
-  const at2 = (/* @__PURE__ */ new Date()).toISOString();
-  updateStats(root, (s) => {
-    for (const id of ids) {
-      const r = s[id] ??= { surfaced: 0 };
-      r.surfaced++;
-      r.lastSurfaced = at2;
-    }
-  });
-}
-
-// src/hooks/recall.ts
-function recall(root, payload, rules, situation, channel, limit = 3) {
-  const state = readSession(root, payload.session_id ?? "unknown");
-  const constraints = new Set(rules.filter((r) => r.kind === "constraint").map((r) => r.id));
-  const seen = surfacedIn(state, agentKey(payload.agent_id), channel, constraints);
-  if (channel === "action" && situation.command) {
-    for (const r of rules) if (r.kind === "lesson" && r.scope.commands?.length) seen.delete(r.id);
-  }
-  return select(rules, situation, { limit, exclude: seen }).map((m2) => m2.rule);
-}
-function markShown(root, payload, ids, channel) {
-  if (!ids.length) return;
-  const agent = agentKey(payload.agent_id);
-  try {
-    updateSession(root, payload.session_id ?? "unknown", (s) => {
-      for (const id of ids) {
-        if (channel === "talk") (s.surfaced[agent] ??= {})[id] = s.epoch;
-        else (s.acted[agent] ??= {})[id] = { epoch: s.epoch, call: s.calls[agent] ?? 0 };
-      }
-    });
-  } catch {
-  }
-  try {
-    countSurfaced(root, ids);
-  } catch {
-  }
-}
-function ruleBlock(title, rules) {
-  return [title, ...rules.map(contextLine)].join("\n");
-}
-
-// src/hooks/names.ts
-var TOOL_PREFIX = "mcp__plugin_never-say-it-twice_memory__";
-var tool = (name) => `${TOOL_PREFIX}${name}`;
-var isOwnTool = (name) => typeof name === "string" && name.startsWith(TOOL_PREFIX);
-
 // src/curate/report.ts
 import { createHash } from "node:crypto";
 import { existsSync as existsSync7, statSync as statSync6 } from "node:fs";
@@ -1017,14 +943,16 @@ function compare(a, b) {
   if (!differ && a.pol === b.pol && a.nums === b.nums) {
     const shared = count(a.w, b.w);
     const small = a.core.size <= b.core.size ? a.core : b.core;
+    const [lo, hi] = a.w.size <= b.w.size ? [a.w, b.w] : [b.w, a.w];
+    if (agree && small.size === 0 && lo.size >= 2 && count(lo, hi) === lo.size) return "duplicate";
     if (small.size >= 3 && count(a.core, b.core) === small.size || shared >= 2 && shared / (a.w.size + b.w.size - shared) >= 0.75) return "duplicate";
   }
   return void 0;
 }
 
 // src/curate/claudemd.ts
-import { existsSync as existsSync5, mkdirSync as mkdirSync5, readdirSync as readdirSync3, readFileSync as readFileSync7, statSync as statSync5 } from "node:fs";
-import { join as join6 } from "node:path";
+import { existsSync as existsSync5, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync6, statSync as statSync5 } from "node:fs";
+import { join as join5 } from "node:path";
 var SKIP_DIRS = /* @__PURE__ */ new Set(["node_modules", "dist", "build", "out", "vendor", "coverage", "target", "venv", "__pycache__"]);
 var MAX_FILES = 40;
 var MAX_LINES = 400;
@@ -1043,20 +971,20 @@ function findFiles(root) {
     if (visited++ > 1500) return;
     let ents;
     try {
-      ents = readdirSync3(join6(root, rel), { withFileTypes: true });
+      ents = readdirSync3(join5(root, rel), { withFileTypes: true });
     } catch {
       return;
     }
     for (const e of ents) {
       const r = rel ? `${rel}/${e.name}` : e.name;
-      if (e.name === "CLAUDE.md" && (e.isFile() || e.isSymbolicLink() && isFile(join6(root, r)))) out.push(r);
+      if (e.name === "CLAUDE.md" && (e.isFile() || e.isSymbolicLink() && isFile(join5(root, r)))) out.push(r);
       else if (e.isDirectory() && depth < 3 && !e.name.startsWith(".") && !SKIP_DIRS.has(e.name)) walk2(r, depth + 1);
     }
   };
   walk2("", 0);
-  if (existsSync5(join6(root, ".claude", "CLAUDE.md"))) out.push(".claude/CLAUDE.md");
+  if (existsSync5(join5(root, ".claude", "CLAUDE.md"))) out.push(".claude/CLAUDE.md");
   try {
-    for (const n of readdirSync3(join6(root, ".claude", "rules"))) if (n.endsWith(".md")) out.push(`.claude/rules/${n}`);
+    for (const n of readdirSync3(join5(root, ".claude", "rules"))) if (n.endsWith(".md")) out.push(`.claude/rules/${n}`);
   } catch {
   }
   return out.sort().slice(0, MAX_FILES);
@@ -1102,10 +1030,10 @@ function parseLines(md, file3 = "") {
   });
   return out;
 }
-var cacheFile = (root) => join6(memoryPaths(root).state, "curate.json");
+var cacheFile = (root) => join5(memoryPaths(root).state, "curate.json");
 function readCache(root) {
   try {
-    return JSON.parse(readFileSync7(cacheFile(root), "utf8"));
+    return JSON.parse(readFileSync6(cacheFile(root), "utf8"));
   } catch {
     return {};
   }
@@ -1114,7 +1042,7 @@ function updateCache(root, fn) {
   const p = memoryPaths(root);
   if (!existsSync5(p.dir)) return;
   try {
-    mkdirSync5(p.state, { recursive: true });
+    mkdirSync4(p.state, { recursive: true });
     withLock(
       `${cacheFile(root)}.lock`,
       () => {
@@ -1131,7 +1059,7 @@ function scan(root) {
   const files = findFiles(root);
   const key = ["v2", ...files.map((f) => {
     try {
-      const st = statSync5(join6(root, f));
+      const st = statSync5(join5(root, f));
       return `${f}:${st.mtimeMs}:${st.size}`;
     } catch {
       return `${f}:?`;
@@ -1142,7 +1070,7 @@ function scan(root) {
   const ctx = contextFor(root);
   const lines = files.flatMap((f) => {
     try {
-      return parseLines(readFileSync7(join6(root, f), "utf8"), f);
+      return parseLines(readFileSync6(join5(root, f), "utf8"), f);
     } catch {
       return [];
     }
@@ -1152,6 +1080,44 @@ function scan(root) {
     x.lines = lines;
   });
   return { files, lines };
+}
+
+// src/state/stats.ts
+import { mkdirSync as mkdirSync5, readFileSync as readFileSync7 } from "node:fs";
+import { join as join6 } from "node:path";
+var file2 = (root) => join6(memoryPaths(root).state, "stats.json");
+function readStats(root) {
+  try {
+    return JSON.parse(readFileSync7(file2(root), "utf8"));
+  } catch {
+    return {};
+  }
+}
+function updateStats(root, fn) {
+  const f = file2(root);
+  ensureMemoryDir(memoryPaths(root));
+  mkdirSync5(memoryPaths(root).state, { recursive: true });
+  withLock(
+    `${f}.lock`,
+    () => {
+      const s = readStats(root);
+      fn(s);
+      atomicWrite(f, JSON.stringify(s, null, 1));
+    },
+    800
+    // under the hook budget
+  );
+}
+function countSurfaced(root, ids) {
+  if (!ids.length) return;
+  const at2 = (/* @__PURE__ */ new Date()).toISOString();
+  updateStats(root, (s) => {
+    for (const id of ids) {
+      const r = s[id] ??= { surfaced: 0 };
+      r.surfaced++;
+      r.lastSurfaced = at2;
+    }
+  });
 }
 
 // src/lifecycle/anchors.ts
@@ -1339,11 +1305,22 @@ function conflictsSection(root, id, text2, why, others) {
     lines.push(head);
     for (const { other: o } of mine) {
       const say = kind === "conflict" ? `may contradict the new rule ${id}` : "says the same";
-      const act = o.rule ? kind === "conflict" ? `Check with the user; if the new rule replaces it, call update_rule with id ${o.rule} and status "retired".` : `Keep one: call forget for the one that is not needed (id ${o.rule}).` : kind === "conflict" ? "Check with the user, then replace that line (Edit)." : `CLAUDE.md already says this: forget ${id}.`;
+      const act = o.rule ? kind === "conflict" ? `Check with the user; if the new rule replaces it, call update_rule with id ${o.rule} and status "retired".` : `Keep one: call forget for the one that is not needed (id ${o.rule}).` : kind === "conflict" ? "Check with the user, then replace that line (Edit)." : `CLAUDE.md already says this (${o.ref}); kept as the record of who/when/why; it won't be briefed twice.`;
       lines.push(`- ${o.ref} ${q(o.text)} ${say}. ${act}`);
     }
   }
   return lines.join("\n");
+}
+function inClaudeMd(root, rules) {
+  try {
+    const lines = scan(root).lines.map((l) => prep(l.text));
+    return new Set(rules.filter((r) => {
+      const p = prep(r.text);
+      return lines.some((l) => compare(p, l) === "duplicate");
+    }).map((r) => r.id));
+  } catch {
+    return /* @__PURE__ */ new Set();
+  }
 }
 function afterEdit(root, input) {
   const file3 = typeof input.file_path === "string" ? relInside(root, input.file_path) : void 0;
@@ -1396,7 +1373,7 @@ function analyze(root) {
     }
     for (let j = 0; j < rules.length; j++) {
       const kind = compare(pl[i], pr[j]);
-      if (kind) pairs.push({ a: lineRef(lines[i]), b: ruleRef(rules[j], ctx), la: lines[i], kind, memory: true });
+      if (kind === "conflict") pairs.push({ a: lineRef(lines[i]), b: ruleRef(rules[j], ctx), la: lines[i], kind, memory: true });
     }
   }
   for (let i = 0; i < rules.length; i++) {
@@ -1504,6 +1481,43 @@ function prune(root) {
   audit(root, { event: "prune", removed: res.value, olderThanDays: PRUNE_AFTER_DAYS });
   return res.value;
 }
+
+// src/hooks/recall.ts
+function recall(root, payload, rules, situation, channel, limit = 3) {
+  const state = readSession(root, payload.session_id ?? "unknown");
+  const constraints = new Set(rules.filter((r) => r.kind === "constraint").map((r) => r.id));
+  const seen = surfacedIn(state, agentKey(payload.agent_id), channel, constraints);
+  if (channel === "action" && situation.command) {
+    for (const r of rules) if (r.kind === "lesson" && r.scope.commands?.length) seen.delete(r.id);
+  }
+  if (channel === "talk") for (const id of inClaudeMd(root, rules)) seen.add(id);
+  return select(rules, situation, { limit, exclude: seen }).map((m2) => m2.rule);
+}
+function markShown(root, payload, ids, channel) {
+  if (!ids.length) return;
+  const agent = agentKey(payload.agent_id);
+  try {
+    updateSession(root, payload.session_id ?? "unknown", (s) => {
+      for (const id of ids) {
+        if (channel === "talk") (s.surfaced[agent] ??= {})[id] = s.epoch;
+        else (s.acted[agent] ??= {})[id] = { epoch: s.epoch, call: s.calls[agent] ?? 0 };
+      }
+    });
+  } catch {
+  }
+  try {
+    countSurfaced(root, ids);
+  } catch {
+  }
+}
+function ruleBlock(title, rules) {
+  return [title, ...rules.map(contextLine)].join("\n");
+}
+
+// src/hooks/names.ts
+var TOOL_PREFIX = "mcp__plugin_never-say-it-twice_memory__";
+var tool = (name) => `${TOOL_PREFIX}${name}`;
+var isOwnTool = (name) => typeof name === "string" && name.startsWith(TOOL_PREFIX);
 
 // src/lifecycle/sweep.ts
 import { existsSync as existsSync8, readdirSync as readdirSync4 } from "node:fs";
@@ -1774,13 +1788,14 @@ var sessionStart = (payload, root) => {
       store.rules.length ? [`Project memory (never-say-it-twice) has no active rules. To keep a new lasting rule: ${tool("remember")}.`] : [`Project memory (never-say-it-twice) is on and empty. When the user states a lasting rule, preference or decision, save it with ${tool("remember")}.`]
     );
   }
-  const wide = live2.filter(isBriefed).sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind] || (a.when < b.when ? 1 : -1)).slice(0, MAX_BRIEF);
+  const dup = inClaudeMd(root, live2);
+  const wide = live2.filter((r) => isBriefed(r) && !dup.has(r.id)).sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind] || (a.when < b.when ? 1 : -1)).slice(0, MAX_BRIEF);
   const scoped = live2.filter((r) => !isBriefed(r)).length;
   const lines = [
     `Project memory (never-say-it-twice). To keep a new lasting rule: ${tool("remember")}. To see all: ${tool("list_rules")}.`
   ];
   if (wide.length) lines.push(ruleBlock("Rules for this project:", wide.map(withScope)));
-  const more = live2.filter(isBriefed).length - wide.length;
+  const more = live2.filter((r) => isBriefed(r) && !dup.has(r.id)).length - wide.length;
   if (more > 0) lines.push(`${more} more rule${more === 1 ? "" : "s"} like these: see list_rules.`);
   if (scoped > 0) lines.push(`${scoped} more rule${scoped === 1 ? " applies" : "s apply"} to specific folders; they will be shown when those files are touched.`);
   const out = finish(lines);
@@ -1793,6 +1808,9 @@ var START = String.raw`(?:^|[.!?]\s+|\n\s*)`;
 var STRONG = [
   /\bfrom now on\b/i,
   /\bgoing forward\b/i,
+  /\bwe(?:'|’)?(?:ve| have)? (?:switched|moved|migrated) (?:to|from|over)\b/i,
+  /\bwe(?:'|’)re now (?:on|using)\b|\bwe are now (?:on|using)\b/i,
+  /\bno longer use\b/i,
   /\bin (?:this|our) (?:project|repo|repository|codebase|team)\b/i,
   // "always"/"never" state a rule at sentence start or after you/we/I, not inside "it never returns…" or "why does this always fail".
   new RegExp(`${START}(?:always|never)\\b(?!\\s+mind)`, "i"),
@@ -1855,7 +1873,7 @@ function snippet(prompt, max = 200) {
 }
 
 // src/hooks/prompt.ts
-var NUDGE = `never-say-it-twice: this message may state a lasting rule or decision. If it does, call ${tool("remember")} (narrowest scope; an "until \u2026" condition goes into expires; include why if given). If it only concerns the current task, ignore this.`;
+var NUDGE = `never-say-it-twice: this message may state a lasting rule or decision. If it does, call ${tool("remember")} (narrowest scope; an "until \u2026" condition goes into expires; include why if given). Call it even when you also edit CLAUDE.md: memory keeps who, when and why; a rule matching a CLAUDE.md line is kept as its record and not shown twice. If it only concerns the current task, ignore this.`;
 var userPromptSubmit = (payload, root) => {
   const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
   const tier = detect(prompt);
@@ -2292,13 +2310,22 @@ function withSweep(done, payload, root, event) {
   const moved = afterMove(payload, root);
   return mergeOutputs(event, done, moved && { ...moved.context ? context(event, moved.context) : {}, ...moved.user ? { systemMessage: moved.user } : {} });
 }
+function replacedNote(root, sid, input) {
+  const file3 = typeof input.file_path === "string" ? relInside(root, input.file_path) : void 0;
+  if (!file3 || !isInstructionFile(file3) || typeof input.old_string !== "string" || typeof input.new_string !== "string") return;
+  const old = parseLines(input.old_string).map((l) => l.text);
+  const now = parseLines(input.new_string).map((l) => l.text);
+  if (!old.length || !now.length || old.join("\n") === now.join("\n") || readSession(root, sid).turn.captured) return;
+  return context("PostToolUse", "never-say-it-twice: If this records a decision the user just made, also call remember (with why) so who/when/why are kept.");
+}
 var postToolUse = (payload, root) => {
   if (payload.tool_name === "Bash") {
     return withSweep(bashDone(payload, root), payload, root, "PostToolUse");
   }
   if (payload.tool_name === "Edit" || payload.tool_name === "Write" || payload.tool_name === "MultiEdit") {
     try {
-      return mergeOutputs("PostToolUse", afterEdit(root, payload.tool_input ?? {}));
+      const input = payload.tool_input ?? {};
+      return mergeOutputs("PostToolUse", afterEdit(root, input), replacedNote(root, payload.session_id ?? "unknown", input));
     } catch {
       return;
     }
@@ -2468,7 +2495,7 @@ var SCOPE_PROPS = {
 };
 var remember = {
   name: "remember",
-  description: `Save a lasting project rule, decision, preference or lesson so later sessions know it. Call this when the user states something that should hold beyond the current task ("from now on\u2026", "never\u2026", "don't touch X until Y", "we use pnpm because\u2026") or explains why something must be done a certain way. Do NOT call it for one-off instructions about the current task. Write text as a short imperative instruction. Use the narrowest scope that fits: paths for a folder or file, commands for a shell command. Put any 'until \u2026' condition into expires. Include the reason in why when the user gave one or it is clear from the conversation. Never include secrets: say where a secret lives instead (e.g. 'the key is in .env as STRIPE_KEY').`,
+  description: `Save a lasting project rule, decision, preference or lesson so later sessions know it. Call this when the user states something that should hold beyond the current task ("from now on\u2026", "never\u2026", "don't touch X until Y", "we use pnpm because\u2026") or explains why something must be done a certain way. Call it even when you also edit CLAUDE.md: memory keeps who, when and why, and scope/expiry; a rule that matches a CLAUDE.md line is kept as its record and is not shown twice. Do NOT call it for one-off instructions about the current task. Write text as a short imperative instruction. Use the narrowest scope that fits: paths for a folder or file, commands for a shell command. Put any 'until \u2026' condition into expires. Include the reason in why when the user gave one or it is clear from the conversation. Never include secrets: say where a secret lives instead (e.g. 'the key is in .env as STRIPE_KEY').`,
   inputSchema: {
     type: "object",
     properties: {
@@ -2789,7 +2816,7 @@ function runTool(tool2, args, root) {
 var PROTOCOL = "2025-06-18";
 var KNOWN_PROTOCOLS = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 var SERVER_INFO = { name: "never-say-it-twice", version: "0.1.0" };
-var INSTRUCTIONS = 'This server is the project\'s memory. Call `remember` when the user states a lasting rule, preference, decision or correction: include why (if known), the narrowest scope, and put "until X" into expires. Do not call it for one-off task instructions. Never store secrets; say where they live instead. `list_rules` shows what is remembered.';
+var INSTRUCTIONS = 'This server is the project\'s memory. Call `remember` when the user states a lasting rule, preference, decision or correction: include why (if known), the narrowest scope, and put "until X" into expires. Do not call it for one-off task instructions. Call remember even when you also edit CLAUDE.md: memory keeps who, when and why, and scope/expiry. A rule that matches a CLAUDE.md line is kept as its record and is not shown twice. Never store secrets; say where they live instead. `list_rules` shows what is remembered.';
 function dispatch(req, root, tools = TOOLS) {
   const id = req.id ?? null;
   const isNotification = req.id === void 0;

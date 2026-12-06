@@ -2,7 +2,9 @@
 import { context, type Handler, type HookOutput } from "./io.ts";
 import { isOwnTool, TOOL_PREFIX } from "./names.ts";
 import { updateStats } from "../state/stats.ts";
-import { updateSession } from "../state/session.ts";
+import { readSession, updateSession } from "../state/session.ts";
+import { isInstructionFile, parseLines } from "../curate/claudemd.ts";
+import { relInside } from "../store/paths.ts";
 import { bashDone } from "./bash.ts";
 import { afterEdit } from "../curate/report.ts";
 import { commandFilter, report, staleBlock, sweep } from "../lifecycle/sweep.ts";
@@ -62,13 +64,24 @@ export function withSweep(done: HookOutput | void, payload: Parameters<Handler>[
   return mergeOutputs(event, done, moved && { ...(moved.context ? context(event, moved.context) : {}), ...(moved.user ? { systemMessage: moved.user } : {}) });
 }
 
+/** An Edit of CLAUDE.md that replaced instruction lines while remember has not run this turn: point at remember once. */
+function replacedNote(root: string, sid: string, input: Record<string, unknown>): HookOutput | undefined {
+  const file = typeof input.file_path === "string" ? relInside(root, input.file_path) : undefined;
+  if (!file || !isInstructionFile(file) || typeof input.old_string !== "string" || typeof input.new_string !== "string") return;
+  const old = parseLines(input.old_string).map((l) => l.text);
+  const now = parseLines(input.new_string).map((l) => l.text);
+  if (!old.length || !now.length || old.join("\n") === now.join("\n") || readSession(root, sid).turn.captured) return;
+  return context("PostToolUse", "never-say-it-twice: If this records a decision the user just made, also call remember (with why) so who/when/why are kept.");
+}
+
 export const postToolUse: Handler = (payload, root) => {
   if (payload.tool_name === "Bash") {
     return withSweep(bashDone(payload, root) as HookOutput | void, payload, root, "PostToolUse");
   }
   if (payload.tool_name === "Edit" || payload.tool_name === "Write" || payload.tool_name === "MultiEdit") {
     try {
-      return mergeOutputs("PostToolUse", afterEdit(root, (payload.tool_input ?? {}) as Record<string, unknown>));
+      const input = (payload.tool_input ?? {}) as Record<string, unknown>;
+      return mergeOutputs("PostToolUse", afterEdit(root, input), replacedNote(root, payload.session_id ?? "unknown", input));
     } catch {
       return; // a re-check must not hide the edit's own result
     }

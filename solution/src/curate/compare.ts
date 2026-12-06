@@ -110,6 +110,9 @@ export function compare(a: Prep, b: Prep): Kind | undefined {
   if (!differ && a.pol === b.pol && a.nums === b.nums) {
     const shared = count(a.w, b.w);
     const small = a.core.size <= b.core.size ? a.core : b.core;
+    // "Use pnpm, not npm" is covered by "Use pnpm, not npm: npm breaks the workspace": same pick, one line's words all inside the other's.
+    const [lo, hi] = a.w.size <= b.w.size ? [a.w, b.w] : [b.w, a.w];
+    if (agree && small.size === 0 && lo.size >= 2 && count(lo, hi) === lo.size) return "duplicate";
     if ((small.size >= 3 && count(a.core, b.core) === small.size) || (shared >= 2 && shared / (a.w.size + b.w.size - shared) >= 0.75)) return "duplicate";
   }
   return undefined;

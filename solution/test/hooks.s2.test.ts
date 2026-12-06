@@ -42,6 +42,7 @@ test("phrase tiers", () => {
     ["Prefer composition over inheritance in this module", "strong"],
     ["We're on Node 18 in prod, so no structuredClone", "strong"],
     ["never push to main", "strong"],
+    ["we switched to pnpm, npm breaks the workspace", "strong"],
     ["you should always run lint", "strong"],
     ["we never commit secrets", "strong"],
     ["ok. Always run the formatter", "strong"],

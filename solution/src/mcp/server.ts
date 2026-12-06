@@ -12,6 +12,7 @@ const SERVER_INFO = { name: "never-say-it-twice", version: "0.1.0" };
 const INSTRUCTIONS =
   "This server is the project's memory. Call `remember` when the user states a lasting rule, preference, decision or correction: " +
   "include why (if known), the narrowest scope, and put \"until X\" into expires. Do not call it for one-off task instructions. " +
+  "Call remember even when you also edit CLAUDE.md: memory keeps who, when and why, and scope/expiry. A rule that matches a CLAUDE.md line is kept as its record and is not shown twice. " +
   "Never store secrets; say where they live instead. `list_rules` shows what is remembered.";
 
 type Req = { jsonrpc: "2.0"; id?: number | string | null; method: string; params?: Record<string, unknown> };

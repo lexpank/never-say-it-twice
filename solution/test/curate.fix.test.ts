@@ -82,10 +82,11 @@ test("remember: none of the look-alike lines in the fixtures is reported", () =>
   }
 });
 
-test("a repeat of the CLAUDE.md line tells to forget the new rule", () => {
+test("a repeat of the CLAUDE.md line is kept as the record", () => {
   const p = nextjs();
   const r = call("remember", { text: "Always run lint before committing" }, p);
-  assert.match(r, /Duplicates:\n- CLAUDE\.md:\d+ .* CLAUDE\.md already says this: forget r_\w+\./);
+  assert.match(r, /Duplicates:\n- CLAUDE\.md:\d+ .* kept as the record of who\/when\/why/);
+  assert.doesNotMatch(r, /forget/);
 });
 
 test("/tidy quotes the raw line, so it is a valid Edit old_string; a sentence of a prose line is named as one", () => {

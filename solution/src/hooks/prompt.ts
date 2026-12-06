@@ -6,7 +6,7 @@ import { load } from "../store/store.ts";
 import { markShown, recall, ruleBlock } from "./recall.ts";
 import { tool } from "./names.ts";
 
-export const NUDGE = `never-say-it-twice: this message may state a lasting rule or decision. If it does, call ${tool("remember")} (narrowest scope; an "until …" condition goes into expires; include why if given). If it only concerns the current task, ignore this.`;
+export const NUDGE = `never-say-it-twice: this message may state a lasting rule or decision. If it does, call ${tool("remember")} (narrowest scope; an "until …" condition goes into expires; include why if given). Call it even when you also edit CLAUDE.md: memory keeps who, when and why; a rule matching a CLAUDE.md line is kept as its record and not shown twice. If it only concerns the current task, ignore this.`;
 
 export const userPromptSubmit: Handler = (payload, root) => {
   const prompt = typeof payload.prompt === "string" ? payload.prompt : "";

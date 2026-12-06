@@ -10,6 +10,9 @@ const START = String.raw`(?:^|[.!?]\s+|\n\s*)`;
 const STRONG: RegExp[] = [
   /\bfrom now on\b/i,
   /\bgoing forward\b/i,
+  /\bwe(?:'|’)?(?:ve| have)? (?:switched|moved|migrated) (?:to|from|over)\b/i,
+  /\bwe(?:'|’)re now (?:on|using)\b|\bwe are now (?:on|using)\b/i,
+  /\bno longer use\b/i,
   /\bin (?:this|our) (?:project|repo|repository|codebase|team)\b/i,
   // "always"/"never" state a rule at sentence start or after you/we/I, not inside "it never returns…" or "why does this always fail".
   new RegExp(`${START}(?:always|never)\\b(?!\\s+mind)`, "i"),

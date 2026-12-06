@@ -79,11 +79,21 @@ export function conflictsSection(root: string, id: string, text: string, why: st
           : `Keep one: call forget for the one that is not needed (id ${o.rule}).`
         : kind === "conflict"
           ? "Check with the user, then replace that line (Edit)."
-          : `CLAUDE.md already says this: forget ${id}.`;
+          : `CLAUDE.md already says this (${o.ref}); kept as the record of who/when/why; it won't be briefed twice.`;
       lines.push(`- ${o.ref} ${q(o.text)} ${say}. ${act}`);
     }
   }
   return lines.join("\n");
+}
+
+/** Ids of rules whose text repeats a current CLAUDE.md line: CC already loads that line, so briefing and prompt recall skip them. Uses the cached scan. */
+export function inClaudeMd(root: string, rules: Rule[]): Set<string> {
+  try {
+    const lines = scan(root).lines.map((l) => prep(l.text));
+    return new Set(rules.filter((r) => { const p = prep(r.text); return lines.some((l) => compare(p, l) === "duplicate"); }).map((r) => r.id));
+  } catch {
+    return new Set();
+  }
 }
 
 /** PostToolUse on Edit/Write of an instruction file: does a line the edit added repeat or contradict another line or a rule? */
@@ -147,7 +157,8 @@ function analyze(root: string): Analysis {
     }
     for (let j = 0; j < rules.length; j++) {
       const kind = compare(pl[i]!, pr[j]!);
-      if (kind) pairs.push({ a: lineRef(lines[i]!), b: ruleRef(rules[j]!, ctx), la: lines[i]!, kind, memory: true });
+      // A rule that repeats a CLAUDE.md line is kept as its record, not a tidy item.
+      if (kind === "conflict") pairs.push({ a: lineRef(lines[i]!), b: ruleRef(rules[j]!, ctx), la: lines[i]!, kind, memory: true });
     }
   }
   for (let i = 0; i < rules.length; i++) {

@@ -7,7 +7,7 @@ import type { Rule } from "../store/schema.ts";
 import { cleanupSessions, updateSession } from "../state/session.ts";
 import { markShown, ruleBlock } from "./recall.ts";
 import { tool } from "./names.ts";
-import { hint, prune } from "../curate/report.ts";
+import { hint, inClaudeMd, prune } from "../curate/report.ts";
 import { report, staleBlock, sweep, type Change } from "../lifecycle/sweep.ts";
 
 const MAX_BRIEF = 12;
@@ -83,8 +83,9 @@ export const sessionStart: Handler = (payload, root) => {
     );
   }
 
+  const dup = inClaudeMd(root, live);
   const wide = live
-    .filter(isBriefed)
+    .filter((r) => isBriefed(r) && !dup.has(r.id))
     .sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind] || (a.when < b.when ? 1 : -1))
     .slice(0, MAX_BRIEF);
   const scoped = live.filter((r) => !isBriefed(r)).length;
@@ -92,7 +93,7 @@ export const sessionStart: Handler = (payload, root) => {
     `Project memory (never-say-it-twice). To keep a new lasting rule: ${tool("remember")}. To see all: ${tool("list_rules")}.`,
   ];
   if (wide.length) lines.push(ruleBlock("Rules for this project:", wide.map(withScope)));
-  const more = live.filter(isBriefed).length - wide.length;
+  const more = live.filter((r) => isBriefed(r) && !dup.has(r.id)).length - wide.length;
   if (more > 0) lines.push(`${more} more rule${more === 1 ? "" : "s"} like these: see list_rules.`);
   if (scoped > 0) lines.push(`${scoped} more rule${scoped === 1 ? " applies" : "s apply"} to specific folders; they will be shown when those files are touched.`);
   const out = finish(lines);

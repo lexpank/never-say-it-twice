@@ -5,6 +5,7 @@ import type { Rule } from "../store/schema.ts";
 import { select, type Situation } from "../recall/select.ts";
 import { contextLine } from "../recall/format.ts";
 import { agentKey, readSession, surfacedIn, updateSession, type Channel } from "../state/session.ts";
+import { inClaudeMd } from "../curate/report.ts";
 import { countSurfaced } from "../state/stats.ts";
 
 /**
@@ -17,6 +18,7 @@ export function recall(root: string, payload: HookPayload, rules: Rule[], situat
   const seen = surfacedIn(state, agentKey(payload.agent_id), channel, constraints);
   // A lesson about a command comes back every time that command is about to run again.
   if (channel === "action" && situation.command) for (const r of rules) if (r.kind === "lesson" && r.scope.commands?.length) seen.delete(r.id);
+  if (channel === "talk") for (const id of inClaudeMd(root, rules)) seen.add(id);
   return select(rules, situation, { limit, exclude: seen }).map((m) => m.rule);
 }
 
