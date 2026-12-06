@@ -29,6 +29,7 @@ export const preToolUse: Handler = (payload, root) => {
   }
 
   const input = (payload.tool_input ?? {}) as Record<string, unknown>;
+  if (name === "Glob" || name === "Grep") return searchRecall(root, payload, name, input);
   let label: string | undefined;
   let situation: Action | undefined;
   if (typeof name === "string" && FILE_TOOLS.has(name)) {
@@ -75,3 +76,16 @@ export const preToolUse: Handler = (payload, root) => {
   markShown(root, payload, [...stickyIds, ...rules.map((r) => r.id)], "action");
   return out;
 };
+
+/** Glob/Grep in a folder: recall only (never denied, counted or made sticky), for rules that hold for that folder. */
+function searchRecall(root: string, payload: Parameters<Handler>[0], tool: string, input: Record<string, unknown>) {
+  const dir = typeof input.path === "string" ? relativeTo(root, input.path) : undefined;
+  if (!dir) return;
+  const store = load(root);
+  if (store.readOnly) return;
+  const rules = recall(root, payload, [...store.rules, ...mdRules(root, store.rules)], { tool, path: dir }, "action");
+  if (!rules.length) return;
+  const out = context("PreToolUse", ruleBlock(`never-say-it-twice: project rules for ${dir}:`, rules));
+  markShown(root, payload, rules.map((r) => r.id), "action");
+  return out;
+}

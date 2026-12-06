@@ -432,3 +432,15 @@ test("S9 T4 a user correction right after a forbidden action counts as a break",
   assert.match(b.run("user-prompt-submit", { prompt: "no, stop using npm" }).json.systemMessage, /⛔ now blocking.*\(broken 2×\)/);
   assert.equal(load(root).rules[0]!.enforce?.mode, "block");
 });
+
+test("S9 T7 Glob and Grep in a folder bring up its rules, never deny or count", () => {
+  const { root, act, turn } = session();
+  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_c", kind: "constraint", text: "Leave checkout alone", scope: { paths: ["src/checkout/**"] }, enforce: { mode: "block" } })], value: 0 }));
+  turn();
+  const g = act("Grep", { pattern: "x", path: join(root, "src/checkout/deep") });
+  assert.match(g.pre.json.hookSpecificOutput.additionalContext, /Leave checkout alone/);
+  assert.equal(g.pre.json.hookSpecificOutput.permissionDecision, undefined);
+  assert.equal(act("Glob", { pattern: "*.ts", path: "src/other" }).pre.json, null);
+  assert.equal(act("Glob", { pattern: "**/*.ts" }).pre.json, null);
+  assert.equal(count(root, "r_c"), 0);
+});

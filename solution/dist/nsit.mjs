@@ -2525,6 +2525,7 @@ var preToolUse = (payload, root) => {
     };
   }
   const input = payload.tool_input ?? {};
+  if (name === "Glob" || name === "Grep") return searchRecall(root, payload, name, input);
   let label;
   let situation;
   if (typeof name === "string" && FILE_TOOLS.has(name)) {
@@ -2567,6 +2568,17 @@ var preToolUse = (payload, root) => {
   markShown(root, payload, [...stickyIds, ...rules.map((r) => r.id)], "action");
   return out;
 };
+function searchRecall(root, payload, tool2, input) {
+  const dir = typeof input.path === "string" ? relativeTo(root, input.path) : void 0;
+  if (!dir) return;
+  const store = load(root);
+  if (store.readOnly) return;
+  const rules = recall(root, payload, [...store.rules, ...mdRules(root, store.rules)], { tool: tool2, path: dir }, "action");
+  if (!rules.length) return;
+  const out = context("PreToolUse", ruleBlock(`never-say-it-twice: project rules for ${dir}:`, rules));
+  markShown(root, payload, rules.map((r) => r.id), "action");
+  return out;
+}
 
 // src/hooks/bash.ts
 var WINDOW = 10;
