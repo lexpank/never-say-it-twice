@@ -2,7 +2,7 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { context, type Handler } from "./io.ts";
 import { detect, snippet } from "../capture/phrases.ts";
-import { overBudget, readSession, updateSession } from "../state/session.ts";
+import { capNote, overBudget, readSession, updateSession } from "../state/session.ts";
 import type { Rule } from "../store/schema.ts";
 import { load } from "../store/store.ts";
 import { markShown, recall, ruleBlock } from "./recall.ts";
@@ -139,8 +139,13 @@ export const userPromptSubmit: Handler = (payload, root) => {
   if (lines.length) parts.push(lines.join("\n"));
   if (tier === "strong") parts.push(NUDGE);
   let shown: string[] = [];
-  if (!store.readOnly && prompt && !overBudget(root, sid)) {
+  if (!store.readOnly && prompt) {
     const rules = recall(root, payload, store.rules, { prompt }, "talk");
+    if (rules.length && overBudget(root, sid)) {
+      const paused = capNote(root, sid);
+      if (paused) parts.push(paused);
+      rules.length = 0;
+    }
     if (rules.length) parts.push(ruleBlock("never-say-it-twice: project rules related to this request:", rules));
     shown = rules.map((r) => r.id);
   }

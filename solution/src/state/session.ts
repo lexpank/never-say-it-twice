@@ -55,7 +55,7 @@ export type SessionState = {
   /** action channel: agentKey -> ruleId -> epoch in which a finished tool call brought it (a parallel call has not seen it yet) */
   delivered: Record<string, Record<string, number>>;
   /** What this plugin put into the session's context (additionalContext), for the budget. */
-  injected: { chars: number; events: number };
+  injected: { chars: number; events: number; /** Claude was told once that reminders are paused */ capped?: true };
   /** The last 30 Bash commands of the session, scrubbed: for a dry run of a new rule. */
   bash: string[];
   turn: Turn;
@@ -105,6 +105,16 @@ export function updateSession<T>(root: string, sessionId: string, fn: (s: Sessio
 /** Past this many injected characters (about 1.5K tokens) ordinary reminders stop; blocks, repeat-offender reminders and the capture nudge stay. */
 export const MAX_SESSION_CHARS = 6000;
 export const overBudget = (root: string, sessionId: string): boolean => readSession(root, sessionId).injected.chars >= MAX_SESSION_CHARS;
+
+/** Said once per context when the cap holds reminders back, so Claude knows why a rule it expected is quiet. Empty after the first time. */
+export function capNote(root: string, sessionId: string): string {
+  try {
+    const first = updateSession(root, sessionId, (s) => !s.injected.capped && ((s.injected.capped = true), true));
+    return first ? "never-say-it-twice: reminders are paused for the rest of this context (it has used its budget). Rules that forbid something still apply." : "";
+  } catch {
+    return "";
+  }
+}
 
 /** The latest session's injected context and the average over the last 20 sessions that injected anything. */
 export function injectedStats(root: string): { latest: SessionState["injected"]; avg: number } | undefined {

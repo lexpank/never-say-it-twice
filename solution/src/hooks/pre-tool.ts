@@ -5,9 +5,10 @@ import { approveMode } from "../config.ts";
 import type { Rule } from "../store/schema.ts";
 import { load } from "../store/store.ts";
 import { markShown, recall, ruleBlock } from "./recall.ts";
-import { agentKey, countCall, overBudget, updateSession } from "../state/session.ts";
+import { agentKey, countCall, capNote, overBudget, updateSession } from "../state/session.ts";
 import { relativeTo } from "../store/paths.ts";
 import type { Action } from "../enforce/match.ts";
+import { matchOf } from "../enforce/match.ts";
 import { mdRules } from "../enforce/mdrules.ts";
 import { cleanCommand } from "../learn/failure.ts";
 import { pathRuleIds } from "../enforce/saves.ts";
@@ -77,12 +78,14 @@ export const preToolUse: Handler = (payload, root) => {
   }
   // A rule broken before is shown every time, whatever this context has seen.
   const stickyIds = new Set(sticky.map((r) => r.id));
-  // Over the session's budget only the rules broken before and the lessons still speak; the ordinary reminders wait.
-  const over = overBudget(root, payload.session_id ?? "unknown");
-  const rules = recall(root, payload, all, situation, "action").filter((r) => !stickyIds.has(r.id) && (!over || r.kind === "lesson"));
+  // Over the session's budget only rules with a forbidden form speak (a break can only be counted for a rule that was shown); the plain reminders wait.
+  const sid = payload.session_id ?? "unknown";
+  const found = recall(root, payload, all, situation, "action").filter((r) => !stickyIds.has(r.id));
+  const rules = overBudget(root, sid) ? found.filter((r) => r.kind === "lesson" || matchOf(r)) : found;
+  const paused = rules.length < found.length ? capNote(root, sid) : "";
   notePending(root, payload, all, action, passed, [...stickyIds, ...rules.map((r) => r.id)]);
-  if (!rules.length && !sticky.length) return;
-  const text = [
+  if (!rules.length && !sticky.length && !paused) return;
+  const text = [paused,
     sticky.length ? ruleBlock("never-say-it-twice: You broke this rule before, do not do it again:", sticky) : "",
     rules.length ? ruleBlock(`never-say-it-twice: project rules for ${label}:`, rules) : "",
   ].filter(Boolean).join("\n");

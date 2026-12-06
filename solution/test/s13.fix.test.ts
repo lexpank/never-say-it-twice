@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { load, mutate } from "../src/store/store.ts";
 import { decayProbation } from "../src/enforce/saves.ts";
 import { readStats } from "../src/state/stats.ts";
+import { updateSession } from "../src/state/session.ts";
 import { TOOLS, runTool } from "../src/mcp/tools.ts";
 import { rule, tempProject } from "./helpers/project.ts";
 import { session } from "./helpers/session.ts";
@@ -42,4 +43,20 @@ test("L4 probation: reminded saves go to stats only: no 🛡 line, no way out of
   }
   assert.equal(readStats(root).r_g!.savesTotal, 3, "still recorded");
   assert.equal(load(root).rules[0]!.probation, true);
+});
+
+test("L2 cap: over the budget a rule with a forbidden form is still shown (so a break counts); plain reminders pause, with one note", () => {
+  const { root, data, turn, cmd } = session();
+  process.env.CLAUDE_PLUGIN_DATA = data; // the in-process write below goes where the hooks read
+  add(root, rule({ id: "r_x", text: "Run lint before commit", scope: { commands: ["\\bgit commit\\b"] } }), rule({ id: "r_p", text: "Use pnpm, not npm", scope: { commands: ["\\bnpm\\b"] } }));
+  turn();
+  updateSession(root, "s1", (s) => void (s.injected.chars = 6000));
+  const lint = cmd("git commit -m x").pre.json.hookSpecificOutput.additionalContext as string;
+  assert.match(lint, /reminders are paused/);
+  assert.doesNotMatch(lint, /Run lint/);
+  assert.equal(cmd("git commit -m y").pre.json, null, "the note comes once");
+  assert.match(cmd("npm i").pre.json.hookSpecificOutput.additionalContext, /Use pnpm/);
+  turn();
+  assert.match(cmd("npm i").post!.json.systemMessage, /⚠ broke a rule: Use pnpm/);
+  delete process.env.CLAUDE_PLUGIN_DATA;
 });

@@ -645,6 +645,14 @@ function updateSession(root, sessionId, fn) {
 }
 var MAX_SESSION_CHARS = 6e3;
 var overBudget = (root, sessionId) => readSession(root, sessionId).injected.chars >= MAX_SESSION_CHARS;
+function capNote(root, sessionId) {
+  try {
+    const first = updateSession(root, sessionId, (s) => !s.injected.capped && (s.injected.capped = true, true));
+    return first ? "never-say-it-twice: reminders are paused for the rest of this context (it has used its budget). Rules that forbid something still apply." : "";
+  } catch {
+    return "";
+  }
+}
 function injectedStats(root) {
   try {
     const dir = sessionsDir(root);
@@ -2899,8 +2907,13 @@ var userPromptSubmit = (payload, root) => {
   if (lines.length) parts.push(lines.join("\n"));
   if (tier === "strong") parts.push(NUDGE);
   let shown = [];
-  if (!store.readOnly && prompt && !overBudget(root, sid)) {
+  if (!store.readOnly && prompt) {
     const rules = recall(root, payload, store.rules, { prompt }, "talk");
+    if (rules.length && overBudget(root, sid)) {
+      const paused = capNote(root, sid);
+      if (paused) parts.push(paused);
+      rules.length = 0;
+    }
     if (rules.length) parts.push(ruleBlock("never-say-it-twice: project rules related to this request:", rules));
     shown = rules.map((r) => r.id);
   }
@@ -2966,11 +2979,14 @@ var preToolUse = (payload, root) => {
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
   }
   const stickyIds = new Set(sticky.map((r) => r.id));
-  const over = overBudget(root, payload.session_id ?? "unknown");
-  const rules = recall(root, payload, all, situation, "action").filter((r) => !stickyIds.has(r.id) && (!over || r.kind === "lesson"));
+  const sid = payload.session_id ?? "unknown";
+  const found = recall(root, payload, all, situation, "action").filter((r) => !stickyIds.has(r.id));
+  const rules = overBudget(root, sid) ? found.filter((r) => r.kind === "lesson" || matchOf(r)) : found;
+  const paused = rules.length < found.length ? capNote(root, sid) : "";
   notePending(root, payload, all, action, passed, [...stickyIds, ...rules.map((r) => r.id)]);
-  if (!rules.length && !sticky.length) return;
+  if (!rules.length && !sticky.length && !paused) return;
   const text3 = [
+    paused,
     sticky.length ? ruleBlock("never-say-it-twice: You broke this rule before, do not do it again:", sticky) : "",
     rules.length ? ruleBlock(`never-say-it-twice: project rules for ${label}:`, rules) : ""
   ].filter(Boolean).join("\n");
