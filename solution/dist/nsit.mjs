@@ -363,7 +363,7 @@ function ruleProblem(r) {
   if (!optStrArr(r.anchors) || !optStrArr(r.supersedes)) return "bad anchors/supersedes";
   if (r.enforce !== void 0) {
     const e = r.enforce;
-    if (!isObj(e) || e.match !== void 0 && !isObj(e.match) || e.mode !== "remind" && e.mode !== "block") return "bad enforce";
+    if (!isObj(e) || e.match !== void 0 && !isObj(e.match) || e.mode !== "remind" && e.mode !== "block" || e.lowered !== void 0 && typeof e.lowered !== "boolean") return "bad enforce";
   }
   return null;
 }
@@ -2279,6 +2279,7 @@ function hits(r, a) {
 }
 
 // src/enforce/violations.ts
+var escalates = (r) => !r.enforce || r.enforce.mode === "remind" && !r.enforce.lowered;
 var BLOCK_AFTER = 3;
 var KEEP = 10;
 function actionOf(payload, root) {
@@ -2377,13 +2378,13 @@ function recordViolations(root, payload, failed2 = false) {
     const lines = [];
     for (const r of broken) {
       const n = counts[r.id];
-      if (n >= BLOCK_AFTER && !r.enforce) {
+      if (n >= BLOCK_AFTER && escalates(r)) {
         let changed = false;
         try {
           mutate(root, (rules) => {
             const x = rules.find((y) => y.id === r.id);
-            if (x && !x.enforce) {
-              x.enforce = { mode: "block" };
+            if (x && escalates(x)) {
+              x.enforce = { ...x.enforce, mode: "block" };
               changed = true;
             }
             return { rules, value: 0 };
@@ -2823,7 +2824,7 @@ function resetViolations(root, id) {
 }
 var ENFORCE_PROP = {
   type: "object",
-  description: "Back the rule with a check. mode block: refuse the forbidden action (the user can allow it once). mode remind: only remind, even after it was broken. match: the forbidden action (tools, paths globs, commands regexes); derived from the rule's scope when omitted. Use block only when the user asks for it.",
+  description: "Back the rule with a check. mode block: refuse the forbidden action (the user can allow it once). mode remind: only remind (remember: the default, the plugin escalates to block by itself after 3 breaks; update_rule: lowers the rule so it never escalates). match: the forbidden action (tools, paths globs, commands regexes); derived from the rule's scope when omitted. Use block only when the user asks for it.",
   properties: {
     mode: { type: "string", enum: ["remind", "block"] },
     match: {
@@ -2857,7 +2858,7 @@ var SCOPE_PROPS = {
 };
 var remember = {
   name: "remember",
-  description: `Save a lasting project rule, decision, preference or lesson so later sessions know it. Call this when the user states something that should hold beyond the current task ("from now on\u2026", "never\u2026", "don't touch X until Y", "we use pnpm because\u2026") or explains why something must be done a certain way. Call it even when you also edit CLAUDE.md: memory keeps who, when and why, and scope/expiry; a rule that matches a CLAUDE.md line is kept as its record and is not shown twice. Do NOT call it for one-off instructions about the current task. Write text as a short imperative instruction. Use the narrowest scope that fits: paths for a folder or file, commands for a shell command. Put any 'until \u2026' condition into expires. Include the reason in why when the user gave one or it is clear from the conversation. Never include secrets: say where a secret lives instead (e.g. 'the key is in .env as STRIPE_KEY').`,
+  description: `Save a lasting project rule, decision, preference or lesson so later sessions know it. Call this when the user states something that should hold beyond the current task ("from now on\u2026", "never\u2026", "don't touch X until Y", "we use pnpm because\u2026") or explains why something must be done a certain way. Call it even when you also edit CLAUDE.md: memory keeps who, when and why, and scope/expiry; a rule that matches a CLAUDE.md line is kept as its record and is not shown twice. Do NOT call it for one-off instructions about the current task. Write text as a short imperative instruction. Use the narrowest scope that fits: paths for a folder or file, commands for a shell command. Put any 'until \u2026' condition into expires. Include the reason in why when the user gave one or it is clear from the conversation. Set enforce only when the user asks for a hard block (mode block) or to name the forbidden form (match); otherwise omit it, the plugin escalates by itself. Never include secrets: say where a secret lives instead (e.g. 'the key is in .env as STRIPE_KEY').`,
   inputSchema: {
     type: "object",
     properties: {
@@ -3084,7 +3085,9 @@ var updateRule = {
       else if (args.expires === null) delete r.expires;
       if (enf) {
         const match = enf.match ?? r.enforce?.match;
-        r.enforce = { mode: enf.mode ?? r.enforce?.mode ?? "remind", ...match ? { match } : {} };
+        const mode = enf.mode ?? r.enforce?.mode ?? "remind";
+        const lowered = enf.mode ? enf.mode === "remind" : r.enforce?.lowered;
+        r.enforce = { mode, ...lowered ? { lowered } : {}, ...match ? { match } : {} };
         needMatch(r);
       } else if (args.enforce === null) delete r.enforce;
       const reanchor = anchorsIn !== void 0 || clear(args.anchors) || paths !== void 0 || clear(args.paths);

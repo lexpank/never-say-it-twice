@@ -11,6 +11,8 @@ import { inClaudeMd } from "../curate/report.ts";
 import { audit } from "../util/log.ts";
 import { hits, type Action } from "./match.ts";
 
+const escalates = (r: Rule) => !r.enforce || (r.enforce.mode === "remind" && !r.enforce.lowered);
+
 /** Violations after which a rule is blocked. */
 export const BLOCK_AFTER = 3;
 const KEEP = 10;
@@ -133,14 +135,14 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
     const lines: string[] = [];
     for (const r of broken) {
       const n = counts[r.id]!;
-      if (n >= BLOCK_AFTER && !r.enforce) {
-        // Only a rule whose forbidden action was derived escalates: an explicit enforce (even "remind") is the user's choice.
+      if (n >= BLOCK_AFTER && escalates(r)) {
+        // Only a deliberate lowering (update_rule) keeps a rule at remind; a remind from remember is the default.
         let changed = false;
         try {
           mutate(root, (rules) => {
             const x = rules.find((y) => y.id === r.id);
-            if (x && !x.enforce) {
-              x.enforce = { mode: "block" };
+            if (x && escalates(x)) {
+              x.enforce = { ...x.enforce, mode: "block" };
               changed = true;
             }
             return { rules, value: 0 };

@@ -158,7 +158,7 @@ function resetViolations(root: string, id: string): void {
 
 const ENFORCE_PROP = {
   type: "object",
-  description: "Back the rule with a check. mode block: refuse the forbidden action (the user can allow it once). mode remind: only remind, even after it was broken. match: the forbidden action (tools, paths globs, commands regexes); derived from the rule's scope when omitted. Use block only when the user asks for it.",
+  description: "Back the rule with a check. mode block: refuse the forbidden action (the user can allow it once). mode remind: only remind (remember: the default, the plugin escalates to block by itself after 3 breaks; update_rule: lowers the rule so it never escalates). match: the forbidden action (tools, paths globs, commands regexes); derived from the rule's scope when omitted. Use block only when the user asks for it.",
   properties: {
     mode: { type: "string", enum: ["remind", "block"] },
     match: {
@@ -198,7 +198,7 @@ const SCOPE_PROPS = {
 const remember: Tool = {
   name: "remember",
   description:
-    "Save a lasting project rule, decision, preference or lesson so later sessions know it. Call this when the user states something that should hold beyond the current task (\"from now on…\", \"never…\", \"don't touch X until Y\", \"we use pnpm because…\") or explains why something must be done a certain way. Call it even when you also edit CLAUDE.md: memory keeps who, when and why, and scope/expiry; a rule that matches a CLAUDE.md line is kept as its record and is not shown twice. Do NOT call it for one-off instructions about the current task. Write text as a short imperative instruction. Use the narrowest scope that fits: paths for a folder or file, commands for a shell command. Put any 'until …' condition into expires. Include the reason in why when the user gave one or it is clear from the conversation. Never include secrets: say where a secret lives instead (e.g. 'the key is in .env as STRIPE_KEY').",
+    "Save a lasting project rule, decision, preference or lesson so later sessions know it. Call this when the user states something that should hold beyond the current task (\"from now on…\", \"never…\", \"don't touch X until Y\", \"we use pnpm because…\") or explains why something must be done a certain way. Call it even when you also edit CLAUDE.md: memory keeps who, when and why, and scope/expiry; a rule that matches a CLAUDE.md line is kept as its record and is not shown twice. Do NOT call it for one-off instructions about the current task. Write text as a short imperative instruction. Use the narrowest scope that fits: paths for a folder or file, commands for a shell command. Put any 'until …' condition into expires. Include the reason in why when the user gave one or it is clear from the conversation. Set enforce only when the user asks for a hard block (mode block) or to name the forbidden form (match); otherwise omit it, the plugin escalates by itself. Never include secrets: say where a secret lives instead (e.g. 'the key is in .env as STRIPE_KEY').",
   inputSchema: {
     type: "object",
     properties: {
@@ -438,7 +438,9 @@ const updateRule: Tool = {
       else if (args.expires === null) delete r.expires;
       if (enf) {
         const match = enf.match ?? r.enforce?.match;
-        r.enforce = { mode: enf.mode ?? r.enforce?.mode ?? "remind", ...(match ? { match } : {}) };
+        const mode = enf.mode ?? r.enforce?.mode ?? "remind";
+        const lowered = enf.mode ? enf.mode === "remind" : r.enforce?.lowered; // only an explicit remind from update_rule is a lowering
+        r.enforce = { mode, ...(lowered ? { lowered } : {}), ...(match ? { match } : {}) };
         needMatch(r);
       } else if (args.enforce === null) delete r.enforce;
       // Anchors: as given, or re-derived from new paths (only what exists is recorded).

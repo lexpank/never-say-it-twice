@@ -237,7 +237,7 @@ test("S6.1 row 4: parallel calls count a rule at most once per turn, and a rule 
 
 test("S6.1 row 5: a rule lowered to remind stays remind", () => {
   const { root, turn, cmd } = session();
-  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_pnpm", text: "Use pnpm, not npm", scope: { commands: ["\\bnpm\\b"] }, enforce: { mode: "remind" } })], value: 0 }));
+  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_pnpm", text: "Use pnpm, not npm", scope: { commands: ["\\bnpm\\b"] }, enforce: { mode: "remind", lowered: true } })], value: 0 }));
   turn();
   cmd("npm a");
   for (let i = 0; i < 5; i++) {
@@ -346,4 +346,59 @@ test("T6 a secret in an allow_once reason or a violating command is never writte
     cmd(c);
   }
   assert.ok(!allBytes(root).includes(key) && !allBytes(data).includes(key));
+});
+
+const REAL = { text: "Use pnpm instead of npm for all package management and scripts.", why: "npm breaks the workspace.", kind: "constraint", commands: ["\\bnpm\\b"], tools: ["Bash"], enforce: { mode: "remind" }, source: "user" };
+/** Fresh session id each time, same project and plugin data: one briefed `npm ls` and one that breaks the rule. */
+function viaSessions(root: string, data: string, n: number, from = 0) {
+  const out: { msg?: string }[] = [];
+  for (let i = from; i < from + n; i++) {
+    const run = (event: string, payload: Record<string, unknown>) => runHook(event, { session_id: `sx${i}`, cwd: root, ...payload }, root, { CLAUDE_PLUGIN_DATA: data });
+    const one = (id: string) => {
+      const input = { command: "npm ls" };
+      const p = run("pre-tool-use", { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: input, tool_use_id: id });
+      const o = p.json?.hookSpecificOutput?.permissionDecision === "deny" ? undefined : run("post-tool-use", { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: input, tool_response: { stdout: "ok" }, tool_use_id: id });
+      return { p, o };
+    };
+    run("user-prompt-submit", { prompt: "run npm ls" });
+    one(`t${i}a`);
+    run("user-prompt-submit", { prompt: "again" });
+    out.push({ msg: one(`t${i}b`).o?.json?.systemMessage });
+  }
+  return out;
+}
+
+test("S6.2 remember with enforce remind escalates after 3 violations in 3 sessions; the 4th is denied", () => {
+  const { root, data } = session();
+  const r = call("remember", REAL, root);
+  assert.equal(r.isError, false, r.text);
+  const id = /\[(r_\w+)\]/.exec(r.text)![1]!;
+  const msgs = viaSessions(root, data, 3).map((m) => m.msg);
+  assert.match(msgs[0]!, /⚠ broke a rule.*\(1×\)/);
+  assert.match(msgs[1]!, /⚠ broke a rule.*\(2×\)/);
+  assert.match(msgs[2]!, /⛔ now blocking.*\(broken 3×\)/);
+  assert.equal(count(root, id), 3);
+  assert.equal(load(root).rules[0]!.enforce?.mode, "block");
+  const p = runHook("pre-tool-use", { session_id: "sx9", cwd: root, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "npm ls" }, tool_use_id: "t9" }, root, { CLAUDE_PLUGIN_DATA: data });
+  assert.equal(p.json.hookSpecificOutput.permissionDecision, "deny");
+});
+
+test("S6.2 update_rule remind on a blocked rule is a lowering: 3 more violations stay remind", () => {
+  const { root, data } = session();
+  const id = /\[(r_\w+)\]/.exec(call("remember", REAL, root).text)![1]!;
+  viaSessions(root, data, 3);
+  assert.equal(load(root).rules[0]!.enforce?.mode, "block");
+  assert.equal(call("update_rule", { id, enforce: { mode: "remind" } }, root).isError, false);
+  assert.deepEqual(load(root).rules[0]!.enforce, { mode: "remind", lowered: true });
+  viaSessions(root, data, 3, 10);
+  assert.equal(count(root, id), 3);
+  assert.equal(load(root).rules[0]!.enforce?.mode, "remind");
+});
+
+test("S6.2 remember with enforce block blocks from the start", () => {
+  const { root, data } = session();
+  call("remember", { ...REAL, enforce: { mode: "block" } }, root);
+  assert.equal(load(root).rules[0]!.enforce?.mode, "block");
+  const p = runHook("pre-tool-use", { session_id: "sy", cwd: root, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "npm ls" }, tool_use_id: "ty" }, root, { CLAUDE_PLUGIN_DATA: data });
+  assert.equal(p.json.hookSpecificOutput.permissionDecision, "deny");
 });
