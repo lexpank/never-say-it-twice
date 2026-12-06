@@ -59,6 +59,20 @@ test("phrase tiers", () => {
   for (const [p, want] of table) assert.equal(detect(p), want, p);
 });
 
+test("S9 T5 habits and task remarks are not strong", () => {
+  for (const p of [
+    "we use React here, can you add a button",
+    "fix the bug in this project's login page",
+    "the import goes in the header",
+    "this value is only set in tests",
+    "please make sure you run the tests",
+    "we run the app on port 3000, why is it failing?",
+    "prefer the smaller diff here",
+  ])
+    assert.notEqual(detect(p), "strong", p);
+  assert.equal(detect("this value is only set in tests, never in prod"), "strong");
+});
+
 test("phrase tiers: ordinary requests are not rules", () => {
   const ordinary = [
     "add a test because coverage dropped",

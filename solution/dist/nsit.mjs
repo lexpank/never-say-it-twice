@@ -1824,30 +1824,34 @@ var STRONG = [
   /\bfrom now on\b/i,
   /\bgoing forward\b/i,
   /\bwe(?:'|’)?(?:ve| have)? (?:switched|moved|migrated) (?:to|from|over)\b/i,
+  new RegExp(`${START}avoid\\b`, "i"),
+  new RegExp(`${START}prefer\\b[^.?!]*\\b(?:over|instead|rather than)\\b`, "i"),
   /\bwe(?:'|’)re now (?:on|using)\b|\bwe are now (?:on|using)\b/i,
   /\bno longer use\b/i,
-  /\bin (?:this|our) (?:project|repo|repository|codebase|team)\b/i,
   // "always"/"never" state a rule at sentence start or after you/we/I, not inside "it never returns…" or "why does this always fail".
   new RegExp(`${START}(?:always|never)\\b(?!\\s+mind)`, "i"),
   /\b(?:you|we|i)\s+(?:(?:should|must|will)\s+)?(?:always|never)\s+\w+/i,
   /\b(?:should|must) (?:always|never)\b/i,
-  new RegExp(`${START}(?:avoid|prefer)\\b`, "i"),
   /\b(?:don'?t|do not|never)\b[^.?!]{0,80}\buntil\b/i,
   /\buntil\b[^.?!]{0,60}\b(?:merged|released|deployed|shipped|launched|finished|fixed|done)\b/i,
   /\bremember (?:that|to|this)\b/i,
-  /\bmake sure (?:to|you|that|we)\b/i,
   /\bwe (?:decided|agreed|chose|settled on)\b/i,
   /\bthe rule is\b/i,
   /\bstop (?:doing|using|adding|running|creating)\b/i,
   /\b(?:we|i) (?:prefer|want you to)\b/i,
-  // Habits stated as facts.
-  /\bwe (?:use|run|deploy|ship|target|write)\b/i,
-  /\bwe(?:'|’)re on\b|\bwe are on\b/i,
-  /\b(?:goes|go|live|lives|belongs?) (?:in|next to|under)\b/i,
-  /\bis (?:only|never)\b/i,
   /\b(?:use|run|prefer)\b[^.?!]{1,40}\binstead of\b/i,
   /\b(?:is|are) (?:off[- ]limits|frozen|deprecated)\b/i
 ];
+var HABIT = [
+  /\bwe (?:use|run|deploy|ship|target|write)\b/i,
+  /\bwe(?:'|’)re on\b|\bwe are on\b/i,
+  /\b(?:goes|go|live|lives|belongs?) (?:next to|under|in [\w.-]*[/.][\w.-]+)/i,
+  // "lives in config/app.yaml", not "goes in the header"
+  /\bin (?:this|our) (?:project|repo|repository|codebase|team)\b(?!['’]s)/i,
+  /\bmake sure (?:to|you|that|we)\b/i
+];
+var HABIT_STRICT = [/\bis (?:only|never)\b/i, new RegExp(`${START}prefer\\b`, "i")];
+var TASK = /^\s*(?:add|fix|create|implement|refactor|write|update|make(?! sure)|build)\b|\b(?:can you|please)\b/i;
 var DONT_VERB = /\b(?:don'?t|do not)\s+(ever\s+)?(?:use|touch|edit|change|modify|run|commit|push|delete|remove|add|install|import|call|rename)\b/gi;
 var TARGET = /[\w.-]+\/[\w.-]*|\w\.[a-z]{1,5}\b|\b(?:files?|folders?|director(?:y|ies)|modules?|packages?|dependenc(?:y|ies)|configs?|tests?|migrations?|branch(?:es)?|main|master|prod|production|generated|lockfile|npm|yarn|pnpm|pip|git|docker|jest|vitest|eslint|prettier|webpack|vite)\b/i;
 function strongDont(text3) {
@@ -1878,7 +1882,9 @@ function isWeak(text3) {
 }
 function detect(prompt) {
   const text3 = prompt.slice(0, 4e3);
-  let tier = STRONG.some((r) => r.test(text3)) || strongDont(text3) ? "strong" : isWeak(text3) ? "weak" : null;
+  const short2 = HABIT.some((r) => r.test(text3)) && !/\?/.test(text3) && text3.length < 120 && !TASK.test(text3);
+  const habit = HABIT.some((r) => r.test(text3)) || HABIT_STRICT.some((r) => r.test(text3));
+  let tier = STRONG.some((r) => r.test(text3)) || strongDont(text3) || short2 || habit && NORMATIVE.test(text3) ? "strong" : habit || isWeak(text3) ? "weak" : null;
   if (tier && QUESTION.test(text3.trim())) tier = tier === "strong" ? "weak" : null;
   return tier;
 }

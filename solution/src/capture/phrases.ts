@@ -11,30 +11,35 @@ const STRONG: RegExp[] = [
   /\bfrom now on\b/i,
   /\bgoing forward\b/i,
   /\bwe(?:'|’)?(?:ve| have)? (?:switched|moved|migrated) (?:to|from|over)\b/i,
+  new RegExp(`${START}avoid\\b`, "i"),
+  new RegExp(`${START}prefer\\b[^.?!]*\\b(?:over|instead|rather than)\\b`, "i"),
   /\bwe(?:'|’)re now (?:on|using)\b|\bwe are now (?:on|using)\b/i,
   /\bno longer use\b/i,
-  /\bin (?:this|our) (?:project|repo|repository|codebase|team)\b/i,
   // "always"/"never" state a rule at sentence start or after you/we/I, not inside "it never returns…" or "why does this always fail".
   new RegExp(`${START}(?:always|never)\\b(?!\\s+mind)`, "i"),
   /\b(?:you|we|i)\s+(?:(?:should|must|will)\s+)?(?:always|never)\s+\w+/i,
   /\b(?:should|must) (?:always|never)\b/i,
-  new RegExp(`${START}(?:avoid|prefer)\\b`, "i"),
   /\b(?:don'?t|do not|never)\b[^.?!]{0,80}\buntil\b/i,
   /\buntil\b[^.?!]{0,60}\b(?:merged|released|deployed|shipped|launched|finished|fixed|done)\b/i,
   /\bremember (?:that|to|this)\b/i,
-  /\bmake sure (?:to|you|that|we)\b/i,
   /\bwe (?:decided|agreed|chose|settled on)\b/i,
   /\bthe rule is\b/i,
   /\bstop (?:doing|using|adding|running|creating)\b/i,
   /\b(?:we|i) (?:prefer|want you to)\b/i,
-  // Habits stated as facts.
-  /\bwe (?:use|run|deploy|ship|target|write)\b/i,
-  /\bwe(?:'|’)re on\b|\bwe are on\b/i,
-  /\b(?:goes|go|live|lives|belongs?) (?:in|next to|under)\b/i,
-  /\bis (?:only|never)\b/i,
   /\b(?:use|run|prefer)\b[^.?!]{1,40}\binstead of\b/i,
   /\b(?:is|are) (?:off[- ]limits|frozen|deprecated)\b/i,
 ];
+
+// Habits stated as facts. HABIT: a rule when the message is also a short statement (no question, no task request). HABIT_STRICT: only next to a normative word.
+const HABIT: RegExp[] = [
+  /\bwe (?:use|run|deploy|ship|target|write)\b/i,
+  /\bwe(?:'|’)re on\b|\bwe are on\b/i,
+  /\b(?:goes|go|live|lives|belongs?) (?:next to|under|in [\w.-]*[/.][\w.-]+)/i, // "lives in config/app.yaml", not "goes in the header"
+  /\bin (?:this|our) (?:project|repo|repository|codebase|team)\b(?!['’]s)/i,
+  /\bmake sure (?:to|you|that|we)\b/i,
+];
+const HABIT_STRICT: RegExp[] = [/\bis (?:only|never)\b/i, new RegExp(`${START}prefer\\b`, "i")];
+const TASK = /^\s*(?:add|fix|create|implement|refactor|write|update|make(?! sure)|build)\b|\b(?:can you|please)\b/i;
 
 const DONT_VERB = /\b(?:don'?t|do not)\s+(ever\s+)?(?:use|touch|edit|change|modify|run|commit|push|delete|remove|add|install|import|call|rename)\b/gi;
 const TARGET =
@@ -74,7 +79,9 @@ function isWeak(text: string): boolean {
 
 export function detect(prompt: string): Tier {
   const text = prompt.slice(0, 4_000);
-  let tier: Tier = STRONG.some((r) => r.test(text)) || strongDont(text) ? "strong" : isWeak(text) ? "weak" : null;
+  const short = HABIT.some((r) => r.test(text)) && !/\?/.test(text) && text.length < 120 && !TASK.test(text);
+  const habit = HABIT.some((r) => r.test(text)) || HABIT_STRICT.some((r) => r.test(text));
+  let tier: Tier = STRONG.some((r) => r.test(text)) || strongDont(text) || short || (habit && NORMATIVE.test(text)) ? "strong" : habit || isWeak(text) ? "weak" : null;
   // "should we always use pnpm?" asks; it doesn't decide.
   if (tier && QUESTION.test(text.trim())) tier = tier === "strong" ? "weak" : null;
   return tier;
