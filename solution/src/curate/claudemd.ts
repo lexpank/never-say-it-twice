@@ -1,0 +1,155 @@
+// The project's CLAUDE.md files: which ones, and the instruction lines in them (list items and prose sentences).
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { memoryPaths } from "../store/paths.ts";
+import { withLock } from "../store/lock.ts";
+import { atomicWrite } from "../store/store.ts";
+import { contextFor, scrub } from "../secrets/scrub.ts";
+
+export type Line = { file: string; line: number; text: string };
+
+const SKIP_DIRS = new Set(["node_modules", "dist", "build", "out", "vendor", "coverage", "target", "venv", "__pycache__"]);
+const MAX_FILES = 40;
+const MAX_LINES = 400; // the pair checks grow with the square of this
+
+/** CLAUDE.md and .claude/rules/*.md files are instructions; CLAUDE.local.md is personal and never matches. */
+export const isInstructionFile = (rel: string) => /(^|\/)CLAUDE\.md$/.test(rel) || /^\.claude\/rules\/.+\.md$/.test(rel);
+
+/** Project-relative paths of the instruction files, 3 folder levels deep, without the usual big folders. */
+export function findFiles(root: string): string[] {
+  const out: string[] = [];
+  let visited = 0;
+  const walk = (rel: string, depth: number) => {
+    if (visited++ > 1500) return;
+    let ents;
+    try {
+      ents = readdirSync(join(root, rel), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isFile() && e.name === "CLAUDE.md") out.push(r);
+      else if (e.isDirectory() && depth < 3 && !e.name.startsWith(".") && !SKIP_DIRS.has(e.name)) walk(r, depth + 1);
+    }
+  };
+  walk("", 0);
+  if (existsSync(join(root, ".claude", "CLAUDE.md"))) out.push(".claude/CLAUDE.md");
+  try {
+    for (const n of readdirSync(join(root, ".claude", "rules"))) if (n.endsWith(".md")) out.push(`.claude/rules/${n}`);
+  } catch {
+    /* no rules folder */
+  }
+  return out.sort().slice(0, MAX_FILES);
+}
+
+const clean = (s: string) =>
+  s
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__)(.+?)\1/g, "$2")
+    .replace(/\s+/g, " ")
+    .trim();
+const nWords = (s: string) => s.split(/\s+/).filter(Boolean).length;
+
+/** Instruction lines of one file. Skipped: headings, code fences, front matter, comments, tables, the work-log section. */
+export function parseLines(md: string, file = ""): Line[] {
+  const out: Line[] = [];
+  let fence = "";
+  let log = false; // inside <work-log>…</work-log>
+  let logLevel = 0; // inside a "Work log" heading's section
+  let comment = false;
+  let front = false;
+  md.split(/\r?\n/).forEach((raw, i) => {
+    const t = raw.trim();
+    if (i === 0 && t === "---") return void (front = true);
+    if (front) return void (front = t !== "---");
+    const f = /^(```|~~~)/.exec(t);
+    if (fence) return void (f && t.startsWith(fence) && (fence = ""));
+    if (f) return void (fence = f[1]!);
+    if (/<work-log>/.test(t)) return void (log = !/<\/work-log>/.test(t));
+    if (log) return void (log = !/<\/work-log>/.test(t));
+    if (comment) return void (comment = !t.includes("-->"));
+    if (t.startsWith("<!--")) return void (comment = !t.includes("-->"));
+    const h = /^(#{1,6})\s+(.*)$/.exec(t);
+    if (h) {
+      if (/work.?log/i.test(h[2]!)) logLevel = h[1]!.length;
+      else if (logLevel && h[1]!.length <= logLevel) logLevel = 0;
+      return;
+    }
+    if (logLevel || !t || t.startsWith("|") || t.startsWith(">") || /^([-*_]\s*){3,}$/.test(t)) return;
+    const li = /^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/.exec(t);
+    if (li) {
+      const text = clean(li[1]!);
+      if (nWords(text) >= 2) out.push({ file, line: i + 1, text });
+      return;
+    }
+    for (const s of t.split(/(?<=[.!?])\s+/)) {
+      const text = clean(s);
+      if (nWords(text) >= 3) out.push({ file, line: i + 1, text });
+    }
+  });
+  return out;
+}
+
+type Cache = { key?: string; lines?: Line[]; hintAt?: string };
+const cacheFile = (root: string) => join(memoryPaths(root).state, "curate.json");
+
+export function readCache(root: string): Cache {
+  try {
+    return JSON.parse(readFileSync(cacheFile(root), "utf8")) as Cache;
+  } catch {
+    return {};
+  }
+}
+
+/** Only where the project already has a memory folder: a plain project gets no files from a scan. */
+export function updateCache(root: string, fn: (c: Cache) => void): void {
+  const p = memoryPaths(root);
+  if (!existsSync(p.dir)) return;
+  try {
+    mkdirSync(p.state, { recursive: true });
+    withLock(
+      `${cacheFile(root)}.lock`,
+      () => {
+        const c = readCache(root);
+        fn(c);
+        atomicWrite(cacheFile(root), JSON.stringify(c));
+      },
+      800,
+    );
+  } catch {
+    /* a cache; the next scan redoes it */
+  }
+}
+
+/** All instruction lines (secrets scrubbed), cached by the files' mtimes in state/curate.json. */
+export function scan(root: string): { files: string[]; lines: Line[] } {
+  const files = findFiles(root);
+  const key = files
+    .map((f) => {
+      try {
+        return `${f}:${statSync(join(root, f)).mtimeMs}`;
+      } catch {
+        return `${f}:?`;
+      }
+    })
+    .join("|");
+  const c = readCache(root);
+  if (c.key === key && c.lines) return { files, lines: c.lines };
+  const ctx = contextFor(root);
+  const lines = files
+    .flatMap((f) => {
+      try {
+        return parseLines(readFileSync(join(root, f), "utf8"), f);
+      } catch {
+        return [];
+      }
+    })
+    .slice(0, MAX_LINES)
+    .map((l) => ({ ...l, text: scrub(l.text, ctx).text }));
+  updateCache(root, (x) => {
+    x.key = key;
+    x.lines = lines;
+  });
+  return { files, lines };
+}

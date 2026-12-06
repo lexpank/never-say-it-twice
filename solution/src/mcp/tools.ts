@@ -12,6 +12,7 @@ import { describeExpiry, describeScope } from "../recall/format.ts";
 import { anchorMissing, deriveAnchors, existingAnchors, fixedPrefix } from "../lifecycle/anchors.ts";
 import { branchTips, defaultBranch, hasGit, newG } from "../lifecycle/git.ts";
 import { staleBlock, sweep } from "../lifecycle/sweep.ts";
+import { conflictsSection, curate as curateReport } from "../curate/report.ts";
 
 export type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 export type Tool = {
@@ -245,6 +246,9 @@ const remember: Tool = {
     if (!saved.why) lines.push(`No reason recorded. If the user gives one, call update_rule with id ${saved.id} and why.`);
     if (res.value.replaced.length) lines.push(`Replaced: ${res.value.replaced.join(", ")}.`);
     if (res.value.unknown.length) lines.push(`Unknown ids, not replaced: ${res.value.unknown.join(", ")}.`);
+    // A merge into an existing rule is not new wording, so only a fresh rule is checked for collisions.
+    const clash = res.value.updated ? "" : conflictsSection(root, saved.text, res.rules.filter((r) => r.id !== saved.id));
+    if (clash) lines.push(clash);
     lines.push("Tell the user in one short line what you remembered.");
     return text(lines.join("\n"));
   },
@@ -408,6 +412,8 @@ const updateRule: Tool = {
     const lines = [`updated ${ruleLine(res.rules.find((r) => r.id === id)!)}`];
     if (missing.length) lines.push(`Not found, so not recorded: ${missing.join(", ")}.`);
     if (wasStale && !cleared) lines.push("Still flagged stale: none of the new paths exist. Give paths that exist, or status active to keep the rule as it is.");
+    const clash = textIn ? conflictsSection(root, textIn, res.rules.filter((r) => r.id !== id)) : "";
+    if (clash) lines.push(clash);
     return text(lines.join("\n"));
   },
 };
@@ -465,7 +471,14 @@ const checkRules: Tool = {
   },
 };
 
-export const TOOLS: Tool[] = [remember, updateRule, forget, listRules, checkRules];
+const curate: Tool = {
+  name: "curate",
+  description: "Check the project's CLAUDE.md files and memory for duplicate lines, contradictions, stale paths, lines that belong in scoped memory, temporary lines and rules that never come up. Returns numbered, exact proposed edits. Apply them one at a time so the user accepts each.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  handler: (_args, root) => text(curateReport(root)),
+};
+
+export const TOOLS: Tool[] = [remember, updateRule, forget, listRules, checkRules, curate];
 
 /** Run a tool, turning input mistakes into a readable error result. */
 export function runTool(tool: Tool, args: Record<string, unknown>, root: string): ToolResult {
