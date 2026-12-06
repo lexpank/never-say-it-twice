@@ -50,7 +50,7 @@ test("S9 T3 hooks: a CLAUDE.md line is counted, escalates to a stored block, the
   assert.match(npm().post!.json.systemMessage, /⚠ broke a rule.*\(1×\)/);
   assert.equal(existsSync(join(root, ".claude/memory/rules.json")), false);
   run("user-prompt-submit", { prompt: "again" });
-  assert.match(npm().post!.json.systemMessage, /⛔ now blocking.*\(broken 2×\)/);
+  assert.match(npm().post!.json.systemMessage, /⛔ now blocking: .*\(broken 2×; from CLAUDE\.md:1; if this reading is wrong: \/forget md_[0-9a-f]{8}\)/);
   const rules = load(root).rules;
   assert.equal(rules.length, 1);
   assert.match(rules[0]!.id, /^md_/);
@@ -59,6 +59,7 @@ test("S9 T3 hooks: a CLAUDE.md line is counted, escalates to a stored block, the
   const last = npm();
   assert.equal(last.pre.json.hookSpecificOutput.permissionDecision, "deny");
   assert.match(last.pre.json.hookSpecificOutput.permissionDecisionReason, /CLAUDE\.md:1/);
+  assert.match(last.pre.json.hookSpecificOutput.permissionDecisionReason, /\(from CLAUDE\.md:1\)$/);
 });
 
 test("S9 T3 a secret in a CLAUDE.md line never reaches rules.json", () => {

@@ -41,6 +41,9 @@ export function allowOnce(root: string, payload: HookPayload): void {
   audit(root, { event: "allow-once", rule: id, who: "user via claude", reason });
 }
 
+/** Where a CLAUDE.md line was read from ("CLAUDE.md:3"), for the user to check a rule they never made. */
+const origin = (r: Rule) => (r.id.startsWith("md_") ? /written in (\S+:\d+)/.exec(r.why ?? "")?.[1] : undefined);
+
 /** The working form of a lesson: a backticked command in its text that is not the forbidden one. */
 const worksAs = (r: Rule): string | undefined => [...r.text.matchAll(/`([^`]+)`/g)].map((m) => m[1]!).find((f) => !hits(r, { tool: "Bash", command: f }));
 
@@ -66,7 +69,7 @@ export function denyReason(root: string, payload: HookPayload, rules: Rule[], a:
     .map((r) => {
       const n = violationCount(stats[r.id]);
       const works = r.kind === "lesson" ? worksAs(r) : undefined;
-      return `Blocked by a project rule${n ? ` (broken ${n}× before)` : ""}: ${r.text.replace(/[.\s]+$/, "")}.${r.why ? ` why: ${r.why}` : ""}${works ? ` works: \`${works}\`` : ""} (${r.who}, ${r.when.slice(0, 10)}). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id ${r.id} and their reason.`;
+      return `Blocked by a project rule${n ? ` (broken ${n}× before)` : ""}: ${r.text.replace(/[.\s]+$/, "")}.${r.why ? ` why: ${r.why}` : ""}${works ? ` works: \`${works}\`` : ""} (${r.who}, ${r.when.slice(0, 10)}). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id ${r.id} and their reason.${origin(r) ? ` (from ${origin(r)})` : ""}`;
     })
     .join("\n");
   return { reason, passed: [] };
@@ -131,7 +134,8 @@ export function countBreaks(root: string, sid: string, broken: Rule[], action: s
       }
       if (changed) {
         audit(root, { event: "enforce-block", rule: r.id, violations: n });
-        lines.push(`⛔ now blocking: ${r.text} (broken ${n}×)`);
+        const from = origin(r);
+        lines.push(`⛔ now blocking: ${r.text} (broken ${n}×${from ? `; from ${from}; if this reading is wrong: /forget ${r.id}` : ""})`);
         continue;
       }
     }

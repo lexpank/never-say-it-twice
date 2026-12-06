@@ -2403,6 +2403,7 @@ function allowOnce(root, payload) {
   });
   audit(root, { event: "allow-once", rule: id, who: "user via claude", reason });
 }
+var origin = (r) => r.id.startsWith("md_") ? /written in (\S+:\d+)/.exec(r.why ?? "")?.[1] : void 0;
 var worksAs = (r) => [...r.text.matchAll(/`([^`]+)`/g)].map((m2) => m2[1]).find((f) => !hits(r, { tool: "Bash", command: f }));
 function denyReason(root, payload, rules, a) {
   const blocked = rules.filter((r) => r.enforce?.mode === "block" && isLive(r) && hits(r, a));
@@ -2423,7 +2424,7 @@ function denyReason(root, payload, rules, a) {
   const reason = denied.map((r) => {
     const n = violationCount(stats[r.id]);
     const works = r.kind === "lesson" ? worksAs(r) : void 0;
-    return `Blocked by a project rule${n ? ` (broken ${n}\xD7 before)` : ""}: ${r.text.replace(/[.\s]+$/, "")}.${r.why ? ` why: ${r.why}` : ""}${works ? ` works: \`${works}\`` : ""} (${r.who}, ${r.when.slice(0, 10)}). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id ${r.id} and their reason.`;
+    return `Blocked by a project rule${n ? ` (broken ${n}\xD7 before)` : ""}: ${r.text.replace(/[.\s]+$/, "")}.${r.why ? ` why: ${r.why}` : ""}${works ? ` works: \`${works}\`` : ""} (${r.who}, ${r.when.slice(0, 10)}). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id ${r.id} and their reason.${origin(r) ? ` (from ${origin(r)})` : ""}`;
   }).join("\n");
   return { reason, passed: [] };
 }
@@ -2476,7 +2477,8 @@ function countBreaks(root, sid, broken, action) {
       }
       if (changed) {
         audit(root, { event: "enforce-block", rule: r.id, violations: n });
-        lines.push(`\u26D4 now blocking: ${r.text} (broken ${n}\xD7)`);
+        const from = origin(r);
+        lines.push(`\u26D4 now blocking: ${r.text} (broken ${n}\xD7${from ? `; from ${from}; if this reading is wrong: /forget ${r.id}` : ""})`);
         continue;
       }
     }
