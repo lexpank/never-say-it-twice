@@ -2,6 +2,7 @@
 // It is per machine and short-lived, so it lives in the plugin's data folder, not in the project
 // (falls back to the project's ignored state/ folder when there is no plugin data folder).
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { withLock } from "../store/lock.ts";
 import { atomicWrite, ensureMemoryDir } from "../store/store.ts";
@@ -35,6 +36,8 @@ export type FailedCommand = {
   resolved?: boolean;
 };
 export type SessionState = {
+  /** Which project the session belongs to (a hash of its folder): the plugin's data folder is shared by all projects. */
+  project?: string;
   epoch: number;
   /** talk channel: agentKey -> ruleId -> epoch in which it was shown */
   surfaced: Record<string, Record<string, number>>;
@@ -71,6 +74,8 @@ function sessionsDir(root: string): string {
   return data ? join(data, "sessions") : join(memoryPaths(root).state, "sessions");
 }
 
+const projectId = (root: string) => createHash("sha1").update(root).digest("hex").slice(0, 12);
+
 function fileFor(root: string, sessionId: string): string {
   return join(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
 }
@@ -94,6 +99,7 @@ export function updateSession<T>(root: string, sessionId: string, fn: (s: Sessio
     `${file}.lock`,
     () => {
       const s = readSession(root, sessionId);
+      s.project = projectId(root);
       const value = fn(s);
       atomicWrite(file, JSON.stringify(scrubDeep(s, contextFor(root))));
       return value;
@@ -116,12 +122,18 @@ export function capNote(root: string, sessionId: string): string {
   }
 }
 
+/** This project's session files, newest first (sessions of other projects share the folder and are skipped). */
+function projectSessions(root: string, max = Infinity): Partial<SessionState>[] {
+  const dir = sessionsDir(root);
+  const id = projectId(root);
+  return readdirSync(dir).filter((n) => n.endsWith(".json")).map((n) => ({ n, t: statSync(join(dir, n)).mtimeMs })).sort((a, b) => b.t - a.t)
+    .map((f) => JSON.parse(readFileSync(join(dir, f.n), "utf8")) as Partial<SessionState>).filter((s) => s.project === id).slice(0, max);
+}
+
 /** The latest session's injected context and the average over the last 20 sessions that injected anything. */
 export function injectedStats(root: string): { latest: SessionState["injected"]; avg: number } | undefined {
   try {
-    const dir = sessionsDir(root);
-    const files = readdirSync(dir).filter((n) => n.endsWith(".json")).map((n) => ({ n, t: statSync(join(dir, n)).mtimeMs })).sort((a, b) => b.t - a.t).slice(0, 20);
-    const all = files.map((f) => ({ chars: 0, events: 0, ...(JSON.parse(readFileSync(join(dir, f.n), "utf8")) as Partial<SessionState>).injected }));
+    const all = projectSessions(root, 20).map((s) => ({ chars: 0, events: 0, ...s.injected }));
     const used = all.filter((x) => x.chars > 0);
     return used.length ? { latest: all[0]!, avg: used.reduce((n, x) => n + x.chars, 0) / used.length } : undefined;
   } catch {
@@ -129,12 +141,10 @@ export function injectedStats(root: string): { latest: SessionState["injected"];
   }
 }
 
-/** The Bash commands of the most recently used session (the MCP server does not know which session called it). */
+/** The Bash commands of this project's most recently used session (the MCP server does not know which session called it). */
 export function recentBash(root: string): string[] {
   try {
-    const dir = sessionsDir(root);
-    const [latest] = readdirSync(dir).filter((n) => n.endsWith(".json")).map((n) => ({ n, t: statSync(join(dir, n)).mtimeMs })).sort((a, b) => b.t - a.t);
-    return latest ? ((JSON.parse(readFileSync(join(dir, latest.n), "utf8")) as Partial<SessionState>).bash ?? []) : [];
+    return projectSessions(root, 1)[0]?.bash ?? [];
   } catch {
     return [];
   }

@@ -10,6 +10,8 @@ import { updateSession } from "../src/state/session.ts";
 import { TOOLS, runTool } from "../src/mcp/tools.ts";
 import { rule, tempProject } from "./helpers/project.ts";
 import { session } from "./helpers/session.ts";
+import { runHook } from "./helpers/run.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 
 const call = (name: string, args: Record<string, unknown>, root: string) => ({ text: runTool(TOOLS.find((t) => t.name === name)!, args, root).content[0]!.text });
 const add = (root: string, ...rs: ReturnType<typeof rule>[]) => mutate(root, (rules) => ({ rules: [...rules, ...rs], value: 0 }));
@@ -58,5 +60,24 @@ test("L2 cap: over the budget a rule with a forbidden form is still shown (so a 
   assert.match(cmd("npm i").pre.json.hookSpecificOutput.additionalContext, /Use pnpm/);
   turn();
   assert.match(cmd("npm i").post!.json.systemMessage, /⚠ broke a rule: Use pnpm/);
+  delete process.env.CLAUDE_PLUGIN_DATA;
+});
+
+test("L6 per project: the dry run and the budget footer ignore sessions of other projects sharing the data folder", () => {
+  const data = tmpDir("nsit-data-");
+  process.env.CLAUDE_PLUGIN_DATA = data;
+  const a = tempProject();
+  const b = tempProject();
+  const pre = (root: string, command: string) => runHook("pre-tool-use", { session_id: root === a ? "sa" : "sb", cwd: root, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } }, root, { CLAUDE_PLUGIN_DATA: data });
+  add(a, rule({ id: "r_a", text: "Always write tests", scope: { commands: ["\\bjest\\b"] } }));
+  add(b, rule({ id: "r_b", text: "Always write tests", scope: { commands: ["\\bjest\\b"] } }));
+  runHook("user-prompt-submit", { session_id: "sb", cwd: b, prompt: "go" }, b, { CLAUDE_PLUGIN_DATA: data });
+  pre(b, "npm i");
+  pre(a, "ls"); // project A's session is the newest file in the shared folder
+  assert.match(call("remember", { text: "Use pnpm, not npm", commands: ["\\bnpm\\b"] }, b).text, /would have matched: npm i/);
+  assert.doesNotMatch(call("remember", { text: "Use pnpm, not npm", commands: ["\\bnpm\\b"] }, a).text, /would have matched/);
+  runHook("pre-tool-use", { session_id: "sb", cwd: b, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "jest" } }, b, { CLAUDE_PLUGIN_DATA: data });
+  assert.match(call("list_rules", { view: "score" }, b).text, /Context used: this session ~0\.\dK \(1 reminder\)/);
+  assert.doesNotMatch(call("list_rules", { view: "score" }, a).text, /Context used/);
   delete process.env.CLAUDE_PLUGIN_DATA;
 });

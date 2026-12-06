@@ -295,6 +295,7 @@ function audit(root, entry) {
 
 // src/state/session.ts
 import { existsSync as existsSync4, mkdirSync as mkdirSync3, readdirSync as readdirSync2, readFileSync as readFileSync5, statSync as statSync4, unlinkSync as unlinkSync2 } from "node:fs";
+import { createHash } from "node:crypto";
 import { join as join4 } from "node:path";
 
 // src/store/lock.ts
@@ -616,6 +617,7 @@ function sessionsDir(root) {
   const data = process.env.CLAUDE_PLUGIN_DATA;
   return data ? join4(data, "sessions") : join4(memoryPaths(root).state, "sessions");
 }
+var projectId = (root) => createHash("sha1").update(root).digest("hex").slice(0, 12);
 function fileFor(root, sessionId) {
   return join4(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
 }
@@ -636,6 +638,7 @@ function updateSession(root, sessionId, fn) {
     `${file3}.lock`,
     () => {
       const s = readSession(root, sessionId);
+      s.project = projectId(root);
       const value = fn(s);
       atomicWrite(file3, JSON.stringify(scrubDeep(s, contextFor(root))));
       return value;
@@ -653,11 +656,14 @@ function capNote(root, sessionId) {
     return "";
   }
 }
+function projectSessions(root, max = Infinity) {
+  const dir = sessionsDir(root);
+  const id = projectId(root);
+  return readdirSync2(dir).filter((n) => n.endsWith(".json")).map((n) => ({ n, t: statSync4(join4(dir, n)).mtimeMs })).sort((a, b) => b.t - a.t).map((f) => JSON.parse(readFileSync5(join4(dir, f.n), "utf8"))).filter((s) => s.project === id).slice(0, max);
+}
 function injectedStats(root) {
   try {
-    const dir = sessionsDir(root);
-    const files = readdirSync2(dir).filter((n) => n.endsWith(".json")).map((n) => ({ n, t: statSync4(join4(dir, n)).mtimeMs })).sort((a, b) => b.t - a.t).slice(0, 20);
-    const all = files.map((f) => ({ chars: 0, events: 0, ...JSON.parse(readFileSync5(join4(dir, f.n), "utf8")).injected }));
+    const all = projectSessions(root, 20).map((s) => ({ chars: 0, events: 0, ...s.injected }));
     const used = all.filter((x) => x.chars > 0);
     return used.length ? { latest: all[0], avg: used.reduce((n, x) => n + x.chars, 0) / used.length } : void 0;
   } catch {
@@ -666,9 +672,7 @@ function injectedStats(root) {
 }
 function recentBash(root) {
   try {
-    const dir = sessionsDir(root);
-    const [latest] = readdirSync2(dir).filter((n) => n.endsWith(".json")).map((n) => ({ n, t: statSync4(join4(dir, n)).mtimeMs })).sort((a, b) => b.t - a.t);
-    return latest ? JSON.parse(readFileSync5(join4(dir, latest.n), "utf8")).bash ?? [] : [];
+    return projectSessions(root, 1)[0]?.bash ?? [];
   } catch {
     return [];
   }
@@ -940,7 +944,7 @@ function select(rules, s, opts = {}) {
 }
 
 // src/curate/report.ts
-import { createHash as createHash2 } from "node:crypto";
+import { createHash as createHash3 } from "node:crypto";
 import { existsSync as existsSync7, readFileSync as readFileSync9, statSync as statSync6 } from "node:fs";
 import { dirname as dirname3, join as join8 } from "node:path";
 
@@ -1033,7 +1037,7 @@ function compare(a, b) {
 
 // src/curate/claudemd.ts
 import { existsSync as existsSync5, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync6, statSync as statSync5 } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 import { dirname as dirname2, join as join5 } from "node:path";
 
 // .claude-plugin/plugin.json
@@ -1141,7 +1145,7 @@ function parseLines(md, file3 = "") {
 }
 var cacheFile = (root) => {
   const data = process.env.CLAUDE_PLUGIN_DATA;
-  return !data || existsSync5(memoryPaths(root).dir) ? join5(memoryPaths(root).state, "curate.json") : join5(data, `curate-${createHash("sha1").update(root).digest("hex").slice(0, 16)}.json`);
+  return !data || existsSync5(memoryPaths(root).dir) ? join5(memoryPaths(root).state, "curate.json") : join5(data, `curate-${createHash2("sha1").update(root).digest("hex").slice(0, 16)}.json`);
 };
 function readCache(root) {
   try {
@@ -1728,7 +1732,7 @@ function hint(root) {
   const con = mine.filter((p) => p.kind === "conflict");
   const parts = [[dup.length, "duplicate"], [con.length, "contradiction"], [a.stale.length, "stale line"]];
   const total = parts.reduce((n, [k]) => n + k, 0);
-  const key = total ? createHash2("sha1").update([...dup, ...con].map((p) => `${p.kind}|${p.a.text}|${p.b.text}`).concat(a.stale.map((s) => s.l.raw)).join("\n")).digest("hex").slice(0, 12) : "";
+  const key = total ? createHash3("sha1").update([...dup, ...con].map((p) => `${p.kind}|${p.a.text}|${p.b.text}`).concat(a.stale.map((s) => s.l.raw)).join("\n")).digest("hex").slice(0, 12) : "";
   if (key === (c.hintKey ?? "")) return "";
   updateCache(root, (x) => {
     x.hintKey = key;
@@ -1818,7 +1822,7 @@ var tool = (name) => `${TOOL_PREFIX}${name}`;
 var isOwnTool = (name) => typeof name === "string" && name.startsWith(TOOL_PREFIX);
 
 // src/enforce/mdrules.ts
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 import { statSync as statSync7 } from "node:fs";
 import { join as join9 } from "node:path";
 var PROGRAMS = "npm yarn pnpm bun npx pip pip3 pipenv poetry uv conda jest vitest mocha pytest docker podman docker-compose make cargo go gradle mvn".split(" ").filter((w) => w !== "go" && w !== "make");
@@ -1910,7 +1914,7 @@ function derive(root) {
     } catch {
     }
     rules.push({
-      id: "md_" + createHash3("sha1").update(l.file + text3).digest("hex").slice(0, 8),
+      id: "md_" + createHash4("sha1").update(l.file + text3).digest("hex").slice(0, 8),
       text: text3,
       why: `written in ${l.file}:${l.line}`,
       who: "user",
@@ -2378,7 +2382,7 @@ function snippet(prompt, max = 200) {
 }
 
 // src/learn/failure.ts
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 import { existsSync as existsSync9, mkdirSync as mkdirSync6, readFileSync as readFileSync11 } from "node:fs";
 import { join as join12 } from "node:path";
 
@@ -2512,7 +2516,7 @@ function cleanText(root, text3) {
 }
 var cleanCommand = (root, command) => squash(cleanText(root, command)).slice(0, 300);
 var normalise = (s) => s.replace(/"[^"]*"|'[^']*'|`[^`]*`/g, "Q").replace(/\S*\/\S*/g, "P").replace(/\b0x[0-9a-f]+\b|\b[0-9a-f]{7,}\b/gi, "H").replace(/\d+/g, "N").toLowerCase();
-var signature = (program, error) => "f_" + createHash4("sha1").update(`${program}
+var signature = (program, error) => "f_" + createHash5("sha1").update(`${program}
 ${normalise(error)}`).digest("hex").slice(0, 12);
 var MAX_SIGS = 200;
 var MAX_AGE_MS2 = 30 * 24 * 3600 * 1e3;
