@@ -127,7 +127,7 @@ function npmSession(extra: (root: string) => void = () => {}, md = "- Never use 
   return {
     root,
     count,
-    ask: (prompt: string) => run("user-prompt-submit", { prompt }),
+    ask: (prompt: string, extra: Record<string, unknown> = {}) => run("user-prompt-submit", { prompt, ...extra }),
     bash: (command: string) => {
       const e = { tool_use_id: `t${n++}`, tool_name: "Bash", tool_input: { command } };
       const pre = run("pre-tool-use", { hook_event_name: "PreToolUse", ...e });
@@ -206,7 +206,9 @@ test("S9.5 J1 an affirmation after a reminder is the user's say-so", () => {
   s.ask("go");
   s.bash("npm install");
   assert.equal(s.count(), 1);
-  s.ask("yes, go ahead");
+  const f = join(s.root, "t.jsonl");
+  writeFileSync(f, JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Go ahead anyway?" }] } }) + "\n");
+  s.ask("yes, go ahead", { transcript_path: f });
   s.bash("npm install");
   assert.equal(s.count(), 1);
 });
@@ -228,4 +230,21 @@ test("S9.5 J1 a rule already blocking stays denied after yes", () => {
   s.bash("npm install");
   s.ask("yes, go ahead");
   assert.equal(s.bash("npm install").json?.hookSpecificOutput?.permissionDecision, "deny");
+});
+
+test("S11 U8 hooks: yes after a question is not counted, yes after a statement is", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nsit-tr-"));
+  const say = (name: string, text: string) => {
+    const f = join(dir, name);
+    writeFileSync(f, JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } }) + "\n");
+    return { transcript_path: f };
+  };
+  for (const [text, counted] of [["Shall I go ahead anyway?", 1], ["Going ahead.", 2]] as const) {
+    const s = npmSession();
+    s.ask("go");
+    s.bash("npm install");
+    s.ask("yes, go ahead", say("t", text));
+    s.bash("npm install");
+    assert.equal(s.count(), counted, text);
+  }
 });

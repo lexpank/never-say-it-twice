@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mdRules } from "../src/enforce/mdrules.ts";
 import { hits } from "../src/enforce/match.ts";
@@ -76,4 +77,21 @@ test("S11 U5 a line never bans the program it recommends", () => {
   // the net drops a bare recommended program only: "pnpm dlx" is the forbidden form, so it stays
   assert.deepEqual(scope("Use pnpm. Never pnpm dlx"), [{ commands: ["(?<![\\w-])pnpm\\s+dlx(?![\\w-])"] }]);
   assert.ok(!bash("Use pnpm. Never pnpm dlx", "pnpm install"));
+});
+
+test("S11 U8 an affirmation exempts only after a question", async () => {
+  const { askedQuestion } = await import("../src/hooks/prompt.ts");
+  const dir = mkdtempSync(join(tmpdir(), "nsit-tr-"));
+  const transcript = (name: string, text: string, tail = "") => {
+    const f = join(dir, name);
+    const a = (t: unknown) => JSON.stringify({ type: "assistant", message: { content: t } });
+    writeFileSync(f, [a([{ type: "text", text }]), a([{ type: "tool_use", name: "Bash" }]), JSON.stringify({ type: "user" }), tail].join("\n"));
+    return f;
+  };
+  assert.equal(askedQuestion(transcript("q", "npm is banned here. Run it anyway?")), true);
+  assert.equal(askedQuestion(transcript("q2", "Run it anyway?\n(yes/no)")), true);
+  assert.equal(askedQuestion(transcript("s", "I ran npm install. Done.")), false);
+  assert.equal(askedQuestion(join(dir, "missing")), false);
+  assert.equal(askedQuestion(undefined), false);
+  assert.equal(askedQuestion(transcript("bad", "Ok?", "{not json")), true);
 });

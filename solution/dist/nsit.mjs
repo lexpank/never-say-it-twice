@@ -1819,6 +1819,9 @@ var sessionStart = (payload, root) => {
   return out;
 };
 
+// src/hooks/prompt.ts
+import { closeSync as closeSync3, fstatSync, openSync as openSync3, readSync } from "node:fs";
+
 // src/capture/phrases.ts
 var START = String.raw`(?:^|[.!?]\s+|\n\s*)`;
 var STRONG = [
@@ -2537,6 +2540,38 @@ function asked(prompt, rules) {
   }).map((r) => r.id);
 }
 var AFFIRM = /^\s*(yes|yep|yeah|y|ok(ay)?|sure|go ahead|do it|proceed|fine|please do|confirmed?)\b/i;
+function askedQuestion(file3) {
+  if (typeof file3 !== "string") return false;
+  try {
+    const fd = openSync3(file3, "r");
+    let tail;
+    try {
+      const size = fstatSync(fd).size;
+      const at2 = Math.max(0, size - 65536);
+      const buf = Buffer.alloc(size - at2);
+      readSync(fd, buf, 0, buf.length, at2);
+      tail = buf.toString("utf8");
+    } finally {
+      closeSync3(fd);
+    }
+    for (const line of tail.split("\n").reverse()) {
+      let e;
+      try {
+        e = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (e.type !== "assistant") continue;
+      const c = e.message?.content;
+      const text3 = typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n") : "";
+      if (!text3.trim()) continue;
+      const t = text3.trim();
+      return t.endsWith("?") || /\?[^\n]{0,40}(?:\n[^\n]{0,80})?$/.test(t.slice(-200));
+    }
+  } catch {
+  }
+  return false;
+}
 var NUDGE = `never-say-it-twice: if this message sets a lasting rule or decision, save it with ${tool("remember")} (narrowest scope; "until \u2026" goes in expires; include why). Also when you edit CLAUDE.md. Ignore if it only concerns this task.`;
 var userPromptSubmit = (payload, root) => {
   const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
@@ -2554,7 +2589,7 @@ var userPromptSubmit = (payload, root) => {
       broken = hit.map((r) => r.id);
       broke = hit.filter((r) => !last.broken.includes(r.id));
       askedIds = asked(prompt, all);
-      if (prompt.length < 80 && AFFIRM.test(prompt)) askedIds.push(...all.filter((r) => last.shown?.includes(r.id) && isLive(r) && r.enforce?.mode !== "block" && !askedIds.includes(r.id)).map((r) => r.id));
+      if (prompt.length < 80 && AFFIRM.test(prompt) && askedQuestion(payload.transcript_path)) askedIds.push(...all.filter((r) => last.shown?.includes(r.id) && isLive(r) && r.enforce?.mode !== "block" && !askedIds.includes(r.id)).map((r) => r.id));
     }
   } catch {
   }

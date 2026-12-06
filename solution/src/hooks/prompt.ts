@@ -1,4 +1,5 @@
 // UserPromptSubmit: notice decision-like messages (C4) and bring up rules the prompt talks about (C7).
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { context, type Handler } from "./io.ts";
 import { detect, snippet } from "../capture/phrases.ts";
 import { readSession, updateSession } from "../state/session.ts";
@@ -36,6 +37,41 @@ export function asked(prompt: string, rules: Rule[]): string[] {
 
 const AFFIRM = /^\s*(yes|yep|yeah|y|ok(ay)?|sure|go ahead|do it|proceed|fine|please do|confirmed?)\b/i;
 
+/** Did Claude's last message ask something? Reads the tail of the transcript; unsure (no file, no text, bad JSON) is "no". */
+export function askedQuestion(file: unknown): boolean {
+  if (typeof file !== "string") return false;
+  try {
+    const fd = openSync(file, "r");
+    let tail: string;
+    try {
+      const size = fstatSync(fd).size;
+      const at = Math.max(0, size - 65536);
+      const buf = Buffer.alloc(size - at);
+      readSync(fd, buf, 0, buf.length, at);
+      tail = buf.toString("utf8");
+    } finally {
+      closeSync(fd);
+    }
+    for (const line of tail.split("\n").reverse()) {
+      let e: { type?: string; message?: { content?: unknown } };
+      try {
+        e = JSON.parse(line);
+      } catch {
+        continue; // blank, or the line the 64 KB cut in half
+      }
+      if (e.type !== "assistant") continue;
+      const c = e.message?.content;
+      const text = typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n") : "";
+      if (!text.trim()) continue; // a tool call only: look further back
+      const t = text.trim();
+      return t.endsWith("?") || /\?[^\n]{0,40}(?:\n[^\n]{0,80})?$/.test(t.slice(-200));
+    }
+  } catch {
+    /* unreadable: no exemption */
+  }
+  return false;
+}
+
 export const NUDGE = `never-say-it-twice: if this message sets a lasting rule or decision, save it with ${tool("remember")} (narrowest scope; "until …" goes in expires; include why). Also when you edit CLAUDE.md. Ignore if it only concerns this task.`;
 
 export const userPromptSubmit: Handler = (payload, root) => {
@@ -55,8 +91,8 @@ export const userPromptSubmit: Handler = (payload, root) => {
       broken = hit.map((r) => r.id);
       broke = hit.filter((r) => !last.broken.includes(r.id));
       askedIds = asked(prompt, all);
-      // "yes, go ahead" answers a reminder Claude just raised: those rules' actions are the user's say-so (a blocking rule still needs allow_once)
-      if (prompt.length < 80 && AFFIRM.test(prompt)) askedIds.push(...all.filter((r) => last.shown?.includes(r.id) && isLive(r) && r.enforce?.mode !== "block" && !askedIds.includes(r.id)).map((r) => r.id));
+      // "yes, go ahead" answers a question Claude just asked (the reminder it raised): those rules' actions are the user's say-so (a blocking rule still needs allow_once)
+      if (prompt.length < 80 && AFFIRM.test(prompt) && askedQuestion(payload.transcript_path)) askedIds.push(...all.filter((r) => last.shown?.includes(r.id) && isLive(r) && r.enforce?.mode !== "block" && !askedIds.includes(r.id)).map((r) => r.id));
     }
   } catch {
     /* no correction counted */
