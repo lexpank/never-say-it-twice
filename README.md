@@ -11,7 +11,7 @@ A Claude Code plugin that gives a project a memory. It keeps what you agree in p
 | Apply a rule only where it belongs | Each rule has a scope: `paths` globs, `tools`, `commands` regexes, `topics`. A PreToolUse hook surfaces it when Claude touches a matching file or runs a matching command, and the prompt hook when you mention its topic. Unscoped rules go in the briefing. | The rule text appears as context only at that moment; elsewhere nothing. |
 | Learn from what went wrong | When a Bash command fails and a similar one then works, the hook hands Claude the pair. Claude judges it and saves a `lesson` (`who: failure`) naming the command that works. | A lesson rule such as "`npm test` fails here; use `npm run test:unit`", shown before that command runs next time. |
 | Keep the instructions clean | When a new rule overlaps a `CLAUDE.md` line or an older rule, the `remember` reply names it. Claude edits that line through its own `Edit` (you approve it), or retires the old rule. `/tidy` lists duplicates, contradictions, stale paths and temporary lines. | `CLAUDE.md:12 "use npm" may contradict the new rule r_ab12cd34. Check with the user, then replace that line (Edit).` |
-| Stop a rule being broken again | Each time Claude does what a rule forbids after the rule was shown, the violation is counted; so is a user correction ("I told you not to use npm") right after such an action, unless that action was already counted. Actions the user asked for in the same prompt ("just run npm install") are not counted, nor are those after a reminder the user answers with "yes, go ahead", and after a correction the undo is not counted either. The first break reminds louder; the second turns the rule into a block. A user rule worded absolutely ("never ever", "under no circumstances") with a derivable forbidden form starts at block. `CLAUDE.md` lines such as "never use npm" are enforced the same way, with no `remember` call: they become stored rules only when they escalate. | `⚠ broke a rule: use pnpm, not npm (1×)`, then `⛔ now blocking: use pnpm, not npm (broken 2×)`. A blocked call is denied with: `Blocked by a project rule (broken 2× before): use pnpm, not npm. why: … (user, 2026-12-06). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id …` |
+| Stop a rule being broken again | Counts each time Claude does what a rule forbids after the rule was shown; the second break turns the rule into a block. `CLAUDE.md` lines are enforced the same way, with no `remember` call (see "What counts as a break"). | `⚠ broke a rule: use pnpm, not npm (1×)`, then `⛔ now blocking: use pnpm, not npm (broken 2×)`. A blocked call is denied with: `Blocked by a project rule (broken 2× before): use pnpm, not npm. why: … (user, 2026-12-06). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id …` |
 
 ## Install
 
@@ -132,10 +132,20 @@ Values: `true/false`, `auto/ask`, `1/0`, `yes/no`, `on/off`. `NSIT_NODE` points 
 - Capture is phrase-based and heuristic. A decision stated in an unusual way may be missed; the `Stop` hook gives one second chance, and `/remember` always works.
 - Block matching reads shell commands with a small reader (quotes, heredocs, redirects, `&&`, `;`, `|`, `$( )`). Variables, aliases, `cd`, `sh -c "…"` and scripts are missed. Only the forbidden form is derived from a rule, so false denials are rare but a determined workaround gets through.
 - A `CLAUDE.md` line is enforced only when a forbidden form can be derived from it (a known tool such as npm or pnpm, a backticked command, or an edit clause naming a path); "always do X" lines are left to Claude. A user correction counts only right after an action that hit a rule and was not already counted; an action the prompt itself asks for is never a break (unless the rule is already blocking: then `allow_once` is the way).
+- A plain `git push` while on main is not caught: the command alone does not tell. `git push origin main` is.
 - Failure-to-lesson pairing has no real shell parser (no subshells, only `sudo -u/-g` flags). Claude still judges each candidate.
 - Squash and rebase merges are detected by comparing the branch's files with the default branch. If main later edits those same files, the merge is hidden and the rule stays active until the next sweep or `update_rule`.
 - Anchors support two levels (`package.json#scripts.test:unit`) and file paths.
 - `/tidy` and the conflict check compare words, not meaning, so Claude asks you before editing a line it flags.
+
+### What counts as a break
+
+- A break is counted only after the rule was shown to Claude, and at most once per rule per turn.
+- Not counted: an action the prompt itself asks for; "yes" to a question Claude asked; the undo after a user correction.
+- The 2nd break blocks the rule; an absolutely worded rule ("never ever") blocks at once.
+- `CLAUDE.md` lines count too. A line is read as a forbidden form only when that is clear: a known tool (`use pnpm, not npm` bans `npm`, and `npm run build` only that form), a backticked command, an edit or commit clause naming a path, or a template for four rules (push to main, force push, `sudo`, committing `.env`). A line never bans the tool it says to use.
+- A blocking `CLAUDE.md` rule says which line it came from.
+- `/forget <id>` retires a rule that was read wrongly.
 
 ## Development
 
