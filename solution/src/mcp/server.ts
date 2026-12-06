@@ -1,0 +1,63 @@
+// A minimal MCP server over stdio: newline-delimited JSON-RPC 2.0. No SDK; four methods are all we need.
+import { createInterface } from "node:readline";
+import { TOOLS, text, type Tool } from "./tools.ts";
+import { projectRoot } from "../store/paths.ts";
+import { audit } from "../util/log.ts";
+
+const PROTOCOL = "2025-06-18";
+const SERVER_INFO = { name: "never-say-it-twice", version: "0.1.0" };
+
+type Req = { jsonrpc: "2.0"; id?: number | string | null; method: string; params?: Record<string, unknown> };
+type Res = { jsonrpc: "2.0"; id: number | string | null; result?: unknown; error?: { code: number; message: string } };
+
+export function dispatch(req: Req, root: string, tools: Tool[] = TOOLS): Res | null {
+  const id = req.id ?? null;
+  const isNotification = req.id === undefined;
+  const ok = (result: unknown): Res => ({ jsonrpc: "2.0", id, result });
+  const fail = (code: number, message: string): Res => ({ jsonrpc: "2.0", id, error: { code, message } });
+
+  switch (req.method) {
+    case "initialize": {
+      const asked = typeof req.params?.protocolVersion === "string" ? req.params.protocolVersion : PROTOCOL;
+      return ok({ protocolVersion: asked, capabilities: { tools: {} }, serverInfo: SERVER_INFO });
+    }
+    case "notifications/initialized":
+    case "notifications/cancelled":
+      return null;
+    case "ping":
+      return ok({});
+    case "tools/list":
+      return ok({ tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+    case "tools/call": {
+      const name = req.params?.name;
+      const tool = tools.find((t) => t.name === name);
+      if (!tool) return fail(-32602, `unknown tool: ${String(name)}`);
+      const args = (req.params?.arguments ?? {}) as Record<string, unknown>;
+      try {
+        return ok(tool.handler(args, root));
+      } catch (e) {
+        const msg = String((e as Error)?.message ?? e).slice(0, 300);
+        audit(root, { event: "tool-error", tool: tool.name, error: msg });
+        return ok(text(`${tool.name} failed: ${msg}`, true));
+      }
+    }
+    default:
+      return isNotification ? null : fail(-32601, `method not found: ${req.method}`);
+  }
+}
+
+export function serve(): void {
+  const root = projectRoot();
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on("line", (line) => {
+    if (!line.trim()) return;
+    let res: Res | null;
+    try {
+      res = dispatch(JSON.parse(line) as Req, root);
+    } catch {
+      res = { jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } };
+    }
+    if (res) process.stdout.write(JSON.stringify(res) + "\n");
+  });
+  rl.on("close", () => process.exit(0));
+}

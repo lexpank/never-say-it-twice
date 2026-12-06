@@ -1,0 +1,12 @@
+{
+  "description": "never-say-it-twice: project memory hooks",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/scripts/run.sh", "args": ["hook", "session-start"], "timeout": 10 }
+        ]
+      }
+    ]
+  }
+}
