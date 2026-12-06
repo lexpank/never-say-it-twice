@@ -19,7 +19,6 @@ export function rule(over: Partial<Rule> = {}): Rule {
     kind: "decision",
     scope: {},
     status: "active",
-    stats: { surfaced: 0 },
     ...over,
   };
 }

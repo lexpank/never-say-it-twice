@@ -14,7 +14,6 @@ mutate(root, (rules) => ({
       kind: "decision",
       scope: {},
       status: "active",
-      stats: { surfaced: 0 },
     },
   ],
   value: null,

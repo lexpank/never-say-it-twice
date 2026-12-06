@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MARK, scrub, scrubDeep, mostlySecret, readEnvValues } from "../src/secrets/scrub.ts";
-import { fakeSecrets, fakePrivateKey, shapelessSecret } from "./helpers/fake-secrets.ts";
+import { MARK, scrub, scrubDeep, mostlySecret, readEnvValues, wordy } from "../src/secrets/scrub.ts";
+import { fakeSecrets, fakePrivateKey, shapelessSecret, secretForms } from "./helpers/fake-secrets.ts";
 
 const wrappers: [string, (s: string) => string][] = [
   ["prose", (s) => `Use the key ${s} when calling the API.`],
@@ -23,7 +23,40 @@ for (const { kind, value } of fakeSecrets()) {
       assert.ok(r.redactions.length > 0);
     });
   }
+  // The shape detectors must work on their own, not only because the entropy detector also fires.
+  if (kind !== "random high-entropy") {
+    test(`removes ${kind} with the entropy detector off`, () => {
+      const r = scrub(`token in prose ${value} here`, { envValues: [], noEntropy: true });
+      assert.ok(!r.text.includes(value), r.text);
+    });
+  }
 }
+
+for (const { form, value } of secretForms()) {
+  test(`removes the secret in: ${form.replace(value, "<secret>")}`, () => {
+    const r = scrub(form);
+    assert.ok(!r.text.includes(value), r.text);
+  });
+}
+
+test("secret-named environment variables are treated as secrets", () => {
+  const v = shapelessSecret();
+  const values = readEnvValues(undefined, { MY_SERVICE_API_KEY: v, GITHUB_TOKEN: "short", SSH_AUTH_SOCK: "/run/user/1000/agent.sock", HOME: "/home/x" });
+  assert.deepEqual(values, [v]);
+});
+
+test("scrub is idempotent on everything in the corpus", () => {
+  const inputs = [
+    ...fakeSecrets().flatMap(({ value }) => wrappers.map(([, w]) => w(value))),
+    ...secretForms().map((f) => f.form),
+    "password: hunter2xyz, then token=abc12 and Password: X9",
+    fakePrivateKey(),
+  ];
+  for (const x of inputs) {
+    const once = scrub(x).text;
+    assert.equal(scrub(once).text, once, x);
+  }
+});
 
 test("removes a private key block", () => {
   const key = fakePrivateKey();
@@ -34,7 +67,7 @@ test("removes a private key block", () => {
 
 test("removes URL credentials but keeps scheme and host", () => {
   const r = scrub(["postgres://admin:", "hunter2hunter2", "@db.internal:5432/app"].join(""));
-  assert.equal(r.text, `postgres://${MARK}@db.internal:5432/app`);
+  assert.equal(r.text, ["postgres://admin:", MARK, "@db.internal:5432/app"].join(""));
 });
 
 test("removes bearer tokens", () => {
@@ -69,7 +102,7 @@ test("project env values are removed wherever they appear", () => {
     `# comment\nexport DB_PASS="${secret}"\nDEBUG=true\nPORT=3000\nNODE_ENV=production\nSHORT=abc\n`,
   );
   writeFileSync(join(dir, ".env.example"), "EXAMPLE_ONLY=example-value-not-secret\n");
-  const values = readEnvValues(dir);
+  const values = readEnvValues(dir, {});
   assert.deepEqual(values, [secret]);
   const r = scrub(`connect with ${secret} as the password`, { envValues: values });
   assert.equal(r.text, `connect with ${MARK} as the password`);
@@ -77,6 +110,19 @@ test("project env values are removed wherever they appear", () => {
 
 test("ordinary text survives untouched", () => {
   for (const s of [
+    "src/legacy/OldCheckoutV1Component.jsx is dead code",
+    "migrations/20240115_add_users_table.sql must not be edited",
+    "/Users/alice/work/acme-web/src/AppRouter.tsx",
+    "@company/design-system-components-v2/buttons/PrimaryButton",
+    "s3://analytics-bucket/raw/events/2024/01/events-part-00001.parquet",
+    "useGetUserProfileQueryV2WithPagination3 returns stale data",
+    "token: refresh",
+    "pwd: always run from the repo root",
+    "fetch(url, { credentials: 'include' })",
+    "const token = getToken();",
+    "read the key from config.apiKey",
+    "a 40-char sha: 3f786850e387550fdab836ed7e6dc881de23001b",
+    "integrity sha512-9xNnGHsBpqWLvZcEwRkqfQ2LmCEOVuEQ6CFiMkoPkfNPD9MZYHMsgdKWUk5w6Ps8zJyWs3tcWGZ8MB0dhXKJ0g==",
     "Don't touch src/pages/checkout until the redesign PR is merged",
     "Run tests with `npm run test:unit -- --runInBand` because jest workers hang in CI",
     "commit 3f786850e387550fdab836ed7e6dc881de23001b fixed the migration",
@@ -100,7 +146,12 @@ test("scrubDeep walks objects and arrays", () => {
 test("mostlySecret flags notes that are mostly holes", () => {
   const [gh] = fakeSecrets();
   const orig = gh!.value;
-  assert.equal(mostlySecret(orig, scrub(orig).text), true);
+  assert.equal(mostlySecret(scrub(orig).text), true);
   const note = `Use the staging key, ask ops for it: ${orig}`;
-  assert.equal(mostlySecret(note, scrub(note).text), false);
+  assert.equal(mostlySecret(scrub(note).text), false);
+});
+
+test("wordy tells identifiers from random strings", () => {
+  for (const w of ["OldCheckoutV1Component", "checkout-summary-panel-container", "test_user_authentication_flow_v3"]) assert.equal(wordy(w), true, w);
+  for (const r of fakeSecrets().filter((f) => f.kind === "random high-entropy")) assert.equal(wordy(r.value), false);
 });

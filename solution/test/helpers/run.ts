@@ -40,6 +40,7 @@ export function runHook(event: string, payload: unknown, project: string, extraE
 export function mcpClient(project: string) {
   const child = spawn(RUN_SH, ["mcp"], { env: pluginEnv(project), stdio: ["pipe", "pipe", "pipe"] });
   let buf = "";
+  const received: any[] = [];
   const waiting = new Map<number, (v: any) => void>();
   child.stdout.on("data", (d) => {
     buf += d;
@@ -49,12 +50,14 @@ export function mcpClient(project: string) {
       buf = buf.slice(i + 1);
       if (!line.trim()) continue;
       const msg = JSON.parse(line);
+      received.push(msg);
       waiting.get(msg.id)?.(msg);
       waiting.delete(msg.id);
     }
   });
   let next = 1;
   return {
+    received,
     request(method: string, params?: unknown): Promise<any> {
       const id = next++;
       child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");

@@ -19,10 +19,11 @@ export type Expiry =
   | { type: "until-file-gone"; path: string }
   | { type: "manual" };
 
+// Per-use counters (how often a rule was surfaced or broken) are NOT part of a rule: they live in the
+// gitignored state/ folder, so rules.json only changes when the knowledge changes.
 export type Enforce = {
   match: { tool?: string; path?: string; command?: string };
   mode: "remind" | "block";
-  violations: number;
 };
 
 export type Rule = {
@@ -40,7 +41,6 @@ export type Rule = {
   status: Status;
   supersedes?: string[];
   supersededBy?: string;
-  stats: { surfaced: number; lastSurfaced?: string };
 };
 
 export type StoreFile = { version: number; rules: Rule[] };
@@ -73,24 +73,43 @@ export function ruleProblem(r: unknown): string | null {
   if (!optStrArr(r.anchors) || !optStrArr(r.supersedes)) return "bad anchors/supersedes";
   if (r.enforce !== undefined) {
     const e = r.enforce;
-    if (!isObj(e) || !isObj(e.match) || (e.mode !== "remind" && e.mode !== "block") || typeof e.violations !== "number")
-      return "bad enforce";
+    if (!isObj(e) || !isObj(e.match) || (e.mode !== "remind" && e.mode !== "block")) return "bad enforce";
   }
-  if (!isObj(r.stats) || typeof r.stats.surfaced !== "number") return "bad stats";
   return null;
 }
 
-/** Fill in fields a hand-written rule may leave out, so people can add rules by hand. */
-export function normalize(r: unknown): unknown {
+/**
+ * Fill in what a hand-written rule may leave out, so a person can add `{ "text": "…" }` by hand.
+ * The id is derived from the text, so it stays the same across reads until the next write saves it.
+ * Counters from older files (stats, enforce.violations) are dropped: they live in state/ now.
+ */
+export function normalize(r: unknown, fallbackWhen: string): unknown {
   if (!isObj(r)) return r;
-  return {
-    who: "user",
-    kind: "decision",
-    status: "active",
-    scope: {},
-    ...r,
-    stats: isObj(r.stats) ? r.stats : { surfaced: 0 },
-  };
+  const { stats: _stats, ...rest } = r;
+  const out: Record<string, unknown> = { who: "user", kind: "decision", status: "active", scope: {}, ...rest };
+  if (!isStr(out.id) || !out.id) out.id = isStr(r.text) ? textId(r.text) : out.id;
+  if (!isStr(out.when) || !out.when) out.when = fallbackWhen;
+  if (isObj(out.enforce)) {
+    const { violations: _v, ...enf } = out.enforce;
+    out.enforce = enf;
+  }
+  return out;
+}
+
+const B32 = "abcdefghijkmnpqrstuvwxyz23456789";
+export function textId(text: string): string {
+  // FNV-1a, two rounds: a stable short id for hand-written rules. Not security-relevant.
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ c, 0x811c9dc5) >>> 0;
+  }
+  let s = "r_";
+  for (let i = 0; i < 4; i++) s += B32[(h1 >>> (i * 5)) & 31];
+  for (let i = 0; i < 4; i++) s += B32[(h2 >>> (i * 5)) & 31];
+  return s;
 }
 
 export function sortRules(rules: Rule[]): Rule[] {

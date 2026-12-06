@@ -1,46 +1,84 @@
 // Secret scrubber. Every string that reaches a file this plugin keeps goes through scrub() first.
 // A secret is replaced with MARK; the original value is never logged, hashed or returned.
-import { readdirSync, readFileSync } from "node:fs";
+// scrub() is idempotent: scrub(scrub(x)) === scrub(x), because the store re-scrubs on every write.
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 export const MARK = "[secret removed]";
 
 export type Redaction = { kind: string };
 export type ScrubResult = { text: string; redactions: Redaction[] };
-export type ScrubContext = { envValues: string[] };
+export type ScrubContext = {
+  /** Literal values known to be secret: from the project's .env files and secret-named environment variables. */
+  envValues: string[];
+  /** Turn the high-entropy detector off (tests use this to check the other detectors alone). */
+  noEntropy?: boolean;
+};
 
-type Detector = { kind: string; re: RegExp };
+type Detector = { kind: string; re: RegExp; keep?: number };
 
-// 1. Known token shapes. A superset of the hackathon ./check regex.
+// 1. Known token shapes, plus credentials inside commands and URLs. A superset of the hackathon ./check regex.
+// `keep` = number of leading capture groups to keep (e.g. the "-u user:" part); the rest becomes MARK.
 const SHAPES: Detector[] = [
   { kind: "private key", re: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g },
   { kind: "anthropic/openai key", re: /\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{20,}/g },
   { kind: "github token", re: /\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{30,}\b/g },
   { kind: "github token", re: /\bgithub_pat_[A-Za-z0-9_]{30,}/g },
+  { kind: "gitlab token", re: /\bglpat-[A-Za-z0-9_-]{20,}/g },
   { kind: "npm token", re: /\bnpm_[A-Za-z0-9]{30,}\b/g },
   { kind: "aws key id", re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
   { kind: "slack token", re: /\bxox[abprs]-[A-Za-z0-9-]{10,}/g },
   { kind: "stripe key", re: /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g },
+  { kind: "twilio key", re: /\bSK[0-9a-fA-F]{32}\b/g },
   { kind: "google api key", re: /\bAIza[0-9A-Za-z_-]{35}\b/g },
   { kind: "jwt", re: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
-  // URL with a user and password before the host: keep the scheme and host, drop the credentials
-  { kind: "url credentials", re: /\b([a-z][a-z0-9+.-]*:\/\/)[^/\s:@]+:[^/\s@]+@/gi },
-  { kind: "bearer token", re: /\b[Bb]earer\s+[A-Za-z0-9._~+/-]{20,}=*/g },
-  { kind: "basic auth", re: /\b[Bb]asic\s+[A-Za-z0-9+/]{16,}={0,2}/g },
+  // A URL with a password before the host (the user part may be empty): keep scheme and host.
+  { kind: "url credentials", re: /\b([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:)(?!\[secret)[^/\s@]+(?=@)/gi, keep: 1 },
+  // Authorization headers: keep the header name and scheme word.
+  {
+    kind: "authorization header",
+    re: /\b(Authorization\s*[:=]\s*["']?(?:Bearer\s+|Basic\s+|Token\s+|token\s+|Digest\s+)?)(?!\[secret)[A-Za-z0-9._~+/=-]{8,}/g,
+    keep: 1,
+  },
+  {
+    kind: "bearer token",
+    re: /\b([Bb]earer\s+)(?!\[secret)(?:[A-Za-z0-9._~+/-]{20,}|(?=[A-Za-z._~+/-]*\d)[A-Za-z0-9._~+/-]{12,})=*/g,
+    keep: 1,
+  },
+  // curl -u user:pass / --user user:pass / sshpass -p pass / mysql -ppass / --password=pass
+  { kind: "command credentials", re: /(\s(?:-u|--user)\s+["']?[^\s:"']+:)(?!\[secret)[^\s"']+/g, keep: 1 },
+  { kind: "command credentials", re: /(\bsshpass\s+-p\s*)(?!\[secret)\S+/g, keep: 1 },
+  { kind: "command credentials", re: /(\b(?:mysql|mysqldump|mariadb)\b[^\n]*?\s-p)(?!\[secret)[^\s-]\S*/g, keep: 1 },
+  { kind: "command credentials", re: /(--(?:password|passwd|token|api-key|secret)[= ]\s*["']?)(?!\[secret)[^\s"']{4,}/gi, keep: 1 },
 ];
 
 // 2. Assignments whose name sounds secret: keep the name, drop the value.
-const SECRET_NAME =
-  "(?:[A-Za-z0-9_.-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|auth[_-]?key|credentials?))";
+// The keyword may sit anywhere in the name: SECRET_KEY, DB_PASS, DB_PASSWORD_PROD, secret_key_base.
+const SECRET_WORD =
+  "(?:password|passwd|passphrase|passcode|pass(?![a-z])|pwd(?![a-z])|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|auth[_-]?key|credentials?|signing[_-]?key)";
 const ASSIGNMENT = new RegExp(
-  `(${SECRET_NAME}["']?\\s*(?::|=|=>)\\s*)(?:"([^"\\n]{4,})"|'([^'\\n]{4,})'|([^\\s"',;}{)\\]<]{4,}))`,
+  `(\\b[A-Za-z0-9_.-]*?${SECRET_WORD}[A-Za-z0-9_.-]*["']?\\s*(?::|=|=>|:=)\\s*)(?:"([^"\\n]*)"|'([^'\\n]*)'|([^\\s"',;}{)\\]\\[<(]+))`,
   "gi",
 );
-// Values that are clearly not secrets even next to a secret-sounding name.
-const HARMLESS_VALUE = /^(?:true|false|null|none|undefined|required|optional|string|number|boolean|<[^>]*>|\$\{?[A-Z_][A-Z0-9_]*\}?|process\.env\.[A-Z_][A-Z0-9_]*|os\.environ.*|env\(.*|\[secret removed\]|\*+|x+|\.\.\.)$/i;
+// "the db password is hunter2!" / "token was abc123def"
+const PROSE = new RegExp(`(\\b${SECRET_WORD}\\s+(?:is|was)\\s+)(["']?)(?!\\[secret)([^\\s"',;\\[]{6,})\\2`, "gi");
 
-// 4. High-entropy runs.
-const LONG_RUN = /[A-Za-z0-9+/_=-]{32,}/g;
+// Values that are clearly not secrets even next to a secret-sounding name.
+const HARMLESS_VALUE =
+  /^(?:true|false|null|nil|none|undefined|required|optional|string|number|boolean|empty|redacted|changeme|example|placeholder|<[^>]*>|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|process\.env\.[A-Za-z_][A-Za-z0-9_]*|os\.environ.*|env\(.*|\*+|x+|\.\.\.)$/i;
+
+/** Does this value, found next to a secret-sounding name, look like an actual secret? */
+function secretValue(value: string, quoted: boolean, after: string): boolean {
+  if (value.length < 4 || value.includes(MARK) || HARMLESS_VALUE.test(value)) return false;
+  if (after.startsWith("(")) return false; // token = getToken()
+  if (/^[A-Za-z_]+(?:\.[A-Za-z_]+)+$/.test(value)) return false; // config.token, settings.db.password
+  if (/[^A-Za-z]/.test(value)) return true; // has a digit or symbol
+  // Letters only: a short word is prose ("token: refresh", "credentials: 'include'"); a long run is a password.
+  return quoted ? value.length >= 8 : value.length >= 16;
+}
+
+// 4. High-entropy runs, judged segment by segment so paths and identifiers survive.
+const LONG_RUN = /[A-Za-z0-9+/_=.-]{32,}/g;
 
 function entropy(s: string): number {
   const counts = new Map<string, number>();
@@ -53,108 +91,192 @@ function entropy(s: string): number {
   return h;
 }
 
-function looksLikeSecretRun(run: string): boolean {
-  if (/^[0-9a-f]{40}$/i.test(run) || /^[0-9a-f]{64}$/i.test(run)) return false; // git SHA-1 / SHA-256
-  if (/^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i.test(run)) return false; // UUID
-  if (/^[A-Za-z]+(?:[-_][A-Za-z]+)+$/.test(run)) return false; // kebab/snake words: some-long-file-name
-  if (/^[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*$/.test(run) && !/[0-9]/.test(run)) return false; // no digits at all
-  const classes = [/[a-z]/, /[A-Z]/, /[0-9]/].filter((r) => r.test(run)).length;
-  if (classes < 2) return false;
-  return entropy(run) > 4.0;
+/** camelCase / snake_case / kebab-case identifiers and file names: made of real-looking words. */
+export function wordy(seg: string): boolean {
+  const ps = seg
+    .split(/[_\-.]+|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])/)
+    .filter(Boolean);
+  if (ps.length === 0) return true;
+  let good = 0;
+  let total = 0;
+  for (const p of ps) {
+    total += p.length;
+    if ((/^[A-Za-z]{3,}$/.test(p) && /[aeiouy]/i.test(p)) || /^\d+$/.test(p)) good += p.length;
+  }
+  return total / ps.length >= 3.5 && good / total >= 0.8;
 }
 
-// 3. Literal values from the project's .env files.
-const HARMLESS_ENV = /^(?:true|false|yes|no|on|off|null|none|development|production|staging|test|debug|info|warn|error|localhost|127\.0\.0\.1|0\.0\.0\.0)$/i;
+const HASH_CONTEXT = /(?:commit|sha|revision|rev|hash|checksum|digest|md5|integrity|etag|object\s*id|merge)\W{0,3}(?:\w+\W{1,3}){0,2}$/i;
+const KEY_CONTEXT = /(?:key|token|secret|passw|pwd|auth|credential|signature|bearer|api)\w*\W{0,3}(?:\w+\W{1,3}){0,2}$/i;
 
-export function readEnvValues(projectRoot: string | undefined): string[] {
-  if (!projectRoot) return [];
-  let names: string[];
-  try {
-    names = readdirSync(projectRoot);
-  } catch {
-    return [];
+function secretRun(run: string, before: string): boolean {
+  if (/sha(?:1|256|384|512)-$/i.test(before) || /^sha(?:1|256|384|512)-/i.test(run)) return false; // integrity hashes
+  const hex = run.replace(/^0x/, "");
+  if (/^[0-9a-f]+$/i.test(hex)) {
+    if (KEY_CONTEXT.test(before)) return true;
+    if (HASH_CONTEXT.test(before)) return false;
+    if (hex.length === 40) return false; // a bare git SHA-1
+    return /[0-9]/.test(hex) && /[a-f]/i.test(hex); // other long hex with no context: treat as a key
   }
-  const values = new Set<string>();
-  for (const name of names) {
-    if (!/^\.env(?:\..+)?$/.test(name) || /\.(?:example|sample|template|dist)$/.test(name)) continue;
-    let body: string;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(run)) return KEY_CONTEXT.test(before); // UUID
+  const segments = run.split(/[/.]+/).filter(Boolean);
+  if (segments.length > 1) {
+    // A path or dotted name survives when every substantial segment is a word-like identifier.
+    if (segments.every((s) => s.length < 8 || wordy(s))) return false;
+    return segments.some((s) => s.length >= 16 && !wordy(s) && entropy(s) > 3.5);
+  }
+  if (wordy(run)) return false;
+  const classes = [/[a-z]/, /[A-Z]/, /[0-9]/].filter((r) => r.test(run)).length;
+  if (classes < 2) return false;
+  return entropy(run) > 4.0 || (KEY_CONTEXT.test(before) && entropy(run) > 3.5);
+}
+
+// 3. Literal values: the project's .env files (also one folder down) and secret-named environment variables.
+const HARMLESS_ENV =
+  /^(?:true|false|yes|no|on|off|null|none|development|production|staging|test|debug|info|warn|error|localhost|127\.0\.0\.1|0\.0\.0\.0)$/i;
+const SECRET_ENV_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIALS?|AUTH)(?:_|$)/i;
+const NOT_SECRET_ENV_NAME = /^(?:PWD|OLDPWD|SSH_AUTH_SOCK|XAUTHORITY|GPG_AGENT_INFO|KEYTIMEOUT|.*_PATH|.*_DIR|.*_FILE)$/i;
+
+function usefulValue(v: string): boolean {
+  return v.length >= 8 && !HARMLESS_ENV.test(v) && !/^\d+$/.test(v) && !/^[~.]?\.?\/[\w./-]*$/.test(v) && !v.includes(MARK);
+}
+
+function envFiles(projectRoot: string): string[] {
+  const out: string[] = [];
+  const scan = (dir: string, depth: number) => {
+    let names: string[];
     try {
-      body = readFileSync(join(projectRoot, name), "utf8");
+      names = readdirSync(dir);
     } catch {
-      continue;
+      return;
     }
-    for (const line of body.split(/\r?\n/)) {
-      const m = /^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*=\s*(.*)$/.exec(line);
-      if (!m) continue;
-      let v = (m[1] ?? "").trim();
-      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
-      else v = v.replace(/\s+#.*$/, "");
-      if (v.length < 8 || HARMLESS_ENV.test(v) || /^\d+$/.test(v) || /^\.?\.?\/[\w./-]*$/.test(v)) continue;
-      values.add(v);
+    for (const name of names) {
+      if (/^\.env(?:\..+)?$/.test(name)) {
+        if (!/\.(?:example|sample|template|dist)$/.test(name)) out.push(join(dir, name));
+      } else if (depth === 0 && !name.startsWith(".") && name !== "node_modules" && name !== "vendor") {
+        try {
+          if (statSync(join(dir, name)).isDirectory()) scan(join(dir, name), 1);
+        } catch {
+          /* unreadable */
+        }
+      }
+    }
+  };
+  scan(projectRoot, 0);
+  return out;
+}
+
+export function readEnvValues(projectRoot: string | undefined, env: NodeJS.ProcessEnv = process.env): string[] {
+  const values = new Set<string>();
+  for (const [name, v] of Object.entries(env)) {
+    if (v && SECRET_ENV_NAME.test(name) && !NOT_SECRET_ENV_NAME.test(name) && usefulValue(v)) values.add(v);
+  }
+  if (projectRoot) {
+    for (const file of envFiles(projectRoot)) {
+      let body: string;
+      try {
+        body = readFileSync(file, "utf8");
+      } catch {
+        continue;
+      }
+      for (const line of body.split(/\r?\n/)) {
+        const m = /^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*=\s*(.*)$/.exec(line);
+        if (!m) continue;
+        let v = (m[1] ?? "").trim();
+        if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+        else v = v.replace(/\s+#.*$/, "");
+        if (usefulValue(v)) values.add(v);
+      }
     }
   }
   // Longest first, so a value that contains another is removed whole.
   return [...values].sort((a, b) => b.length - a.length);
 }
 
-const cache = new Map<string, ScrubContext>();
+// Cached per project, refreshed when any .env file changes (the MCP server lives for the whole session).
+const cache = new Map<string, { stamp: string; ctx: ScrubContext }>();
 export function contextFor(projectRoot: string | undefined): ScrubContext {
+  const files = projectRoot ? envFiles(projectRoot) : [];
+  const stamp = files
+    .map((f) => {
+      try {
+        return `${f}:${statSync(f).mtimeMs}`;
+      } catch {
+        return f;
+      }
+    })
+    .join("|");
   const key = projectRoot ?? "";
-  let ctx = cache.get(key);
-  if (!ctx) {
-    ctx = { envValues: readEnvValues(projectRoot) };
-    cache.set(key, ctx);
-  }
+  const hit = cache.get(key);
+  if (hit && hit.stamp === stamp) return hit.ctx;
+  const ctx = { envValues: readEnvValues(projectRoot) };
+  cache.set(key, { stamp, ctx });
   return ctx;
 }
 
 export function scrub(input: string, ctx: ScrubContext = { envValues: [] }): ScrubResult {
   const redactions: Redaction[] = [];
   let text = input;
+  const hit = (kind: string) => redactions.push({ kind });
 
   for (const v of ctx.envValues) {
     if (text.includes(v)) {
       text = text.split(v).join(MARK);
-      redactions.push({ kind: "project env value" });
+      hit("known secret value");
     }
   }
 
   for (const d of SHAPES) {
-    text = text.replace(d.re, (match, scheme: unknown) => {
-      redactions.push({ kind: d.kind });
-      if (d.kind === "url credentials" && typeof scheme === "string") return `${scheme}${MARK}@`;
+    text = text.replace(d.re, (...args: unknown[]) => {
+      hit(d.kind);
+      const kept = args.slice(1, 1 + (d.keep ?? 0)).map((g) => (typeof g === "string" ? g : ""));
+      return kept.join("") + MARK;
+    });
+  }
+
+  text = text.replace(
+    ASSIGNMENT,
+    (whole: string, prefix: string, dq: string | undefined, sq: string | undefined, bare: string | undefined, offset: number, all: string) => {
+      const value = dq ?? sq ?? bare ?? "";
+      if (!secretValue(value, dq !== undefined || sq !== undefined, all.slice(offset + whole.length))) return whole;
+      hit("secret assignment");
+      const quote = dq !== undefined ? '"' : sq !== undefined ? "'" : "";
+      return `${prefix}${quote}${MARK}${quote}`;
+    },
+  );
+
+  text = text.replace(PROSE, (whole: string, prefix: string, quote: string, value: string, offset: number, all: string) => {
+    if (!/[^A-Za-z]/.test(value) || !secretValue(value, quote !== "", all.slice(offset + whole.length))) return whole;
+    hit("secret in prose");
+    return `${prefix}${quote}${MARK}${quote}`;
+  });
+
+  if (!ctx.noEntropy) {
+    text = text.replace(LONG_RUN, (run: string, offset: number, all: string) => {
+      if (!secretRun(run, all.slice(Math.max(0, offset - 40), offset))) return run;
+      hit("high-entropy string");
       return MARK;
     });
   }
 
-  text = text.replace(ASSIGNMENT, (whole, prefix: string, dq?: string, sq?: string, bare?: string) => {
-    const value = dq ?? sq ?? bare ?? "";
-    if (HARMLESS_VALUE.test(value) || value.includes(MARK)) return whole;
-    redactions.push({ kind: "secret assignment" });
-    const quote = dq !== undefined ? '"' : sq !== undefined ? "'" : "";
-    return `${prefix}${quote}${MARK}${quote}`;
-  });
-
-  text = text.replace(LONG_RUN, (run) => {
-    if (!looksLikeSecretRun(run)) return run;
-    redactions.push({ kind: "high-entropy string" });
-    return MARK;
-  });
-
   return { text, redactions };
 }
 
+/** Fields that hold structure, not prose: never rewritten (a mangled id or date would corrupt the record). */
+const STRUCTURAL = new Set(["id", "when", "status", "kind", "who", "session", "type", "mode", "version", "supersededBy", "supersedes", "at"]);
+
 /** Scrub every string inside a JSON-like value, returning a new value. */
-export function scrubDeep<T>(value: T, ctx: ScrubContext, out: Redaction[] = []): T {
+export function scrubDeep<T>(value: T, ctx: ScrubContext, out: Redaction[] = [], key?: string): T {
   if (typeof value === "string") {
+    if (key && STRUCTURAL.has(key)) return value;
     const r = scrub(value, ctx);
     out.push(...r.redactions);
     return r.text as T;
   }
-  if (Array.isArray(value)) return value.map((v) => scrubDeep(v, ctx, out)) as T;
+  if (Array.isArray(value)) return value.map((v) => scrubDeep(v, ctx, out, key)) as T;
   if (value && typeof value === "object") {
     const res: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) res[k] = scrubDeep(v, ctx, out);
+    for (const [k, v] of Object.entries(value)) res[k] = scrubDeep(v, ctx, out, k);
     return res as T;
   }
   return value;
@@ -164,8 +286,7 @@ export function scrubDeep<T>(value: T, ctx: ScrubContext, out: Redaction[] = [])
  * True when what is left after scrubbing is not worth keeping: fewer than three real words
  * outside the removed parts. "Use the staging key: [secret removed]" is kept; a bare key is not.
  */
-export function mostlySecret(_original: string, scrubbed: string): boolean {
-  const left = scrubbed.split(MARK).join(" ");
-  const words = left.match(/[A-Za-z]{2,}/g) ?? [];
+export function mostlySecret(scrubbed: string): boolean {
+  const words = scrubbed.split(MARK).join(" ").match(/[A-Za-z]{2,}/g) ?? [];
   return words.length < 3;
 }

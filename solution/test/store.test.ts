@@ -78,9 +78,10 @@ test("invalid hand-edited records are kept but skipped", () => {
   const root = tempProject();
   const p = memoryPaths(root);
   mkdirSync(p.dir, { recursive: true });
-  writeFileSync(p.rules, JSON.stringify({ version: 1, rules: [{ id: "x" }, { id: "r_ok", text: "hand written", when: "2026-12-01T00:00:00Z" }] }));
+  writeFileSync(p.rules, JSON.stringify({ version: 1, rules: [{ id: "x" }, { text: "hand written rule" }] }));
   const l = load(root);
-  assert.equal(l.rules.length, 1, "minimal hand-written rule is normalized and accepted");
+  assert.equal(l.rules.length, 1, "a rule with only text is normalized and accepted");
+  assert.equal(l.rules[0]!.id, load(root).rules[0]!.id, "its id is stable across reads");
   assert.equal(l.invalid.length, 1);
   mutate(root, (rules) => ({ rules: [...rules, rule()], value: null }));
   const file = JSON.parse(readFileSync(p.rules, "utf8"));
@@ -92,9 +93,9 @@ test("a newer or broken file is never overwritten", () => {
   const p = memoryPaths(root);
   mkdirSync(p.dir, { recursive: true });
   writeFileSync(p.rules, JSON.stringify({ version: 99, rules: [] }));
-  assert.throws(() => mutate(root, (r) => ({ rules: r, value: null })), /cannot write/);
+  assert.throws(() => mutate(root, (r) => ({ rules: r, value: null })), /newer than this plugin/);
   writeFileSync(p.rules, "{ not json");
-  assert.throws(() => mutate(root, (r) => ({ rules: r, value: null })), /cannot write/);
+  assert.throws(() => mutate(root, (r) => ({ rules: r, value: null })), /not valid JSON/);
   assert.equal(readFileSync(p.rules, "utf8"), "{ not json");
 });
 
@@ -165,8 +166,66 @@ test("projectRoot prefers CLAUDE_PROJECT_DIR, then the nearest .git", () => {
 test("audit log lines are scrubbed", () => {
   const root = tempProject();
   const key = fakeSecrets()[0]!.value;
+  mkdirSync(memoryPaths(root).dir, { recursive: true });
   audit(root, { event: "test", note: `saw ${key}` });
   const log = readFileSync(memoryPaths(root).log, "utf8");
   assert.ok(!log.includes(key));
   assert.match(log, /"event":"test"/);
+});
+
+test("other top-level shapes are never overwritten", () => {
+  for (const body of [`[{"text":"hand rule"}]`, `{"version":1,"rules":{"a":1}}`, `{"version":"2","rules":[]}`, `null`, `{"rules":[]}`]) {
+    const root = tempProject();
+    const p = memoryPaths(root);
+    mkdirSync(p.dir, { recursive: true });
+    writeFileSync(p.rules, body);
+    assert.ok(load(root).readOnly, body);
+    assert.throws(() => mutate(root, (r) => ({ rules: r, value: null })), /left untouched/, body);
+    assert.equal(readFileSync(p.rules, "utf8"), body);
+  }
+});
+
+test("old counters (stats, enforce.violations) are dropped on the next write", () => {
+  const root = tempProject();
+  const p = memoryPaths(root);
+  mkdirSync(p.dir, { recursive: true });
+  writeFileSync(
+    p.rules,
+    JSON.stringify({ version: 1, rules: [{ ...rule({ id: "r_old" }), stats: { surfaced: 3 }, enforce: { match: { tool: "Edit" }, mode: "remind", violations: 2 } }] }),
+  );
+  mutate(root, (r) => ({ rules: r, value: null }));
+  const raw = readFileSync(p.rules, "utf8");
+  assert.doesNotMatch(raw, /surfaced|violations/);
+});
+
+test("redacted rules are stable across many writes", () => {
+  const root = tempProject();
+  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_pw", text: "The staging db password: hunter2xyz, ask ops to rotate it" })], value: null }));
+  const first = load(root).rules[0]!.text;
+  for (let i = 0; i < 4; i++) mutate(root, (r) => ({ rules: r, value: null }));
+  assert.equal(load(root).rules[0]!.text, first);
+  assert.equal(first, `The staging db password: ${MARK}, ask ops to rotate it`);
+});
+
+test("paths in scope and anchors survive scrubbing", () => {
+  const root = tempProject();
+  const paths = ["src/legacy/OldCheckoutV1Component.jsx", "migrations/20240115_add_users_table.sql", "packages/design-system-components-v2/buttons/**"];
+  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_p", scope: { paths }, anchors: paths })], value: null }));
+  const r = load(root).rules[0]!;
+  assert.deepEqual(r.scope.paths, paths);
+  assert.deepEqual(r.anchors, paths);
+});
+
+test("every write is recorded in the audit log, with ids only", () => {
+  const root = tempProject();
+  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_logme" })], value: null }));
+  const line = JSON.parse(readFileSync(memoryPaths(root).log, "utf8").trim().split("\n").pop()!);
+  assert.equal(line.event, "store-write");
+  assert.deepEqual(line.added, ["r_logme"]);
+});
+
+test("audit() does not create .claude/memory in an untouched project", () => {
+  const root = tempProject();
+  audit(root, { event: "hook-error", error: "x" });
+  assert.equal(existsSync(join(root, ".claude")), false);
 });

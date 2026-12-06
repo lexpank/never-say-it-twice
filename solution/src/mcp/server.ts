@@ -5,6 +5,7 @@ import { projectRoot } from "../store/paths.ts";
 import { audit } from "../util/log.ts";
 
 const PROTOCOL = "2025-06-18";
+const KNOWN_PROTOCOLS = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 const SERVER_INFO = { name: "never-say-it-twice", version: "0.1.0" };
 
 type Req = { jsonrpc: "2.0"; id?: number | string | null; method: string; params?: Record<string, unknown> };
@@ -18,8 +19,9 @@ export function dispatch(req: Req, root: string, tools: Tool[] = TOOLS): Res | n
 
   switch (req.method) {
     case "initialize": {
-      const asked = typeof req.params?.protocolVersion === "string" ? req.params.protocolVersion : PROTOCOL;
-      return ok({ protocolVersion: asked, capabilities: { tools: {} }, serverInfo: SERVER_INFO });
+      const asked = req.params?.protocolVersion;
+      const version = typeof asked === "string" && KNOWN_PROTOCOLS.includes(asked) ? asked : PROTOCOL;
+      return ok({ protocolVersion: version, capabilities: { tools: {} }, serverInfo: SERVER_INFO });
     }
     case "notifications/initialized":
     case "notifications/cancelled":

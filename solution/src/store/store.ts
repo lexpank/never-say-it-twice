@@ -1,34 +1,40 @@
 // The rule store. load() reads without locking; mutate() is the only way to write.
-import { existsSync, fsyncSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { MEMORY_GITIGNORE, memoryPaths, type MemoryPaths } from "./paths.ts";
-import { normalize, ruleProblem, sortRules, STORE_VERSION, type Rule, type StoreFile } from "./schema.ts";
+import { normalize, ruleProblem, sortRules, STORE_VERSION, type Rule } from "./schema.ts";
 import { withLock } from "./lock.ts";
-import { contextFor, mostlySecret, scrub, scrubDeep, type Redaction } from "../secrets/scrub.ts";
+import { contextFor, mostlySecret, scrubDeep, type Redaction } from "../secrets/scrub.ts";
+import { audit } from "../util/log.ts";
 
 export type Loaded = {
   rules: Rule[];
   /** Records that failed validation. Kept on write, never used. */
   invalid: { record: unknown; problem: string }[];
-  /** True when the file is a newer format than we understand: never overwrite it. */
-  readOnly: boolean;
+  /** Set when the file can't be safely rewritten: unparseable (e.g. a merge conflict), unknown shape, or newer format. */
+  readOnly: false | string;
 };
 
 export function readStore(paths: MemoryPaths): Loaded {
   if (!existsSync(paths.rules)) return { rules: [], invalid: [], readOnly: false };
   let raw: unknown;
+  let mtime: string;
   try {
     raw = JSON.parse(readFileSync(paths.rules, "utf8"));
+    mtime = statSync(paths.rules).mtime.toISOString();
   } catch {
-    // Unparseable: treat as read-only so we never clobber what a person may be fixing by hand.
-    return { rules: [], invalid: [], readOnly: true };
+    return { rules: [], invalid: [], readOnly: "rules.json is not valid JSON (a merge conflict?)" };
   }
-  const file = raw as Partial<StoreFile>;
-  if (typeof file.version === "number" && file.version > STORE_VERSION) return { rules: [], invalid: [], readOnly: true };
+  // Only the exact shape we write is rewritable. Anything else may be a person's hand edit: never clobber it.
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { rules: [], invalid: [], readOnly: "rules.json is not an object with a rules list" };
+  const file = raw as Record<string, unknown>;
+  if (typeof file.version !== "number" || !Array.isArray(file.rules))
+    return { rules: [], invalid: [], readOnly: "rules.json needs a numeric version and a rules list" };
+  if (file.version > STORE_VERSION) return { rules: [], invalid: [], readOnly: `rules.json is format ${file.version}, newer than this plugin` };
   const rules: Rule[] = [];
   const invalid: Loaded["invalid"] = [];
-  for (const rec of Array.isArray(file.rules) ? file.rules : []) {
-    const r = normalize(rec);
+  for (const rec of file.rules) {
+    const r = normalize(rec, mtime);
     const problem = ruleProblem(r);
     if (problem) invalid.push({ record: rec, problem });
     else rules.push(r as Rule);
@@ -45,7 +51,7 @@ export function ensureMemoryDir(paths: MemoryPaths): void {
   if (!existsSync(paths.gitignore)) writeFileSync(paths.gitignore, MEMORY_GITIGNORE);
 }
 
-function atomicWrite(path: string, body: string): void {
+export function atomicWrite(path: string, body: string): void {
   const tmp = `${path}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
   const fd = openSync(tmp, "w");
   try {
@@ -66,8 +72,8 @@ export type MutateResult<T> = {
 };
 
 /**
- * Lock, re-read, apply fn, scrub every string, validate, write atomically.
- * fn gets a copy of the active-or-not rules list and returns the new list plus any value.
+ * Lock, re-read, apply fn, scrub every string, validate, write atomically, record what changed in the log.
+ * fn gets a copy of all rules (any status) and returns the new list plus any value.
  */
 export function mutate<T>(root: string, fn: (rules: Rule[]) => { rules: Rule[]; value: T }): MutateResult<T> {
   const paths = memoryPaths(root);
@@ -75,15 +81,14 @@ export function mutate<T>(root: string, fn: (rules: Rule[]) => { rules: Rule[]; 
   const ctx = contextFor(root);
   return withLock(paths.lock, () => {
     const current = readStore(paths);
-    if (current.readOnly) throw new Error("rules.json is in a format this version cannot write; left untouched");
+    if (current.readOnly) throw new Error(`${current.readOnly}; left untouched`);
     const { rules: next, value } = fn(structuredClone(current.rules));
     const redactions: Redaction[] = [];
     const rejected: string[] = [];
     const clean: Rule[] = [];
     for (const r of next) {
-      const before = r.text;
       const scrubbed = scrubDeep(r, ctx, redactions);
-      if (scrubbed.text !== before && mostlySecret(before, scrubbed.text)) {
+      if (scrubbed.text !== r.text && mostlySecret(scrubbed.text)) {
         rejected.push(r.id);
         continue;
       }
@@ -96,19 +101,25 @@ export function mutate<T>(root: string, fn: (rules: Rule[]) => { rules: Rule[]; 
       rules: [...sortRules(clean), ...current.invalid.map((i) => scrubDeep(i.record, ctx))],
     };
     atomicWrite(paths.rules, JSON.stringify(file, null, 2) + "\n");
+
+    const before = new Map(current.rules.map((r) => [r.id, JSON.stringify(r)]));
+    const after = new Set(clean.map((r) => r.id));
+    audit(root, {
+      event: "store-write",
+      added: clean.filter((r) => !before.has(r.id)).map((r) => r.id),
+      changed: clean.filter((r) => before.has(r.id) && before.get(r.id) !== JSON.stringify(r)).map((r) => r.id),
+      removed: current.rules.filter((r) => !after.has(r.id)).map((r) => r.id),
+      ...(rejected.length ? { rejectedAsSecret: rejected } : {}),
+      ...(redactions.length ? { redactions: redactions.map((x) => x.kind) } : {}),
+      ...(current.invalid.length ? { invalidKept: current.invalid.map((i) => i.problem) } : {}),
+    });
     return { value, rules: clean, rejected, redactions };
   });
 }
 
 const B32 = "abcdefghijkmnpqrstuvwxyz23456789";
 export function newId(): string {
-  const bytes = randomBytes(8);
   let s = "r_";
-  for (const b of bytes) s += B32[b % B32.length];
+  for (const b of randomBytes(8)) s += B32[b & 31];
   return s;
-}
-
-/** Scrub a single string for anything that is persisted outside rules.json (state files, CLAUDE.md). */
-export function clean(root: string, text: string): string {
-  return scrub(text, contextFor(root)).text;
 }

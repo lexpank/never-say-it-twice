@@ -53,3 +53,16 @@ test("MCP: a garbage line gets a parse error, server keeps going", async () => {
   assert.deepEqual(pong.result, {});
   await c.close();
 });
+
+test("MCP: notifications get no response; unknown protocol versions get ours", async () => {
+  const p = tempProject();
+  const c = mcpClient(p);
+  const init = await c.request("initialize", { protocolVersion: "2099-01-01", capabilities: {} });
+  assert.equal(init.result.protocolVersion, "2025-06-18");
+  c.notify("notifications/initialized");
+  c.notify("notifications/something-new");
+  const pong = await c.request("ping");
+  assert.equal(pong.id, 2);
+  assert.equal(c.received.length, 2, "only initialize and ping were answered");
+  await c.close();
+});
