@@ -31,3 +31,20 @@ test("S11 U2 a program word keeps its subcommand", () => {
   assert.deepEqual(scope("Never use npm"), [{ commands: [nre("npm")] }]);
   assert.deepEqual(scope("Don't run jest with --watch"), [{ commands: [nre("jest")] }]);
 });
+
+test("S11 U3 a backticked span is a command, a path or nothing", () => {
+  assert.deepEqual(scope("Never use `any` in TypeScript"), []);
+  assert.deepEqual(scope("Do not import from `src/internal`"), []);
+  const line = "Never commit `.env` files";
+  assert.deepEqual(scope(line), [{ paths: [".env"] }]);
+  assert.ok(bash(line, "git add .env"));
+  assert.ok(bash(line, "git commit .env -m x"));
+  assert.ok(!bash(line, "cat .env"));
+  // committing is not editing: the Edit tool may still touch the file
+  const [r] = derive(line);
+  assert.ok(!hits(r!, { tool: "Edit", path: ".env" }));
+  const [e] = derive("Don't edit `config/prod.yaml`");
+  assert.deepEqual(e!.scope, { paths: ["config/prod.yaml"] });
+  assert.ok(hits(e!, { tool: "Edit", path: "config/prod.yaml" }));
+  assert.deepEqual(scope("Never run `rm -rf`"), [{ commands: ["rm -rf"] }]);
+});

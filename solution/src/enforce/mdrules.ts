@@ -10,17 +10,22 @@ import { CLAUSE, FORBID, forbiddenCommands, inverted } from "./match.ts";
 
 // "go" and "make" are left out: they are everyday words, so only a backticked form counts for them.
 const PROGRAMS = "npm yarn pnpm bun npx pip pip3 pipenv poetry uv conda jest vitest mocha pytest docker podman docker-compose make cargo go gradle mvn".split(" ").filter((w) => w !== "go" && w !== "make");
+const KNOWN = new Set([...PROGRAMS, ..."git make go rm sudo kubectl terraform helm node python python3 ruby deno bash sh".split(" ")]);
+/** A backticked span that looks like a command: a known program first, a ./ or / path, a bare script name (deploy.sh), or several words. Paths and code words are not. */
+const isCommand = (t: string) => KNOWN.has(t.split(/\s/)[0]!) || /^\.{0,2}\//.test(t) || /\s/.test(t) || /^[\w-]+\.(?:sh|py|rb|pl|js|mjs)$/.test(t);
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Folders and files an "edit/touch/…" clause after a forbid word names. */
-function forbiddenPaths(text: string): string[] {
+/** Folders and files an "edit/commit/…" clause after a forbid word names. vcs: only commit/add verbs, so the Edit tools may still touch them. */
+function forbiddenPaths(text: string): { paths: string[]; vcs: boolean } {
   const out: string[] = [];
+  let vcs = true;
   for (const m of text.matchAll(FORBID)) {
     const clause = CLAUSE.exec(text.slice(m.index + m[0].length))![0];
     if (inverted(clause)) continue;
     // the verb must reach the path through at most 3 filler words: "write tests in src/" is about tests, not src/
-    const verb = /\b(?:edit|touch|modify|change|write|commit to)\s+(?:(?:the|any|anything|files?|code|in|inside|under|within|to|of|this|that)\s+){0,3}(?=`[^`\s]+`|[\w@.~-]+\/|[\w-]+\.[a-z0-9]{1,5}\b)/i.exec(clause);
+    const verb = /\b(edit|touch|modify|change|write|delete|remove|add|commit(?: to)?)\s+(?:(?:the|any|anything|files?|code|in|inside|under|within|to|of|this|that)\s+){0,3}(?=`[^`\s]+`|[\w@.~-]+\/|[\w-]+\.[a-z0-9]{1,5}\b)/i.exec(clause);
     if (!verb) continue;
+    if (!/^(?:add|commit)/i.test(verb[1]!)) vcs = false;
     for (const t of clause.slice(verb.index + verb[0].length).match(/`[^`\s]+`|[\w@.~-]+\/[\w@.~\-/*]*|[\w-]+\.[a-z0-9]{1,5}\b/g) ?? []) {
       const p = t.replace(/`/g, "");
       if (!p.includes("/") && !/\.\w{1,5}$/.test(p)) continue;
@@ -30,7 +35,7 @@ function forbiddenPaths(text: string): string[] {
       else out.push(p);
     }
   }
-  return out;
+  return { paths: out, vcs: vcs && out.length > 0 };
 }
 
 const STOP = new Set("with for in on to when unless because and or but use we it this that the a an".split(" "));
@@ -56,9 +61,9 @@ function derive(root: string): Rule[] {
   for (const l of scan(root).lines) {
     if (!loadedAtStart(root, l.file)) continue;
     const text = l.part ?? l.text;
-    const ticked = [...text.matchAll(/`([^`]+)`/g)].map((m) => esc(m[1]!));
+    const ticked = [...text.matchAll(/`([^`]+)`/g)].filter((m) => isCommand(m[1]!)).map((m) => esc(m[1]!));
     const candidates = [...programForms(text), ...ticked];
-    const paths = forbiddenPaths(text); // an edit clause naming a path is a path rule, not a command
+    const { paths, vcs } = forbiddenPaths(text); // an edit clause naming a path is a path rule, not a command
     const found = paths.length ? [] : forbiddenCommands(text, candidates);
     // a backticked form is the precise one: its bare program word ("npm" in `npm ci`) would ban more than the line says
     const commands = found.filter((c) => ticked.includes(c) || !found.some((t) => ticked.includes(t) && new RegExp(c).test(t)));
@@ -77,6 +82,7 @@ function derive(root: string): Rule[] {
       when,
       kind: "constraint",
       scope: commands.length ? { commands } : { paths },
+      ...(!commands.length && vcs ? { enforce: { mode: "remind" as const, match: { paths, tools: [] } } } : {}),
       status: "active",
     });
   }

@@ -2033,6 +2033,7 @@ function writeTargets(seg) {
   else if (name === "cp") out = files.slice(-1);
   else if ((name === "sed" || name === "perl") && args.some((a) => /^-\w*i|^--in-place/.test(a))) out = files;
   else if (name === "git" && sub === "checkout") out = args.includes("--") ? args.slice(args.indexOf("--") + 1) : [];
+  else if (name === "git" && (sub === "add" || sub === "commit")) out = files.slice(1);
   else if (name === "git" && (sub === "restore" || sub === "rm" || sub === "clean")) out = files.slice(1);
   return [...out, ...seg.writes];
 }
@@ -2065,14 +2066,18 @@ function hits(r, a) {
 
 // src/enforce/mdrules.ts
 var PROGRAMS = "npm yarn pnpm bun npx pip pip3 pipenv poetry uv conda jest vitest mocha pytest docker podman docker-compose make cargo go gradle mvn".split(" ").filter((w) => w !== "go" && w !== "make");
+var KNOWN = /* @__PURE__ */ new Set([...PROGRAMS, ..."git make go rm sudo kubectl terraform helm node python python3 ruby deno bash sh".split(" ")]);
+var isCommand = (t) => KNOWN.has(t.split(/\s/)[0]) || /^\.{0,2}\//.test(t) || /\s/.test(t) || /^[\w-]+\.(?:sh|py|rb|pl|js|mjs)$/.test(t);
 var esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function forbiddenPaths(text3) {
   const out = [];
+  let vcs = true;
   for (const m2 of text3.matchAll(FORBID)) {
     const clause = CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0];
     if (inverted(clause)) continue;
-    const verb = /\b(?:edit|touch|modify|change|write|commit to)\s+(?:(?:the|any|anything|files?|code|in|inside|under|within|to|of|this|that)\s+){0,3}(?=`[^`\s]+`|[\w@.~-]+\/|[\w-]+\.[a-z0-9]{1,5}\b)/i.exec(clause);
+    const verb = /\b(edit|touch|modify|change|write|delete|remove|add|commit(?: to)?)\s+(?:(?:the|any|anything|files?|code|in|inside|under|within|to|of|this|that)\s+){0,3}(?=`[^`\s]+`|[\w@.~-]+\/|[\w-]+\.[a-z0-9]{1,5}\b)/i.exec(clause);
     if (!verb) continue;
+    if (!/^(?:add|commit)/i.test(verb[1])) vcs = false;
     for (const t of clause.slice(verb.index + verb[0].length).match(/`[^`\s]+`|[\w@.~-]+\/[\w@.~\-/*]*|[\w-]+\.[a-z0-9]{1,5}\b/g) ?? []) {
       const p = t.replace(/`/g, "");
       if (!p.includes("/") && !/\.\w{1,5}$/.test(p)) continue;
@@ -2082,7 +2087,7 @@ function forbiddenPaths(text3) {
       else out.push(p);
     }
   }
-  return out;
+  return { paths: out, vcs: vcs && out.length > 0 };
 }
 var STOP2 = new Set("with for in on to when unless because and or but use we it this that the a an".split(" "));
 function programForms(text3) {
@@ -2105,9 +2110,9 @@ function derive(root) {
   for (const l of scan(root).lines) {
     if (!loadedAtStart(root, l.file)) continue;
     const text3 = l.part ?? l.text;
-    const ticked = [...text3.matchAll(/`([^`]+)`/g)].map((m2) => esc(m2[1]));
+    const ticked = [...text3.matchAll(/`([^`]+)`/g)].filter((m2) => isCommand(m2[1])).map((m2) => esc(m2[1]));
     const candidates = [...programForms(text3), ...ticked];
-    const paths = forbiddenPaths(text3);
+    const { paths, vcs } = forbiddenPaths(text3);
     const found = paths.length ? [] : forbiddenCommands(text3, candidates);
     const commands = found.filter((c) => ticked.includes(c) || !found.some((t) => ticked.includes(t) && new RegExp(c).test(t)));
     if (!commands.length && !paths.length) continue;
@@ -2124,6 +2129,7 @@ function derive(root) {
       when,
       kind: "constraint",
       scope: commands.length ? { commands } : { paths },
+      ...!commands.length && vcs ? { enforce: { mode: "remind", match: { paths, tools: [] } } } : {},
       status: "active"
     });
   }

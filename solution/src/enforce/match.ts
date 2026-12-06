@@ -151,7 +151,7 @@ function commandStarts(words: Word[]): number[] {
 
 const text = (words: Word[]) => words.map((w) => (w.q ? '""' : w.s)).join(" ");
 
-/** Files a simple command writes, deletes or moves away: redirects, rm/mv/cp/tee/truncate/sed -i/git checkout --. */
+/** Files a simple command writes, deletes or moves away: redirects, rm/mv/cp/tee/truncate/sed -i/git checkout --/git add/git commit. */
 function writeTargets(seg: Seg): string[] {
   const i = commandStarts(seg.words).at(-1)!;
   const name = seg.words[i]?.s.replace(/^.*\//, "");
@@ -163,6 +163,7 @@ function writeTargets(seg: Seg): string[] {
   else if (name === "cp") out = files.slice(-1);
   else if ((name === "sed" || name === "perl") && args.some((a) => /^-\w*i|^--in-place/.test(a))) out = files;
   else if (name === "git" && sub === "checkout") out = args.includes("--") ? args.slice(args.indexOf("--") + 1) : [];
+  else if (name === "git" && (sub === "add" || sub === "commit")) out = files.slice(1);
   else if (name === "git" && (sub === "restore" || sub === "rm" || sub === "clean")) out = files.slice(1);
   return [...out, ...seg.writes];
 }
