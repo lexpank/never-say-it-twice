@@ -7,6 +7,7 @@ import { withLock } from "../store/lock.ts";
 import { atomicWrite } from "../store/store.ts";
 import type { Rule } from "../store/schema.ts";
 import { contextFor, scrub } from "../secrets/scrub.ts";
+import plugin from "../../.claude-plugin/plugin.json" with { type: "json" };
 
 /** `raw` is the line as written in the file (scrubbed), so it works as an Edit old_string; `part` is the one sentence of a prose line that holds several. */
 export type Line = { file: string; line: number; text: string; raw: string; part?: string };
@@ -141,7 +142,7 @@ export function updateCache(root: string, fn: (c: Cache) => void): void {
 /** All instruction lines (secrets scrubbed), cached by the files' mtimes in state/curate.json. */
 export function scan(root: string): { files: string[]; lines: Line[] } {
   const files = findFiles(root);
-  const key = ["v2", ...files
+  const key = [`v2@${plugin.version}`, ...files
     .map((f) => {
       try {
         const st = statSync(join(root, f));

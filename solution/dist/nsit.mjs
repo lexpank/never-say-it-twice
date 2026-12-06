@@ -954,6 +954,33 @@ function compare(a, b) {
 import { existsSync as existsSync5, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync6, statSync as statSync5 } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname as dirname2, join as join5 } from "node:path";
+
+// .claude-plugin/plugin.json
+var plugin_default = {
+  name: "never-say-it-twice",
+  version: "0.1.0",
+  description: "A project memory for Claude Code: keeps decisions with who, when and why, brings each rule back only where it applies, expires rules when their condition is met, learns from failures, keeps CLAUDE.md clean, and blocks rules that keep getting broken.",
+  author: {
+    name: "Alexander"
+  },
+  license: "MIT",
+  userConfig: {
+    auto_approve_memory_tools: {
+      type: "boolean",
+      title: "Auto-approve memory tools",
+      description: "Let Claude save, update and forget project rules without a permission prompt each time. The tools only touch .claude/memory/ in the project, and every write is checked for secrets.",
+      default: true
+    },
+    share_failures: {
+      type: "boolean",
+      title: "Share the failure log with the team",
+      description: "Keep the log of failed commands in .claude/memory/failures.json, which you can commit, instead of a per-machine ignored file. Only scrubbed commands and error lines are stored.",
+      default: false
+    }
+  }
+};
+
+// src/curate/claudemd.ts
 var SKIP_DIRS = /* @__PURE__ */ new Set(["node_modules", "dist", "build", "out", "vendor", "coverage", "target", "venv", "__pycache__"]);
 var MAX_FILES = 40;
 var MAX_LINES = 400;
@@ -1061,7 +1088,7 @@ function updateCache(root, fn) {
 }
 function scan(root) {
   const files = findFiles(root);
-  const key = ["v2", ...files.map((f) => {
+  const key = [`v2@${plugin_default.version}`, ...files.map((f) => {
     try {
       const st = statSync5(join5(root, f));
       return `${f}:${st.mtimeMs}:${st.size}`;

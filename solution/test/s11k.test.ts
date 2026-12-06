@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mdRules } from "../src/enforce/mdrules.ts";
@@ -107,4 +107,15 @@ test("S11.1 K9 a question exempts only the next user turn; a ? in a URL is no qu
   assert.equal(askedQuestion(file("res", q, tool, u([{ type: "tool_result", content: "ok" }]))), true);
   assert.equal(askedQuestion(file("url", a([{ type: "text", text: "See https://example.com/a?" }]))), false);
   assert.equal(askedQuestion(file("url2", a([{ type: "text", text: "Docs: https://example.com/a?x=1 Run it?" }]))), true);
+});
+
+test("S11.1 K10 the scan cache key carries the plugin version", async () => {
+  const { readCache } = await import("../src/curate/claudemd.ts");
+  const { version } = JSON.parse(readFileSync(join(import.meta.dirname, "../.claude-plugin/plugin.json"), "utf8"));
+  process.env.CLAUDE_PLUGIN_DATA = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  const root = tempProject();
+  writeFileSync(join(root, "CLAUDE.md"), "- Never use npm; use pnpm.\n");
+  mdRules(root, []);
+  assert.ok(readCache(root).key?.split("|")[0]?.includes(version));
+  delete process.env.CLAUDE_PLUGIN_DATA;
 });
