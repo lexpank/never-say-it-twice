@@ -11,13 +11,19 @@ A Claude Code plugin that gives a project a memory. It keeps what you agree in p
 | Apply a rule only where it belongs | Each rule has a scope: `paths` globs, `tools`, `commands` regexes, `topics`. A PreToolUse hook surfaces it when Claude touches a matching file or runs a matching command, and the prompt hook when you mention its topic. Unscoped rules go in the briefing. | The rule text appears as context only at that moment; elsewhere nothing. |
 | Learn from what went wrong | When a Bash command fails and a similar one then works, the hook hands Claude the pair. Claude judges it and saves a `lesson` (`who: failure`) naming the command that works. | A lesson rule such as "`npm test` fails here; use `npm run test:unit`", shown before that command runs next time. |
 | Keep the instructions clean | When a new rule overlaps a `CLAUDE.md` line or an older rule, the `remember` reply names it. Claude edits that line through its own `Edit` (you approve it), or retires the old rule. `/tidy` lists duplicates, contradictions, stale paths and temporary lines. | `CLAUDE.md:12 "use npm" may contradict the new rule r_ab12cd34. Check with the user, then replace that line (Edit).` |
-| Stop a rule being broken again | Each time Claude does what a rule forbids after the rule was shown, the violation is counted. The first break reminds louder; the second turns the rule into a block. | `⚠ broke a rule: use pnpm, not npm (1×)`, then `⛔ now blocking: use pnpm, not npm (broken 2×)`. A blocked call is denied with: `Blocked by a project rule (broken 2× before): use pnpm, not npm. why: … (user, 2026-12-06). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id …` |
+| Stop a rule being broken again | Each time Claude does what a rule forbids after the rule was shown, the violation is counted; so is a user correction ("I told you not to use npm") right after such an action. The first break reminds louder; the second turns the rule into a block. A user rule worded absolutely ("never ever", "under no circumstances") with a derivable forbidden form starts at block. `CLAUDE.md` lines such as "never use npm" are enforced the same way, with no `remember` call: they become stored rules only when they escalate. | `⚠ broke a rule: use pnpm, not npm (1×)`, then `⛔ now blocking: use pnpm, not npm (broken 2×)`. A blocked call is denied with: `Blocked by a project rule (broken 2× before): use pnpm, not npm. why: … (user, 2026-12-06). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id …` |
 
 ## Install
 
 ```
 /plugin marketplace add lexpank/never-say-it-twice-starter
 /plugin install never-say-it-twice@never-say-it-twice
+```
+
+Or, in the brief's form:
+
+```
+/plugin install never-say-it-twice --marketplace lexpank/never-say-it-twice-starter
 ```
 
 The form is `plugin@marketplace`: both are named `never-say-it-twice` (`.claude-plugin/marketplace.json`, with `source: ./solution`).
@@ -41,7 +47,7 @@ One bundled entry point, `dist/nsit.mjs`, run as `nsit hook <event>` or `nsit mc
 |---|---|
 | `SessionStart` | Runs the lifecycle sweep, then briefs the project-wide rules (max 12) and counts the scoped ones; prints `⌛ expired` and `⚠ may be stale` lines. |
 | `UserPromptSubmit` | Detects decision/correction phrases and nudges Claude to save; surfaces rules whose topics match the prompt. |
-| `PreToolUse` | Auto-approves the plugin's own tools (setting below); surfaces rules scoped to the file or Bash command; repeats the reminder for rules already broken; denies actions matching a blocking rule. |
+| `PreToolUse` | Auto-approves the plugin's own tools (setting below); surfaces rules scoped to the file, folder (`Glob`/`Grep`, recall only) or Bash command; repeats the reminder for rules already broken; denies actions matching a blocking rule. |
 | `PostToolUse` | Counts violations after the call ran, re-sweeps, confirms memory writes (`📌`), notes failure/success pairs, and checks `CLAUDE.md` edits against rules. |
 | `PostToolUseFailure` | Bash only: records the failed command (scrubbed) for lesson learning and violation counting. |
 | `Stop` | If a correction-like message saved nothing, asks Claude once to check. Silent otherwise. |
@@ -125,6 +131,7 @@ Values: `true/false`, `auto/ask`, `1/0`, `yes/no`, `on/off`. `NSIT_NODE` points 
 
 - Capture is phrase-based and heuristic. A decision stated in an unusual way may be missed; the `Stop` hook gives one second chance, and `/remember` always works.
 - Block matching reads shell commands with a small reader (quotes, heredocs, redirects, `&&`, `;`, `|`, `$( )`). Variables, aliases, `cd`, `sh -c "…"` and scripts are missed. Only the forbidden form is derived from a rule, so false denials are rare but a determined workaround gets through.
+- A `CLAUDE.md` line is enforced only when a forbidden form can be derived from it (a known tool such as npm or pnpm, a backticked command, or an edit clause naming a path); "always do X" lines are left to Claude. A user correction counts only right after an action that hit a rule.
 - Failure-to-lesson pairing has no real shell parser (no subshells, only `sudo -u/-g` flags). Claude still judges each candidate.
 - Squash and rebase merges are detected by comparing the branch's files with the default branch. If main later edits those same files, the merge is hidden and the rule stays active until the next sweep or `update_rule`.
 - Anchors support two levels (`package.json#scripts.test:unit`) and file paths.
@@ -136,7 +143,7 @@ Values: `true/false`, `auto/ask`, `1/0`, `yes/no`, `on/off`. `NSIT_NODE` points 
 cd solution && npm install && npm run check
 ```
 
-`check` runs `tsc --noEmit`, the esbuild bundle, the Node test runner (368 tests) and a `dist/` freshness check. After changing `src/`, run `npm run build` and commit `dist/nsit.mjs`; the hooks run that file, not the sources.
+`check` runs `tsc --noEmit`, the esbuild bundle, the Node test runner and a `dist/` freshness check. After changing `src/`, run `npm run build` and commit `dist/nsit.mjs`; the hooks run that file, not the sources.
 
 Layout of `solution/src/`: `cli.ts` (entry), `config.ts` (settings), `hooks/` (one file per event), `mcp/` (server, tools), `store/` (schema, rules.json, paths, lock, lifecycle overlay), `state/` (session, stats), `capture/` (phrase detection), `recall/` (scope matching, selection, formatting), `lifecycle/` (git, anchors, sweep), `learn/` (failed-command lessons), `curate/` (`CLAUDE.md` comparison, `/tidy` report), `enforce/` (match, violations, block), `secrets/` (scrubber), `util/` (audit log). Also `commands/`, `hooks/hooks.json`, `.mcp.json`, `scripts/run.sh`.
 
