@@ -2584,11 +2584,12 @@ function askedQuestion(file3) {
       } catch {
         continue;
       }
-      if (e.type !== "assistant") continue;
       const c = e.message?.content;
+      if (e.type === "user" && (typeof c === "string" || Array.isArray(c) && c.some((b) => b?.type !== "tool_result"))) return false;
+      if (e.type !== "assistant") continue;
       const text3 = typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n") : "";
       if (!text3.trim()) continue;
-      const t = text3.trim();
+      const t = text3.replace(/https?:\/\/\S+/g, "url").trim();
       return t.endsWith("?") || /\?[^\n]{0,40}(?:\n[^\n]{0,80})?$/.test(t.slice(-200));
     }
   } catch {

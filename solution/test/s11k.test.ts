@@ -89,3 +89,22 @@ test("S11.1 K12 only .sh/.bash bare names are commands", () => {
   assert.equal(derive("Don't import from `utils.js`").length, 0);
   assert.ok(bash("Never run `deploy.sh`", "deploy.sh"));
 });
+
+test("S11.1 K9 a question exempts only the next user turn; a ? in a URL is no question", async () => {
+  const { askedQuestion } = await import("../src/hooks/prompt.ts");
+  const dir = mkdtempSync(join(tmpdir(), "nsit-tr-"));
+  const a = (t: unknown) => JSON.stringify({ type: "assistant", message: { content: t } });
+  const u = (t: unknown) => JSON.stringify({ type: "user", message: { content: t } });
+  const file = (name: string, ...lines: string[]) => {
+    const f = join(dir, name);
+    writeFileSync(f, lines.join("\n"));
+    return f;
+  };
+  const q = a([{ type: "text", text: "Run it anyway?" }]);
+  const tool = a([{ type: "tool_use", name: "Bash" }]);
+  assert.equal(askedQuestion(file("old", q, u("do something else"), tool)), false);
+  assert.equal(askedQuestion(file("old2", q, u([{ type: "text", text: "no" }]), tool)), false);
+  assert.equal(askedQuestion(file("res", q, tool, u([{ type: "tool_result", content: "ok" }]))), true);
+  assert.equal(askedQuestion(file("url", a([{ type: "text", text: "See https://example.com/a?" }]))), false);
+  assert.equal(askedQuestion(file("url2", a([{ type: "text", text: "Docs: https://example.com/a?x=1 Run it?" }]))), true);
+});

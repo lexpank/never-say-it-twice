@@ -59,11 +59,13 @@ export function askedQuestion(file: unknown): boolean {
       } catch {
         continue; // blank, or the line the 64 KB cut in half
       }
-      if (e.type !== "assistant") continue;
       const c = e.message?.content;
+      // a real user message (not a tool_result) ends the walk: an older question is not the one being answered
+      if (e.type === "user" && (typeof c === "string" || (Array.isArray(c) && c.some((b) => b?.type !== "tool_result")))) return false;
+      if (e.type !== "assistant") continue;
       const text = typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n") : "";
       if (!text.trim()) continue; // a tool call only: look further back
-      const t = text.trim();
+      const t = text.replace(/https?:\/\/\S+/g, "url").trim(); // a ? inside a URL is not a question
       return t.endsWith("?") || /\?[^\n]{0,40}(?:\n[^\n]{0,80})?$/.test(t.slice(-200));
     }
   } catch {
