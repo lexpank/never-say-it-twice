@@ -6,7 +6,7 @@ import type { Rule } from "../store/schema.ts";
 import { readCache, scan, updateCache } from "../curate/claudemd.ts";
 import { loadedAtStart } from "../curate/report.ts";
 import { compare, prep } from "../curate/compare.ts";
-import { FORBID, forbiddenCommands, inverted } from "./match.ts";
+import { CLAUSE, FORBID, forbiddenCommands, inverted } from "./match.ts";
 
 // "go" and "make" are left out: they are everyday words, so only a backticked form counts for them.
 const PROGRAMS = "npm yarn pnpm bun npx pip pip3 pipenv poetry uv conda jest vitest mocha pytest docker podman docker-compose make cargo go gradle mvn".split(" ").filter((w) => w !== "go" && w !== "make");
@@ -16,7 +16,7 @@ const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function forbiddenPaths(text: string): string[] {
   const out: string[] = [];
   for (const m of text.matchAll(FORBID)) {
-    const clause = /^(?:[^;,\n.]|\.(?=\S))*/.exec(text.slice(m.index + m[0].length))![0];
+    const clause = CLAUSE.exec(text.slice(m.index + m[0].length))![0];
     if (inverted(clause)) continue;
     // the verb must reach the path through at most 3 filler words: "write tests in src/" is about tests, not src/
     const verb = /\b(?:edit|touch|modify|change|write|commit to)\s+(?:(?:the|any|anything|files?|code|in|inside|under|within|to|of|this|that)\s+){0,3}(?=`[^`\s]+`|[\w@.~-]+\/|[\w-]+\.[a-z0-9]{1,5}\b)/i.exec(clause);

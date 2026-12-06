@@ -1902,6 +1902,7 @@ import { join as join10 } from "node:path";
 // src/enforce/match.ts
 var EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 var FORBID = /\b(?:not|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
+var CLAUSE = /^(?:`[^`]*`|[^.;,\n`]|\.(?=\S))*/;
 var regex = (p) => {
   try {
     return new RegExp(p);
@@ -1915,7 +1916,7 @@ function forbiddenCommands(text3, commands) {
     const re = regex(p);
     return [...text3.matchAll(FORBID)].some((m2) => {
       const from = m2.index + m2[0].length;
-      const clause = /^[^.;,\n]*/.exec(text3.slice(from))[0];
+      const clause = CLAUSE.exec(text3.slice(from))[0];
       return !inverted(clause) && re.test(clause.trim()) && !re.test(text3.slice(0, from) + text3.slice(from + clause.length));
     });
   });
@@ -2064,7 +2065,7 @@ var esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function forbiddenPaths(text3) {
   const out = [];
   for (const m2 of text3.matchAll(FORBID)) {
-    const clause = /^(?:[^;,\n.]|\.(?=\S))*/.exec(text3.slice(m2.index + m2[0].length))[0];
+    const clause = CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0];
     if (inverted(clause)) continue;
     const verb = /\b(?:edit|touch|modify|change|write|commit to)\s+(?:(?:the|any|anything|files?|code|in|inside|under|within|to|of|this|that)\s+){0,3}(?=`[^`\s]+`|[\w@.~-]+\/|[\w-]+\.[a-z0-9]{1,5}\b)/i.exec(clause);
     if (!verb) continue;

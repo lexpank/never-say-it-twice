@@ -107,3 +107,11 @@ test("S9.2 F8 md path rules need the verb to reach the path", () => {
   assert.deepEqual(derived("- Never touch src/legacy/\n"), [{ paths: ["src/legacy", "src/legacy/**"] }]);
   assert.deepEqual(derived("- Do not modify anything under vendor/\n"), [{ paths: ["vendor", "vendor/**"] }]);
 });
+
+test("S9.3 G1 a dotted name or backtick span stays inside the forbid clause", () => {
+  assert.deepEqual(forbiddenCommands("Never `./deploy.sh` by hand", ["\\./deploy\\.sh"]), ["\\./deploy\\.sh"]);
+  assert.deepEqual(forbiddenCommands("Never run deploy.sh", ["deploy\\.sh"]), ["deploy\\.sh"]);
+  assert.deepEqual(forbiddenCommands("Never touch yarn.lock with npm", ["\\bnpm\\b"]), ["\\bnpm\\b"]);
+  assert.deepEqual(forbiddenCommands("Use pnpm. Never npm.", ["\\bpnpm\\b", "\\bnpm\\b"]), ["\\bnpm\\b"]);
+  assert.deepEqual(derived("- Never run `./deploy.sh`\n"), [{ commands: ["\\./deploy\\.sh"] }]);
+});

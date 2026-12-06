@@ -11,6 +11,9 @@ type Match = NonNullable<NonNullable<Rule["enforce"]>["match"]>;
 const EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 export const FORBID = /\b(?:not|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
 
+/** A forbid clause runs to the next , ; or sentence end: a "." inside a name (deploy.sh) or a backtick span does not end it. */
+export const CLAUSE = /^(?:`[^`]*`|[^.;,\n`]|\.(?=\S))*/;
+
 const regex = (p: string) => {
   try {
     return new RegExp(p);
@@ -28,7 +31,7 @@ export function forbiddenCommands(text: string, commands: string[]): string[] {
     const re = regex(p);
     return [...text.matchAll(FORBID)].some((m) => {
       const from = m.index + m[0].length;
-      const clause = /^[^.;,\n]*/.exec(text.slice(from))![0];
+      const clause = CLAUSE.exec(text.slice(from))![0];
       return !inverted(clause) && re.test(clause.trim()) && !re.test(text.slice(0, from) + text.slice(from + clause.length));
     });
   });
