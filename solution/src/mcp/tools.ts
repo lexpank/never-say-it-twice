@@ -528,7 +528,7 @@ function checkable(root: string, stored: Rule[]): string[] {
 /** One line per rule that has a record: shown, saves, breaks, mode, last shown; worst first; with the next step where there is one. */
 export function scorecard(root: string, stored: Rule[]): string {
   const stats = readStats(root);
-  const md = mdRules(root, stored).filter((r) => stats[r.id]);
+  const md = mdRules(root, stored); // CLAUDE.md rules are watched from the start, so they score from the start
   const rows = [...stored.filter((r) => r.status === "active"), ...md].map((r) => ({ r, x: stats[r.id], breaks: violationCount(stats[r.id]), saves: stats[r.id]?.savesTotal ?? 0, shown: stats[r.id]?.surfaced ?? 0 }));
   if (!rows.length) return "No rules to score yet.";
   rows.sort((a, b) => b.breaks - a.breaks || a.saves - b.saves || b.shown - a.shown);
@@ -569,7 +569,7 @@ const listRules: Tool = {
     if (store.readOnly) return text(`Project memory is paused: ${store.readOnly}.`, true);
     if (args.view === "score") return text(scorecard(root, store.rules));
     const all = args.status === "all";
-    let rules = store.rules.filter((r) => all || r.status === "active");
+    let rules = [...store.rules.filter((r) => all || r.status === "active"), ...mdRules(root, store.rules)];
     const path = str(args.path, "path");
     if (path) {
       const rel = relativeTo(root, path) ?? normPath(path); // an absolute path inside the project becomes relative
@@ -583,7 +583,7 @@ const listRules: Tool = {
         return [...q].every((x) => w.has(x));
       });
     }
-    if (rules.length === 0) return text(store.rules.length ? "No matching rules." : "No rules remembered for this project yet.");
+    if (rules.length === 0) return text(store.rules.length || path || query ? "No matching rules." : "No rules remembered for this project yet.");
     const stats = readStats(root);
     const lines = rules.map((r) => {
       const n = violationCount(stats[r.id]);

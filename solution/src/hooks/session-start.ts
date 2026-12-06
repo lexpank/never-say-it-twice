@@ -1,4 +1,5 @@
 // SessionStart (C6): a short briefing of project-wide rules, and a count of the scoped ones.
+import { mdRules } from "../enforce/mdrules.ts";
 import { context, type Handler } from "./io.ts";
 import { existsSync } from "node:fs";
 import { atomicWrite, load, writeLife } from "../store/store.ts";
@@ -101,11 +102,14 @@ export const sessionStart: Handler = (payload, root) => {
   const notes = [...rep.claude, ...lost, stale, tidy].filter(Boolean);
   const finish = (lines: string[]) => ({ ...context("SessionStart", [...lines, ...notes].join("\n")), ...(rep.user.length + kept.length ? { systemMessage: [...rep.user, ...kept].join("\n") } : {}) });
   if (live.length === 0) {
+    const mdCount = mdRules(root, store.rules).length;
     // Nothing to brief, but Claude should know there is a memory to feed.
     return finish(
       store.rules.length
         ? [`Project memory (never-say-it-twice) has no active rules. To keep a new lasting rule: ${tool("remember")}.`]
-        : [`Project memory (never-say-it-twice) is on and empty. When the user states a lasting rule, preference or decision, save it with ${tool("remember")}.`],
+        : mdCount
+          ? [`Project memory (never-say-it-twice) is on: it watches ${mdCount} rule${mdCount === 1 ? "" : "s"} from CLAUDE.md (ids md_…: ${tool("list_rules")}). When the user states a lasting rule, preference or decision, save it with ${tool("remember")}.`]
+          : [`Project memory (never-say-it-twice) is on and empty. When the user states a lasting rule, preference or decision, save it with ${tool("remember")}.`],
     );
   }
 

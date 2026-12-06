@@ -207,3 +207,13 @@ test("L14 RULES.md: a project that has rules but no RULES.md gets it at session 
   run("session-start", { source: "startup" });
   assert.match(readFileSync(join(root, ".claude/memory/RULES.md"), "utf8"), /Never push to main/);
 });
+
+test("M1: CLAUDE.md rules show in the scorecard, list_rules and the briefing before anything happened", () => {
+  const root = tempProject();
+  claudeMd(root, "Use pnpm, never npm");
+  const id = mdRules(root, [])[0]!.id;
+  assert.match(call("list_rules", { view: "score" }, root).text, new RegExp(`${id}  shown 0 · saves 0 · broken 0 .*Use pnpm, never npm`));
+  assert.match(call("list_rules", {}, root).text, new RegExp(`\\[${id}\\] Use pnpm, never npm`));
+  const r = runHook("session-start", { session_id: "m1", cwd: root, hook_event_name: "SessionStart", source: "startup" }, root);
+  assert.match(r.json.hookSpecificOutput.additionalContext, /watches 1 rule from CLAUDE\.md/);
+});

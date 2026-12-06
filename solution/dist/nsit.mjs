@@ -761,282 +761,10 @@ async function runHook(handler, budgetMs = 1500) {
   process.exit(0);
 }
 
-// src/hooks/session-start.ts
-import { existsSync as existsSync9 } from "node:fs";
-
-// src/recall/glob.ts
-var cache2 = /* @__PURE__ */ new Map();
-function normPath(p) {
-  return p.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "").replace(/\/{2,}/g, "/");
-}
-function globToRegExp(glob) {
-  const raw = glob.trim();
-  const hit = cache2.get(raw);
-  if (hit) return hit;
-  let g = normPath(raw);
-  const anchored = /^\.?\//.test(raw) || g.replace(/\/+$/, "").includes("/");
-  const head = anchored ? "^" : "^(?:.*/)?";
-  let tail = "";
-  let body = "";
-  if (g.endsWith("/**")) {
-    g = g.slice(0, -3);
-    tail = "(?:/.*)?";
-  } else if (!/[*?{]/.test(g)) {
-    g = g.replace(/\/+$/, "");
-    tail = "(?:/.*)?";
-  } else if (g.endsWith("/")) tail = ".*";
-  if (!/[*?{]/.test(g)) body = g.replace(/[.+^$()|[\]\\]/g, "\\$&");
-  else {
-    for (let i = 0; i < g.length; i++) {
-      const c = g[i];
-      if (c === "*") {
-        if (g[i + 1] === "*") {
-          const slashAfter = g[i + 2] === "/";
-          body += slashAfter ? "(?:.*/)?" : ".*";
-          i += slashAfter ? 2 : 1;
-        } else body += "[^/]*";
-      } else if (c === "?") body += "[^/]";
-      else if (c === "{") {
-        const end = g.indexOf("}", i);
-        if (end < 0) body += "\\{";
-        else {
-          body += `(?:${g.slice(i + 1, end).split(",").map((s) => s.replace(/[.+^$()|[\]\\*?]/g, "\\$&")).join("|")})`;
-          i = end;
-        }
-      } else if (".+^$()|[]\\".includes(c)) body += `\\${c}`;
-      else body += c;
-    }
-  }
-  const out = new RegExp(`${head}${body}${tail}$`);
-  cache2.set(raw, out);
-  return out;
-}
-function matchesGlob(path, glob) {
-  return globToRegExp(glob).test(normPath(path));
-}
-function matchesAny(path, globs) {
-  return !!globs?.some((g) => matchesGlob(path, g));
-}
-function fixedDir(g) {
-  const i = g.search(/[*?{[]/);
-  const fixed = i < 0 ? g : g.slice(0, i);
-  return i < 0 ? fixed.replace(/\/+$/, "") : fixed.slice(0, Math.max(0, fixed.lastIndexOf("/"))).replace(/\/+$/, "");
-}
-function tokenMatchesAny(token, globs) {
-  if (!globs?.length) return false;
-  const t = normPath(token);
-  if (!/[*?{[]/.test(t)) return matchesAny(t, globs);
-  const dir = fixedDir(t);
-  if (!dir) return false;
-  return globs.some((g) => {
-    if (matchesGlob(dir, g)) return true;
-    const rule = fixedDir(normPath(g));
-    return rule === dir || rule.startsWith(dir + "/");
-  });
-}
-function pathsIn(text3) {
-  const out = /* @__PURE__ */ new Set();
-  for (const word of text3.split(/[\s|<>&;()"'`=,]+/)) {
-    const w = word.replace(/[:.!?]+$/, "");
-    if (!w || /^[a-z]\.[a-z]$/i.test(w)) continue;
-    const pathy = /^[\w@.~*?{}[\]+-]*\/[\w@.~*?{}[\]/+-]*$/.test(w) && /[\w*?]/.test(w);
-    const file3 = /^[\w@.*?{}-]*[\w*?}-]\.[a-z]{1,5}$/i.test(w);
-    if (pathy || file3) out.add(normPath(w));
-  }
-  return [...out];
-}
-
-// src/recall/topics.ts
-var STOP = new Set(
-  "a an the and or but if then else when while for to of in on at by with from into onto over under about after before this that these those it its is are was were be been being do does did done don't dont doesn't not no yes we you i they he she our your my their me us them can could should would will shall may might must always never ever from now on going forward until unless only also just still please make sure remember use using used run running file files code thing things stuff something anything everything here there project repo repository folder dir directory instead because rule rules want need like keep let lets every each all any some more most less very really much many new old good bad same other".split(" ")
-);
-var DERIVE_STOP = new Set(
-  "src lib app apps test tests spec packages package components component pages page utils util index main dist build fail failed failure error errors public assets edit add fix leave keep alone change update touch modify create delete remove write read next source code".split(" ")
-);
-function stem(w) {
-  if (w.length > 4 && w.endsWith("ies")) return w.slice(0, -3) + "y";
-  if (w.length > 4 && w.endsWith("es") && /(?:ss|sh|ch|x|z)es$/.test(w)) return w.slice(0, -2);
-  if (w.length > 3 && w.endsWith("s") && !w.endsWith("ss")) return w.slice(0, -1);
-  return w;
-}
-function words(text3) {
-  const out = /* @__PURE__ */ new Set();
-  const spaced = text3.replace(/['’]/g, "").replace(/([a-z])([A-Z])/g, "$1 $2");
-  for (const w of spaced.toLowerCase().match(/[a-z][a-z0-9]+/g) ?? []) {
-    if (!STOP.has(w)) out.add(stem(w));
-  }
-  return out;
-}
-function deriveTopics(text3, paths = []) {
-  const out = [];
-  const add = (w) => {
-    if (w.length >= 4 && !STOP.has(w) && !DERIVE_STOP.has(w) && !out.includes(w) && out.length < 6) out.push(w);
-  };
-  for (const p of paths) {
-    for (const seg of p.split("/").reverse()) {
-      if (/[*?{]/.test(seg) || !seg) continue;
-      add(stem(seg.replace(/\.[a-z0-9]+$/i, "").toLowerCase()));
-    }
-  }
-  for (const w of text3.toLowerCase().replace(/[^a-z0-9\s-]/g, " ").split(/\s+/)) {
-    if (w.length >= 4 && !/^\d+$/.test(w)) add(stem(w.replace(/-+$/, "")));
-  }
-  return out;
-}
-
-// src/recall/select.ts
-var KIND_RANK = { constraint: 0, decision: 1, lesson: 2, preference: 3 };
-var HOW_RANK = { path: 0, command: 0, tool: 1, topic: 2 };
-function isLive(r, now = /* @__PURE__ */ new Date()) {
-  if (r.status !== "active") return false;
-  if (r.expires?.type === "date" && Date.parse(r.expires.at) < now.getTime()) return false;
-  return true;
-}
-function isProjectWide(r) {
-  const s = r.scope;
-  return !s.paths?.length && !s.tools?.length && !s.commands?.length;
-}
-var isBriefed = (r) => !r.scope.paths?.length && !r.backedBy;
-function commandMatches(command, patterns) {
-  return !!patterns?.some((p) => {
-    try {
-      return new RegExp(p).test(command);
-    } catch {
-      return false;
-    }
-  });
-}
-function actionMatch(r, s) {
-  const sc = r.scope;
-  if (isProjectWide(r)) return null;
-  let how = null;
-  if (sc.paths?.length) {
-    const targets = s.path ? [normPath(s.path)] : s.command ? pathsIn(s.command) : [];
-    if (!targets.some((t) => tokenMatchesAny(t, sc.paths))) return null;
-    how = "path";
-  }
-  if (sc.commands?.length) {
-    if (!s.command || !commandMatches(s.command, sc.commands)) return null;
-    how = how ?? "command";
-  }
-  if (sc.tools?.length && !sc.paths?.length && !sc.commands?.length) {
-    const t = s.tool?.toLowerCase();
-    if (!t || !sc.tools.some((x) => x.toLowerCase() === t)) return null;
-    how = "tool";
-  }
-  return how;
-}
-function promptMatch(r, prompt, promptWords) {
-  if (r.scope.paths?.length && pathsIn(prompt).some((p) => tokenMatchesAny(p, r.scope.paths))) return "path";
-  if (r.scope.topics?.some((t) => promptWords.has(stem(t.toLowerCase())))) return "topic";
-  return null;
-}
-function select(rules, s, opts = {}) {
-  const now = s.now ?? /* @__PURE__ */ new Date();
-  const promptWords = s.prompt ? words(s.prompt) : /* @__PURE__ */ new Set();
-  const out = [];
-  for (const r of rules) {
-    if (!isLive(r, now) || opts.exclude?.has(r.id)) continue;
-    const how = s.prompt !== void 0 ? promptMatch(r, s.prompt, promptWords) : actionMatch(r, s);
-    if (how) out.push({ rule: r, how });
-  }
-  out.sort(
-    (a, b) => HOW_RANK[a.how] - HOW_RANK[b.how] || KIND_RANK[a.rule.kind] - KIND_RANK[b.rule.kind] || (a.rule.when < b.rule.when ? 1 : a.rule.when > b.rule.when ? -1 : 0)
-  );
-  return out.slice(0, opts.limit ?? 3);
-}
-
-// src/curate/report.ts
-import { createHash as createHash3 } from "node:crypto";
-import { existsSync as existsSync7, readFileSync as readFileSync9, statSync as statSync6 } from "node:fs";
-import { dirname as dirname3, join as join8 } from "node:path";
-
-// src/curate/compare.ts
-function words2(text3) {
-  const out = /* @__PURE__ */ new Set();
-  for (const w of text3.replace(/['’]/g, "").toLowerCase().match(/[a-z][a-z0-9]+/g) ?? []) {
-    let s = stem(w);
-    const base = s.slice(0, -3).replace(/(.)\1$/, "$1");
-    if (s.length > 5 && s.endsWith("ing") && (base.length >= 4 || STOP.has(base))) s = base;
-    if (!STOP.has(s) && !STOP.has(w)) out.add(s);
-  }
-  return out;
-}
-var m = (...names) => names.map((n) => [n, new RegExp(`\\b${n}\\b`, "gi")]);
-var GROUPS = [
-  { tool: true, pm: true, members: m("npm", "pnpm", "yarn", "bun") },
-  { tool: true, subject: true, members: m("jest", "vitest", "mocha") },
-  { tool: true, members: m("pytest", "unittest") },
-  { tool: true, members: m("pip", "uv", "poetry") },
-  { subject: true, members: [["tabs", /\btabs\b|\bindent\w* with (?:a )?tabs?\b/gi], ["spaces", /\bspaces?\b(?! in (?:file|folder|path|name))/gi]] },
-  { subject: true, members: [["single", /\bsingle[- ]quotes?\b/gi], ["double", /\bdouble[- ]quotes?\b/gi]] },
-  { subject: true, members: [["semicolons", /\bsemicolons?\b|\bsemi-colons?\b/gi]] },
-  { subject: true, members: [["default", /\bdefault exports?\b/gi], ["named", /\bnamed exports?\b/gi]] },
-  { subject: true, members: [["class", /\bclass(?:-based)? components?\b/gi], ["function", /\bfunction(?:al)? components?\b/gi]] }
-];
-var NEG_LINE = /\b(never|don'?t|do not|doesn'?t|avoid|must not|should not|shouldn'?t|mustn'?t|no|not allowed|forbidden|banned?)\b/i;
-var NEG_CLAUSE = /\b(not|never|don'?t|do not|doesn'?t|avoid|no|instead of|rather than|without|stop|banned?|forbid\w*)\b/i;
-var POS_LINE = /\b(always|must|prefer|should|use|run|write|keep)\b/i;
-var PICK = /\b(use|using|install\w*|switch\w*|moved?|migrat\w*|package manag\w*|dependenc\w*|deps|workspace|with|via|instead|prefer\w*|not|never|don'?t)\b/i;
-var CHOOSE = /\b(?:use|using|used|install\w*|with|via|switch\w*|migrat\w*)\b/i;
-var ONLY_NEG = /^\W*(?:and |but )?(?:not|no|instead of|rather than)\W*$/i;
-var BAD = /^\s*(?:breaks?|broke|is broken|are broken|fails?|is deprecated|no longer)\b/i;
-var FROM = /\b(?:switch\w*|moved?|migrat\w*) from\s*$/i;
-var PM_TOPIC = /\b(install\w*|package manag\w*|dependenc\w*|deps|workspace|monorepo)\b/i;
-var PUBLISH = /\b(registry|publish\w*)\b/i;
-function prep(text3, why = "") {
-  const w = words2(text3);
-  const core = new Set(w);
-  const alt = /* @__PURE__ */ new Map();
-  const all = why ? `${text3}; ${why}` : text3;
-  GROUPS.forEach((g, gi) => {
-    for (const [name, re] of g.members) {
-      for (const hit of all.matchAll(re)) {
-        for (const x of words2(hit[0])) core.delete(x);
-        const clause = all.slice(0, hit.index).split(/[,;:()]|\.\s|\bbut\b/i).pop();
-        let side = "pref";
-        if (g.tool && !PICK.test(all)) side = void 0;
-        else if (BAD.test(all.slice(hit.index + hit[0].length)) || FROM.test(clause)) side = "neg";
-        else if (NEG_CLAUSE.test(clause)) side = !g.tool || CHOOSE.test(clause) || ONLY_NEG.test(clause) ? "neg" : void 0;
-        if (!side) continue;
-        const e = alt.get(gi) ?? { pref: /* @__PURE__ */ new Set(), neg: /* @__PURE__ */ new Set() };
-        (side === "neg" ? e.neg : e.pref).add(name);
-        alt.set(gi, e);
-      }
-    }
-  });
-  for (const e of alt.values()) for (const n of e.neg) e.pref.delete(n);
-  return { w, core, pol: NEG_LINE.test(text3) ? "neg" : POS_LINE.test(text3) ? "pos" : "", nums: (text3.match(/\d+/g) ?? []).join(","), pm: PM_TOPIC.test(all) && !PUBLISH.test(all), alt };
-}
-var count = (a, b) => [...a].filter((x) => b.has(x)).length;
-var same = (a, b) => a.size === b.size && count(a, b) === a.size;
-function compare(a, b) {
-  const core = count(a.core, b.core);
-  let agree = false;
-  let differ = false;
-  for (const [gi, x] of a.alt) {
-    const y = b.alt.get(gi);
-    if (!y) continue;
-    if (same(x.pref, y.pref) && same(x.neg, y.neg)) {
-      agree = true;
-      continue;
-    }
-    differ = true;
-    if (count(x.pref, y.neg) + count(y.pref, x.neg) > 0) return "conflict";
-    const g = GROUPS[gi];
-    const other = x.pref.size && y.pref.size && !count(x.pref, y.pref);
-    if (other && (g.subject || g.pm && a.pm && b.pm || core > 0 || !a.core.size || !b.core.size)) return "conflict";
-  }
-  if (!agree && a.pol && b.pol && a.pol !== b.pol && (core >= 3 || core >= 2 && same(a.core, b.core))) return "conflict";
-  if (!differ && a.pol === b.pol && a.nums === b.nums) {
-    const shared = count(a.w, b.w);
-    const small = a.core.size <= b.core.size ? a.core : b.core;
-    const [lo, hi] = a.w.size <= b.w.size ? [a.w, b.w] : [b.w, a.w];
-    if (agree && small.size === 0 && lo.size >= 2 && count(lo, hi) === lo.size) return "duplicate";
-    if (small.size >= 3 && count(a.core, b.core) === small.size || shared >= 2 && shared / (a.w.size + b.w.size - shared) >= 0.75) return "duplicate";
-  }
-  return void 0;
-}
+// src/enforce/mdrules.ts
+import { createHash as createHash4 } from "node:crypto";
+import { statSync as statSync7 } from "node:fs";
+import { join as join9 } from "node:path";
 
 // src/curate/claudemd.ts
 import { existsSync as existsSync5, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync6, statSync as statSync5 } from "node:fs";
@@ -1202,6 +930,136 @@ function scan(root) {
   return { files, lines };
 }
 
+// src/curate/report.ts
+import { createHash as createHash3 } from "node:crypto";
+import { existsSync as existsSync7, readFileSync as readFileSync9, statSync as statSync6 } from "node:fs";
+import { dirname as dirname3, join as join8 } from "node:path";
+
+// src/recall/topics.ts
+var STOP = new Set(
+  "a an the and or but if then else when while for to of in on at by with from into onto over under about after before this that these those it its is are was were be been being do does did done don't dont doesn't not no yes we you i they he she our your my their me us them can could should would will shall may might must always never ever from now on going forward until unless only also just still please make sure remember use using used run running file files code thing things stuff something anything everything here there project repo repository folder dir directory instead because rule rules want need like keep let lets every each all any some more most less very really much many new old good bad same other".split(" ")
+);
+var DERIVE_STOP = new Set(
+  "src lib app apps test tests spec packages package components component pages page utils util index main dist build fail failed failure error errors public assets edit add fix leave keep alone change update touch modify create delete remove write read next source code".split(" ")
+);
+function stem(w) {
+  if (w.length > 4 && w.endsWith("ies")) return w.slice(0, -3) + "y";
+  if (w.length > 4 && w.endsWith("es") && /(?:ss|sh|ch|x|z)es$/.test(w)) return w.slice(0, -2);
+  if (w.length > 3 && w.endsWith("s") && !w.endsWith("ss")) return w.slice(0, -1);
+  return w;
+}
+function words(text3) {
+  const out = /* @__PURE__ */ new Set();
+  const spaced = text3.replace(/['’]/g, "").replace(/([a-z])([A-Z])/g, "$1 $2");
+  for (const w of spaced.toLowerCase().match(/[a-z][a-z0-9]+/g) ?? []) {
+    if (!STOP.has(w)) out.add(stem(w));
+  }
+  return out;
+}
+function deriveTopics(text3, paths = []) {
+  const out = [];
+  const add = (w) => {
+    if (w.length >= 4 && !STOP.has(w) && !DERIVE_STOP.has(w) && !out.includes(w) && out.length < 6) out.push(w);
+  };
+  for (const p of paths) {
+    for (const seg of p.split("/").reverse()) {
+      if (/[*?{]/.test(seg) || !seg) continue;
+      add(stem(seg.replace(/\.[a-z0-9]+$/i, "").toLowerCase()));
+    }
+  }
+  for (const w of text3.toLowerCase().replace(/[^a-z0-9\s-]/g, " ").split(/\s+/)) {
+    if (w.length >= 4 && !/^\d+$/.test(w)) add(stem(w.replace(/-+$/, "")));
+  }
+  return out;
+}
+
+// src/curate/compare.ts
+function words2(text3) {
+  const out = /* @__PURE__ */ new Set();
+  for (const w of text3.replace(/['’]/g, "").toLowerCase().match(/[a-z][a-z0-9]+/g) ?? []) {
+    let s = stem(w);
+    const base = s.slice(0, -3).replace(/(.)\1$/, "$1");
+    if (s.length > 5 && s.endsWith("ing") && (base.length >= 4 || STOP.has(base))) s = base;
+    if (!STOP.has(s) && !STOP.has(w)) out.add(s);
+  }
+  return out;
+}
+var m = (...names) => names.map((n) => [n, new RegExp(`\\b${n}\\b`, "gi")]);
+var GROUPS = [
+  { tool: true, pm: true, members: m("npm", "pnpm", "yarn", "bun") },
+  { tool: true, subject: true, members: m("jest", "vitest", "mocha") },
+  { tool: true, members: m("pytest", "unittest") },
+  { tool: true, members: m("pip", "uv", "poetry") },
+  { subject: true, members: [["tabs", /\btabs\b|\bindent\w* with (?:a )?tabs?\b/gi], ["spaces", /\bspaces?\b(?! in (?:file|folder|path|name))/gi]] },
+  { subject: true, members: [["single", /\bsingle[- ]quotes?\b/gi], ["double", /\bdouble[- ]quotes?\b/gi]] },
+  { subject: true, members: [["semicolons", /\bsemicolons?\b|\bsemi-colons?\b/gi]] },
+  { subject: true, members: [["default", /\bdefault exports?\b/gi], ["named", /\bnamed exports?\b/gi]] },
+  { subject: true, members: [["class", /\bclass(?:-based)? components?\b/gi], ["function", /\bfunction(?:al)? components?\b/gi]] }
+];
+var NEG_LINE = /\b(never|don'?t|do not|doesn'?t|avoid|must not|should not|shouldn'?t|mustn'?t|no|not allowed|forbidden|banned?)\b/i;
+var NEG_CLAUSE = /\b(not|never|don'?t|do not|doesn'?t|avoid|no|instead of|rather than|without|stop|banned?|forbid\w*)\b/i;
+var POS_LINE = /\b(always|must|prefer|should|use|run|write|keep)\b/i;
+var PICK = /\b(use|using|install\w*|switch\w*|moved?|migrat\w*|package manag\w*|dependenc\w*|deps|workspace|with|via|instead|prefer\w*|not|never|don'?t)\b/i;
+var CHOOSE = /\b(?:use|using|used|install\w*|with|via|switch\w*|migrat\w*)\b/i;
+var ONLY_NEG = /^\W*(?:and |but )?(?:not|no|instead of|rather than)\W*$/i;
+var BAD = /^\s*(?:breaks?|broke|is broken|are broken|fails?|is deprecated|no longer)\b/i;
+var FROM = /\b(?:switch\w*|moved?|migrat\w*) from\s*$/i;
+var PM_TOPIC = /\b(install\w*|package manag\w*|dependenc\w*|deps|workspace|monorepo)\b/i;
+var PUBLISH = /\b(registry|publish\w*)\b/i;
+function prep(text3, why = "") {
+  const w = words2(text3);
+  const core = new Set(w);
+  const alt = /* @__PURE__ */ new Map();
+  const all = why ? `${text3}; ${why}` : text3;
+  GROUPS.forEach((g, gi) => {
+    for (const [name, re] of g.members) {
+      for (const hit of all.matchAll(re)) {
+        for (const x of words2(hit[0])) core.delete(x);
+        const clause = all.slice(0, hit.index).split(/[,;:()]|\.\s|\bbut\b/i).pop();
+        let side = "pref";
+        if (g.tool && !PICK.test(all)) side = void 0;
+        else if (BAD.test(all.slice(hit.index + hit[0].length)) || FROM.test(clause)) side = "neg";
+        else if (NEG_CLAUSE.test(clause)) side = !g.tool || CHOOSE.test(clause) || ONLY_NEG.test(clause) ? "neg" : void 0;
+        if (!side) continue;
+        const e = alt.get(gi) ?? { pref: /* @__PURE__ */ new Set(), neg: /* @__PURE__ */ new Set() };
+        (side === "neg" ? e.neg : e.pref).add(name);
+        alt.set(gi, e);
+      }
+    }
+  });
+  for (const e of alt.values()) for (const n of e.neg) e.pref.delete(n);
+  return { w, core, pol: NEG_LINE.test(text3) ? "neg" : POS_LINE.test(text3) ? "pos" : "", nums: (text3.match(/\d+/g) ?? []).join(","), pm: PM_TOPIC.test(all) && !PUBLISH.test(all), alt };
+}
+var count = (a, b) => [...a].filter((x) => b.has(x)).length;
+var same = (a, b) => a.size === b.size && count(a, b) === a.size;
+function compare(a, b) {
+  const core = count(a.core, b.core);
+  let agree = false;
+  let differ = false;
+  for (const [gi, x] of a.alt) {
+    const y = b.alt.get(gi);
+    if (!y) continue;
+    if (same(x.pref, y.pref) && same(x.neg, y.neg)) {
+      agree = true;
+      continue;
+    }
+    differ = true;
+    if (count(x.pref, y.neg) + count(y.pref, x.neg) > 0) return "conflict";
+    const g = GROUPS[gi];
+    const other = x.pref.size && y.pref.size && !count(x.pref, y.pref);
+    if (other && (g.subject || g.pm && a.pm && b.pm || core > 0 || !a.core.size || !b.core.size)) return "conflict";
+  }
+  if (!agree && a.pol && b.pol && a.pol !== b.pol && (core >= 3 || core >= 2 && same(a.core, b.core))) return "conflict";
+  if (!differ && a.pol === b.pol && a.nums === b.nums) {
+    const shared = count(a.w, b.w);
+    const small = a.core.size <= b.core.size ? a.core : b.core;
+    const [lo, hi] = a.w.size <= b.w.size ? [a.w, b.w] : [b.w, a.w];
+    if (agree && small.size === 0 && lo.size >= 2 && count(lo, hi) === lo.size) return "duplicate";
+    if (small.size >= 3 && count(a.core, b.core) === small.size || shared >= 2 && shared / (a.w.size + b.w.size - shared) >= 0.75) return "duplicate";
+  }
+  return void 0;
+}
+
 // src/state/stats.ts
 import { mkdirSync as mkdirSync5, readFileSync as readFileSync7 } from "node:fs";
 import { join as join6 } from "node:path";
@@ -1239,6 +1097,88 @@ function countSurfaced(root, ids) {
       r.lastSurfaced = at2;
     }
   });
+}
+
+// src/recall/glob.ts
+var cache2 = /* @__PURE__ */ new Map();
+function normPath(p) {
+  return p.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "").replace(/\/{2,}/g, "/");
+}
+function globToRegExp(glob) {
+  const raw = glob.trim();
+  const hit = cache2.get(raw);
+  if (hit) return hit;
+  let g = normPath(raw);
+  const anchored = /^\.?\//.test(raw) || g.replace(/\/+$/, "").includes("/");
+  const head = anchored ? "^" : "^(?:.*/)?";
+  let tail = "";
+  let body = "";
+  if (g.endsWith("/**")) {
+    g = g.slice(0, -3);
+    tail = "(?:/.*)?";
+  } else if (!/[*?{]/.test(g)) {
+    g = g.replace(/\/+$/, "");
+    tail = "(?:/.*)?";
+  } else if (g.endsWith("/")) tail = ".*";
+  if (!/[*?{]/.test(g)) body = g.replace(/[.+^$()|[\]\\]/g, "\\$&");
+  else {
+    for (let i = 0; i < g.length; i++) {
+      const c = g[i];
+      if (c === "*") {
+        if (g[i + 1] === "*") {
+          const slashAfter = g[i + 2] === "/";
+          body += slashAfter ? "(?:.*/)?" : ".*";
+          i += slashAfter ? 2 : 1;
+        } else body += "[^/]*";
+      } else if (c === "?") body += "[^/]";
+      else if (c === "{") {
+        const end = g.indexOf("}", i);
+        if (end < 0) body += "\\{";
+        else {
+          body += `(?:${g.slice(i + 1, end).split(",").map((s) => s.replace(/[.+^$()|[\]\\*?]/g, "\\$&")).join("|")})`;
+          i = end;
+        }
+      } else if (".+^$()|[]\\".includes(c)) body += `\\${c}`;
+      else body += c;
+    }
+  }
+  const out = new RegExp(`${head}${body}${tail}$`);
+  cache2.set(raw, out);
+  return out;
+}
+function matchesGlob(path, glob) {
+  return globToRegExp(glob).test(normPath(path));
+}
+function matchesAny(path, globs) {
+  return !!globs?.some((g) => matchesGlob(path, g));
+}
+function fixedDir(g) {
+  const i = g.search(/[*?{[]/);
+  const fixed = i < 0 ? g : g.slice(0, i);
+  return i < 0 ? fixed.replace(/\/+$/, "") : fixed.slice(0, Math.max(0, fixed.lastIndexOf("/"))).replace(/\/+$/, "");
+}
+function tokenMatchesAny(token, globs) {
+  if (!globs?.length) return false;
+  const t = normPath(token);
+  if (!/[*?{[]/.test(t)) return matchesAny(t, globs);
+  const dir = fixedDir(t);
+  if (!dir) return false;
+  return globs.some((g) => {
+    if (matchesGlob(dir, g)) return true;
+    const rule = fixedDir(normPath(g));
+    return rule === dir || rule.startsWith(dir + "/");
+  });
+}
+function pathsIn(text3) {
+  const out = /* @__PURE__ */ new Set();
+  for (const word of text3.split(/[\s|<>&;()"'`=,]+/)) {
+    const w = word.replace(/[:.!?]+$/, "");
+    if (!w || /^[a-z]\.[a-z]$/i.test(w)) continue;
+    const pathy = /^[\w@.~*?{}[\]+-]*\/[\w@.~*?{}[\]/+-]*$/.test(w) && /[\w*?]/.test(w);
+    const file3 = /^[\w@.*?{}-]*[\w*?}-]\.[a-z]{1,5}$/i.test(w);
+    if (pathy || file3) out.add(normPath(w));
+  }
+  return [...out];
 }
 
 // src/lifecycle/anchors.ts
@@ -1783,51 +1723,7 @@ function prune(root) {
   return res.value;
 }
 
-// src/hooks/recall.ts
-function recall(root, payload, rules, situation, channel, limit = 3) {
-  const state = readSession(root, payload.session_id ?? "unknown");
-  const constraints = new Set(rules.filter((r) => r.kind === "constraint").map((r) => r.id));
-  const seen = surfacedIn(state, agentKey(payload.agent_id), channel, constraints);
-  if (channel === "action" && situation.command) {
-    for (const r of rules) if (r.kind === "lesson" && r.scope.commands?.length) seen.delete(r.id);
-  }
-  if (channel === "talk") for (const id of inClaudeMd(root, rules)) seen.add(id);
-  return select(rules, situation, { limit, exclude: seen }).map((m2) => m2.rule);
-}
-function markShown(root, payload, ids, channel) {
-  if (!ids.length) return;
-  const agent = agentKey(payload.agent_id);
-  try {
-    updateSession(root, payload.session_id ?? "unknown", (s) => {
-      for (const id of ids) {
-        if (channel === "talk") (s.surfaced[agent] ??= {})[id] = s.epoch;
-        else {
-          const call = s.calls[agent] ?? 0;
-          const prev = (s.acted[agent] ??= {})[id];
-          s.acted[agent][id] = { epoch: s.epoch, call, since: prev?.epoch === s.epoch ? prev.since ?? prev.call : call };
-        }
-      }
-    });
-  } catch {
-  }
-  try {
-    countSurfaced(root, ids);
-  } catch {
-  }
-}
-function ruleBlock(title, rules) {
-  return [title, ...rules.map(contextLine)].join("\n");
-}
-
-// src/hooks/names.ts
-var TOOL_PREFIX = "mcp__plugin_never-say-it-twice_memory__";
-var tool = (name) => `${TOOL_PREFIX}${name}`;
-var isOwnTool = (name) => typeof name === "string" && name.startsWith(TOOL_PREFIX);
-
 // src/enforce/mdrules.ts
-import { createHash as createHash4 } from "node:crypto";
-import { statSync as statSync7 } from "node:fs";
-import { join as join9 } from "node:path";
 var PROGRAMS = "npm yarn pnpm bun npx pip pip3 pipenv poetry uv conda jest vitest mocha pytest docker podman docker-compose make cargo go gradle mvn".split(" ").filter((w) => w !== "go" && w !== "make");
 var KNOWN = /* @__PURE__ */ new Set([...PROGRAMS, ..."git make go rm sudo kubectl terraform helm node python python3 ruby deno bash sh".split(" ")]);
 var isCommand = (t) => KNOWN.has(t.split(/\s/)[0]) || /^\.{0,2}\//.test(t) || /\s/.test(t) || /^[\w-]+\.(?:sh|bash)$/.test(t);
@@ -1950,6 +1846,112 @@ function mdRules(root, rules) {
     return [];
   }
 }
+
+// src/hooks/session-start.ts
+import { existsSync as existsSync9 } from "node:fs";
+
+// src/recall/select.ts
+var KIND_RANK = { constraint: 0, decision: 1, lesson: 2, preference: 3 };
+var HOW_RANK = { path: 0, command: 0, tool: 1, topic: 2 };
+function isLive(r, now = /* @__PURE__ */ new Date()) {
+  if (r.status !== "active") return false;
+  if (r.expires?.type === "date" && Date.parse(r.expires.at) < now.getTime()) return false;
+  return true;
+}
+function isProjectWide(r) {
+  const s = r.scope;
+  return !s.paths?.length && !s.tools?.length && !s.commands?.length;
+}
+var isBriefed = (r) => !r.scope.paths?.length && !r.backedBy;
+function commandMatches(command, patterns) {
+  return !!patterns?.some((p) => {
+    try {
+      return new RegExp(p).test(command);
+    } catch {
+      return false;
+    }
+  });
+}
+function actionMatch(r, s) {
+  const sc = r.scope;
+  if (isProjectWide(r)) return null;
+  let how = null;
+  if (sc.paths?.length) {
+    const targets = s.path ? [normPath(s.path)] : s.command ? pathsIn(s.command) : [];
+    if (!targets.some((t) => tokenMatchesAny(t, sc.paths))) return null;
+    how = "path";
+  }
+  if (sc.commands?.length) {
+    if (!s.command || !commandMatches(s.command, sc.commands)) return null;
+    how = how ?? "command";
+  }
+  if (sc.tools?.length && !sc.paths?.length && !sc.commands?.length) {
+    const t = s.tool?.toLowerCase();
+    if (!t || !sc.tools.some((x) => x.toLowerCase() === t)) return null;
+    how = "tool";
+  }
+  return how;
+}
+function promptMatch(r, prompt, promptWords) {
+  if (r.scope.paths?.length && pathsIn(prompt).some((p) => tokenMatchesAny(p, r.scope.paths))) return "path";
+  if (r.scope.topics?.some((t) => promptWords.has(stem(t.toLowerCase())))) return "topic";
+  return null;
+}
+function select(rules, s, opts = {}) {
+  const now = s.now ?? /* @__PURE__ */ new Date();
+  const promptWords = s.prompt ? words(s.prompt) : /* @__PURE__ */ new Set();
+  const out = [];
+  for (const r of rules) {
+    if (!isLive(r, now) || opts.exclude?.has(r.id)) continue;
+    const how = s.prompt !== void 0 ? promptMatch(r, s.prompt, promptWords) : actionMatch(r, s);
+    if (how) out.push({ rule: r, how });
+  }
+  out.sort(
+    (a, b) => HOW_RANK[a.how] - HOW_RANK[b.how] || KIND_RANK[a.rule.kind] - KIND_RANK[b.rule.kind] || (a.rule.when < b.rule.when ? 1 : a.rule.when > b.rule.when ? -1 : 0)
+  );
+  return out.slice(0, opts.limit ?? 3);
+}
+
+// src/hooks/recall.ts
+function recall(root, payload, rules, situation, channel, limit = 3) {
+  const state = readSession(root, payload.session_id ?? "unknown");
+  const constraints = new Set(rules.filter((r) => r.kind === "constraint").map((r) => r.id));
+  const seen = surfacedIn(state, agentKey(payload.agent_id), channel, constraints);
+  if (channel === "action" && situation.command) {
+    for (const r of rules) if (r.kind === "lesson" && r.scope.commands?.length) seen.delete(r.id);
+  }
+  if (channel === "talk") for (const id of inClaudeMd(root, rules)) seen.add(id);
+  return select(rules, situation, { limit, exclude: seen }).map((m2) => m2.rule);
+}
+function markShown(root, payload, ids, channel) {
+  if (!ids.length) return;
+  const agent = agentKey(payload.agent_id);
+  try {
+    updateSession(root, payload.session_id ?? "unknown", (s) => {
+      for (const id of ids) {
+        if (channel === "talk") (s.surfaced[agent] ??= {})[id] = s.epoch;
+        else {
+          const call = s.calls[agent] ?? 0;
+          const prev = (s.acted[agent] ??= {})[id];
+          s.acted[agent][id] = { epoch: s.epoch, call, since: prev?.epoch === s.epoch ? prev.since ?? prev.call : call };
+        }
+      }
+    });
+  } catch {
+  }
+  try {
+    countSurfaced(root, ids);
+  } catch {
+  }
+}
+function ruleBlock(title, rules) {
+  return [title, ...rules.map(contextLine)].join("\n");
+}
+
+// src/hooks/names.ts
+var TOOL_PREFIX = "mcp__plugin_never-say-it-twice_memory__";
+var tool = (name) => `${TOOL_PREFIX}${name}`;
+var isOwnTool = (name) => typeof name === "string" && name.startsWith(TOOL_PREFIX);
 
 // src/enforce/saves.ts
 var esc2 = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -2291,8 +2293,9 @@ var sessionStart = (payload, root) => {
   const notes = [...rep.claude, ...lost, stale, tidy2].filter(Boolean);
   const finish = (lines2) => ({ ...context("SessionStart", [...lines2, ...notes].join("\n")), ...rep.user.length + kept.length ? { systemMessage: [...rep.user, ...kept].join("\n") } : {} });
   if (live2.length === 0) {
+    const mdCount = mdRules(root, store.rules).length;
     return finish(
-      store.rules.length ? [`Project memory (never-say-it-twice) has no active rules. To keep a new lasting rule: ${tool("remember")}.`] : [`Project memory (never-say-it-twice) is on and empty. When the user states a lasting rule, preference or decision, save it with ${tool("remember")}.`]
+      store.rules.length ? [`Project memory (never-say-it-twice) has no active rules. To keep a new lasting rule: ${tool("remember")}.`] : mdCount ? [`Project memory (never-say-it-twice) is on: it watches ${mdCount} rule${mdCount === 1 ? "" : "s"} from CLAUDE.md (ids md_\u2026: ${tool("list_rules")}). When the user states a lasting rule, preference or decision, save it with ${tool("remember")}.`] : [`Project memory (never-say-it-twice) is on and empty. When the user states a lasting rule, preference or decision, save it with ${tool("remember")}.`]
     );
   }
   const dup = inClaudeMd(root, live2);
@@ -3797,7 +3800,7 @@ function checkable(root, stored) {
 }
 function scorecard(root, stored) {
   const stats = readStats(root);
-  const md = mdRules(root, stored).filter((r) => stats[r.id]);
+  const md = mdRules(root, stored);
   const rows = [...stored.filter((r) => r.status === "active"), ...md].map((r) => ({ r, x: stats[r.id], breaks: violationCount(stats[r.id]), saves: stats[r.id]?.savesTotal ?? 0, shown: stats[r.id]?.surfaced ?? 0 }));
   if (!rows.length) return "No rules to score yet.";
   rows.sort((a, b) => b.breaks - a.breaks || a.saves - b.saves || b.shown - a.shown);
@@ -3832,7 +3835,7 @@ var listRules = {
     if (store.readOnly) return text2(`Project memory is paused: ${store.readOnly}.`, true);
     if (args.view === "score") return text2(scorecard(root, store.rules));
     const all = args.status === "all";
-    let rules = store.rules.filter((r) => all || r.status === "active");
+    let rules = [...store.rules.filter((r) => all || r.status === "active"), ...mdRules(root, store.rules)];
     const path = str(args.path, "path");
     if (path) {
       const rel = relativeTo(root, path) ?? normPath(path);
@@ -3846,7 +3849,7 @@ var listRules = {
         return [...q2].every((x) => w.has(x));
       });
     }
-    if (rules.length === 0) return text2(store.rules.length ? "No matching rules." : "No rules remembered for this project yet.");
+    if (rules.length === 0) return text2(store.rules.length || path || query ? "No matching rules." : "No rules remembered for this project yet.");
     const stats = readStats(root);
     const lines = rules.map((r) => {
       const n = violationCount(stats[r.id]);
