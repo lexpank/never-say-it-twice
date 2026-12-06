@@ -27,6 +27,7 @@ export const sessionStart: Handler = (payload, root) => {
     // A fresh context: rules shown before are gone from it, so they may be shown again.
     updateSession(root, sid, (s) => {
       s.epoch++;
+      s.injected = { chars: 0, events: 0 }; // a new context starts empty
     });
   } else cleanupSessions(root);
 

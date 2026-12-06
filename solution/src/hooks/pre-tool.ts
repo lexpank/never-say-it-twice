@@ -5,7 +5,7 @@ import { approveMode } from "../config.ts";
 import type { Rule } from "../store/schema.ts";
 import { load } from "../store/store.ts";
 import { markShown, recall, ruleBlock } from "./recall.ts";
-import { agentKey, countCall, updateSession } from "../state/session.ts";
+import { agentKey, countCall, overBudget, updateSession } from "../state/session.ts";
 import { relativeTo } from "../store/paths.ts";
 import type { Action } from "../enforce/match.ts";
 import { mdRules } from "../enforce/mdrules.ts";
@@ -76,7 +76,9 @@ export const preToolUse: Handler = (payload, root) => {
   }
   // A rule broken before is shown every time, whatever this context has seen.
   const stickyIds = new Set(sticky.map((r) => r.id));
-  const rules = recall(root, payload, all, situation, "action").filter((r) => !stickyIds.has(r.id));
+  // Over the session's budget only the rules broken before and the lessons still speak; the ordinary reminders wait.
+  const over = overBudget(root, payload.session_id ?? "unknown");
+  const rules = recall(root, payload, all, situation, "action").filter((r) => !stickyIds.has(r.id) && (!over || r.kind === "lesson"));
   notePending(root, payload, all, action, passed, [...stickyIds, ...rules.map((r) => r.id)]);
   if (!rules.length && !sticky.length) return;
   const text = [
@@ -103,6 +105,7 @@ function searchRecall(root: string, payload: Parameters<Handler>[0], tool: strin
   if (!dir) return;
   const store = load(root);
   if (store.readOnly) return;
+  if (overBudget(root, payload.session_id ?? "unknown")) return;
   const rules = recall(root, payload, [...store.rules, ...mdRules(root, store.rules)], { tool, path: dir }, "action");
   if (!rules.length) return;
   const out = context("PreToolUse", ruleBlock(`never-say-it-twice: project rules for ${dir}:`, rules));

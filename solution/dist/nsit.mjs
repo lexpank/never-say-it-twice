@@ -292,43 +292,62 @@ function audit(root, entry) {
   }
 }
 
-// src/hooks/io.ts
-var CONTEXT_CAP = 4e3;
-function context(event, text3) {
-  const t = text3.length > CONTEXT_CAP ? text3.slice(0, CONTEXT_CAP - 20) + "\n\u2026(more omitted)" : text3;
-  return { hookSpecificOutput: { hookEventName: event, additionalContext: t } };
+// src/state/session.ts
+import { existsSync as existsSync4, mkdirSync as mkdirSync3, readdirSync as readdirSync2, readFileSync as readFileSync5, statSync as statSync4, unlinkSync as unlinkSync2 } from "node:fs";
+import { join as join4 } from "node:path";
+
+// src/store/lock.ts
+import { closeSync, linkSync, openSync, readFileSync as readFileSync2, renameSync, statSync as statSync2, unlinkSync, writeSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+var STALE_MS = 1e4;
+function sleep(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
-async function readStdin() {
-  if (process.stdin.isTTY) return "";
-  const chunks = [];
-  for await (const c of process.stdin) chunks.push(c);
-  return Buffer.concat(chunks).toString("utf8");
-}
-async function handle(raw, handler) {
-  let payload;
+function tryAcquire(path, token) {
   try {
-    payload = raw.trim() ? JSON.parse(raw) : {};
-  } catch {
-    return "";
-  }
-  const root = projectRoot(payload.cwd);
-  try {
-    const out = await handler(payload, root);
-    return out ? JSON.stringify(out) : "";
+    const fd = openSync(path, "wx");
+    writeSync(fd, token);
+    closeSync(fd);
+    return true;
   } catch (e) {
-    audit(root, { event: "hook-error", hook: payload.hook_event_name, error: String(e?.message ?? e).slice(0, 300) });
-    return "";
+    if (e.code !== "EEXIST") throw e;
+    return false;
   }
 }
-async function runHook(handler, budgetMs = 1500) {
-  const timer = setTimeout(() => process.exit(0), budgetMs);
-  timer.unref();
+function breakIfStale(path) {
   try {
-    const out = await handle(await readStdin(), handler);
-    if (out) process.stdout.write(out + "\n");
+    if (Date.now() - statSync2(path).mtimeMs <= STALE_MS) return;
+    const aside = `${path}.${process.pid}.${randomBytes(3).toString("hex")}.stale`;
+    renameSync(path, aside);
+    if (Date.now() - statSync2(aside).mtimeMs <= STALE_MS) {
+      try {
+        linkSync(aside, path);
+      } catch {
+      }
+    }
+    unlinkSync(aside);
   } catch {
   }
-  process.exit(0);
+}
+function withLock(path, fn, timeoutMs = 2e3) {
+  const token = `${process.pid} ${randomBytes(4).toString("hex")} ${(/* @__PURE__ */ new Date()).toISOString()}
+`;
+  const deadline = Date.now() + timeoutMs;
+  let wait = 5;
+  while (!tryAcquire(path, token)) {
+    breakIfStale(path);
+    if (Date.now() > deadline) throw new Error("store is busy (lock held)");
+    sleep(wait + Math.random() * wait);
+    wait = Math.min(wait * 2, 100);
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      if (readFileSync2(path, "utf8") === token) unlinkSync(path);
+    } catch {
+    }
+  }
 }
 
 // src/store/store.ts
@@ -395,60 +414,6 @@ function textId(text3) {
 }
 function sortRules(rules) {
   return [...rules].sort((a, b) => a.when < b.when ? -1 : a.when > b.when ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-}
-
-// src/store/lock.ts
-import { closeSync, linkSync, openSync, readFileSync as readFileSync2, renameSync, statSync as statSync2, unlinkSync, writeSync } from "node:fs";
-import { randomBytes } from "node:crypto";
-var STALE_MS = 1e4;
-function sleep(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-function tryAcquire(path, token) {
-  try {
-    const fd = openSync(path, "wx");
-    writeSync(fd, token);
-    closeSync(fd);
-    return true;
-  } catch (e) {
-    if (e.code !== "EEXIST") throw e;
-    return false;
-  }
-}
-function breakIfStale(path) {
-  try {
-    if (Date.now() - statSync2(path).mtimeMs <= STALE_MS) return;
-    const aside = `${path}.${process.pid}.${randomBytes(3).toString("hex")}.stale`;
-    renameSync(path, aside);
-    if (Date.now() - statSync2(aside).mtimeMs <= STALE_MS) {
-      try {
-        linkSync(aside, path);
-      } catch {
-      }
-    }
-    unlinkSync(aside);
-  } catch {
-  }
-}
-function withLock(path, fn, timeoutMs = 2e3) {
-  const token = `${process.pid} ${randomBytes(4).toString("hex")} ${(/* @__PURE__ */ new Date()).toISOString()}
-`;
-  const deadline = Date.now() + timeoutMs;
-  let wait = 5;
-  while (!tryAcquire(path, token)) {
-    breakIfStale(path);
-    if (Date.now() > deadline) throw new Error("store is busy (lock held)");
-    sleep(wait + Math.random() * wait);
-    wait = Math.min(wait * 2, 100);
-  }
-  try {
-    return fn();
-  } finally {
-    try {
-      if (readFileSync2(path, "utf8") === token) unlinkSync(path);
-    } catch {
-    }
-  }
 }
 
 // src/store/lifestate.ts
@@ -578,6 +543,136 @@ function newId() {
   let s = "r_";
   for (const b of randomBytes2(8)) s += B322[b & 31];
   return s;
+}
+
+// src/state/session.ts
+var LOCK_WAIT_MS = 800;
+var MAX_AGE_MS = 14 * 24 * 3600 * 1e3;
+function sessionsDir(root) {
+  const data = process.env.CLAUDE_PLUGIN_DATA;
+  return data ? join4(data, "sessions") : join4(memoryPaths(root).state, "sessions");
+}
+function fileFor(root, sessionId) {
+  return join4(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
+}
+var empty = () => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], once: {}, pending: {}, delivered: {}, injected: { chars: 0, events: 0 }, turn: { signal: null, captured: false, broken: [] } });
+function readSession(root, sessionId) {
+  try {
+    const s = JSON.parse(readFileSync5(fileFor(root, sessionId), "utf8"));
+    return { ...empty(), ...s, turn: { ...empty().turn, ...s.turn } };
+  } catch {
+    return empty();
+  }
+}
+function updateSession(root, sessionId, fn) {
+  const file3 = fileFor(root, sessionId);
+  if (!process.env.CLAUDE_PLUGIN_DATA) ensureMemoryDir(memoryPaths(root));
+  mkdirSync3(sessionsDir(root), { recursive: true });
+  return withLock(
+    `${file3}.lock`,
+    () => {
+      const s = readSession(root, sessionId);
+      const value = fn(s);
+      atomicWrite(file3, JSON.stringify(scrubDeep(s, contextFor(root))));
+      return value;
+    },
+    LOCK_WAIT_MS
+  );
+}
+var MAX_SESSION_CHARS = 6e3;
+var overBudget = (root, sessionId) => readSession(root, sessionId).injected.chars >= MAX_SESSION_CHARS;
+function injectedStats(root) {
+  try {
+    const dir = sessionsDir(root);
+    const files = readdirSync2(dir).filter((n) => n.endsWith(".json")).map((n) => ({ n, t: statSync4(join4(dir, n)).mtimeMs })).sort((a, b) => b.t - a.t).slice(0, 20);
+    const all = files.map((f) => ({ chars: 0, events: 0, ...JSON.parse(readFileSync5(join4(dir, f.n), "utf8")).injected }));
+    const used = all.filter((x) => x.chars > 0);
+    return used.length ? { latest: all[0], avg: used.reduce((n, x) => n + x.chars, 0) / used.length } : void 0;
+  } catch {
+    return void 0;
+  }
+}
+var agentKey = (agentId) => typeof agentId === "string" && agentId ? agentId : "main";
+var RESHOW_AFTER_CALLS = 25;
+function surfacedIn(s, agent, channel = "talk", constraints = /* @__PURE__ */ new Set()) {
+  if (channel === "talk") {
+    const seen = s.surfaced[agent] ?? {};
+    return new Set(Object.keys(seen).filter((id) => seen[id] === s.epoch));
+  }
+  const acted = s.acted[agent] ?? {};
+  const now = s.calls[agent] ?? 0;
+  return new Set(
+    Object.keys(acted).filter((id) => acted[id].epoch === s.epoch && !(constraints.has(id) && now - acted[id].call >= RESHOW_AFTER_CALLS))
+  );
+}
+function countCall(root, sessionId, agent, bash = false) {
+  return updateSession(root, sessionId, (s) => {
+    if (bash) s.bashCalls[agent] = (s.bashCalls[agent] ?? 0) + 1;
+    return s.calls[agent] = (s.calls[agent] ?? 0) + 1;
+  });
+}
+function cleanupSessions(root) {
+  const dir = sessionsDir(root);
+  if (!existsSync4(dir)) return;
+  const now = Date.now();
+  for (const name of readdirSync2(dir)) {
+    try {
+      const p = join4(dir, name);
+      if (now - statSync4(p).mtimeMs > MAX_AGE_MS) unlinkSync2(p);
+    } catch {
+    }
+  }
+}
+
+// src/hooks/io.ts
+var CONTEXT_CAP = 4e3;
+function context(event, text3) {
+  const t = text3.length > CONTEXT_CAP ? text3.slice(0, CONTEXT_CAP - 20) + "\n\u2026(more omitted)" : text3;
+  return { hookSpecificOutput: { hookEventName: event, additionalContext: t } };
+}
+async function readStdin() {
+  if (process.stdin.isTTY) return "";
+  const chunks = [];
+  for await (const c of process.stdin) chunks.push(c);
+  return Buffer.concat(chunks).toString("utf8");
+}
+function meter(root, payload, out) {
+  const c = out.hookSpecificOutput?.additionalContext;
+  if (typeof c !== "string" || !c) return;
+  try {
+    updateSession(root, payload.session_id ?? "unknown", (s) => {
+      s.injected.chars += c.length;
+      s.injected.events++;
+    });
+  } catch {
+  }
+}
+async function handle(raw, handler) {
+  let payload;
+  try {
+    payload = raw.trim() ? JSON.parse(raw) : {};
+  } catch {
+    return "";
+  }
+  const root = projectRoot(payload.cwd);
+  try {
+    const out = await handler(payload, root);
+    if (out) meter(root, payload, out);
+    return out ? JSON.stringify(out) : "";
+  } catch (e) {
+    audit(root, { event: "hook-error", hook: payload.hook_event_name, error: String(e?.message ?? e).slice(0, 300) });
+    return "";
+  }
+}
+async function runHook(handler, budgetMs = 1500) {
+  const timer = setTimeout(() => process.exit(0), budgetMs);
+  timer.unref();
+  try {
+    const out = await handle(await readStdin(), handler);
+    if (out) process.stdout.write(out + "\n");
+  } catch {
+  }
+  process.exit(0);
 }
 
 // src/recall/glob.ts
@@ -760,74 +855,6 @@ function select(rules, s, opts = {}) {
     (a, b) => HOW_RANK[a.how] - HOW_RANK[b.how] || KIND_RANK[a.rule.kind] - KIND_RANK[b.rule.kind] || (a.rule.when < b.rule.when ? 1 : a.rule.when > b.rule.when ? -1 : 0)
   );
   return out.slice(0, opts.limit ?? 3);
-}
-
-// src/state/session.ts
-import { existsSync as existsSync4, mkdirSync as mkdirSync3, readdirSync as readdirSync2, readFileSync as readFileSync5, statSync as statSync4, unlinkSync as unlinkSync2 } from "node:fs";
-import { join as join4 } from "node:path";
-var LOCK_WAIT_MS = 800;
-var MAX_AGE_MS = 14 * 24 * 3600 * 1e3;
-function sessionsDir(root) {
-  const data = process.env.CLAUDE_PLUGIN_DATA;
-  return data ? join4(data, "sessions") : join4(memoryPaths(root).state, "sessions");
-}
-function fileFor(root, sessionId) {
-  return join4(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
-}
-var empty = () => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], once: {}, pending: {}, delivered: {}, turn: { signal: null, captured: false, broken: [] } });
-function readSession(root, sessionId) {
-  try {
-    const s = JSON.parse(readFileSync5(fileFor(root, sessionId), "utf8"));
-    return { ...empty(), ...s, turn: { ...empty().turn, ...s.turn } };
-  } catch {
-    return empty();
-  }
-}
-function updateSession(root, sessionId, fn) {
-  const file3 = fileFor(root, sessionId);
-  if (!process.env.CLAUDE_PLUGIN_DATA) ensureMemoryDir(memoryPaths(root));
-  mkdirSync3(sessionsDir(root), { recursive: true });
-  return withLock(
-    `${file3}.lock`,
-    () => {
-      const s = readSession(root, sessionId);
-      const value = fn(s);
-      atomicWrite(file3, JSON.stringify(scrubDeep(s, contextFor(root))));
-      return value;
-    },
-    LOCK_WAIT_MS
-  );
-}
-var agentKey = (agentId) => typeof agentId === "string" && agentId ? agentId : "main";
-var RESHOW_AFTER_CALLS = 25;
-function surfacedIn(s, agent, channel = "talk", constraints = /* @__PURE__ */ new Set()) {
-  if (channel === "talk") {
-    const seen = s.surfaced[agent] ?? {};
-    return new Set(Object.keys(seen).filter((id) => seen[id] === s.epoch));
-  }
-  const acted = s.acted[agent] ?? {};
-  const now = s.calls[agent] ?? 0;
-  return new Set(
-    Object.keys(acted).filter((id) => acted[id].epoch === s.epoch && !(constraints.has(id) && now - acted[id].call >= RESHOW_AFTER_CALLS))
-  );
-}
-function countCall(root, sessionId, agent, bash = false) {
-  return updateSession(root, sessionId, (s) => {
-    if (bash) s.bashCalls[agent] = (s.bashCalls[agent] ?? 0) + 1;
-    return s.calls[agent] = (s.calls[agent] ?? 0) + 1;
-  });
-}
-function cleanupSessions(root) {
-  const dir = sessionsDir(root);
-  if (!existsSync4(dir)) return;
-  const now = Date.now();
-  for (const name of readdirSync2(dir)) {
-    try {
-      const p = join4(dir, name);
-      if (now - statSync4(p).mtimeMs > MAX_AGE_MS) unlinkSync2(p);
-    } catch {
-    }
-  }
 }
 
 // src/recall/format.ts
@@ -1896,7 +1923,7 @@ function sinceLast(root) {
   if (!saves && !breaks) return [];
   writeLife2(root, { ...life, summaryAt: (/* @__PURE__ */ new Date()).toISOString() });
   const n = (k, w) => `${k} ${w}${k === 1 ? "" : "s"}`;
-  return [`\u{1F6E1} last session: ${[saves ? n(saves, "save") : "", breaks ? n(breaks, "break") : ""].filter(Boolean).join(", ")}`];
+  return [`\u{1F6E1} last session: ${[saves ? n(saves, "save") : "", breaks ? n(breaks, "break") : ""].filter(Boolean).join(", ")} (details: /rules score)`];
 }
 
 // src/lifecycle/sweep.ts
@@ -2122,6 +2149,7 @@ var sessionStart = (payload, root) => {
   if (payload.source === "compact" || payload.source === "clear") {
     updateSession(root, sid, (s) => {
       s.epoch++;
+      s.injected = { chars: 0, events: 0 };
     });
   } else cleanupSessions(root);
   let changes = [];
@@ -2739,7 +2767,7 @@ var userPromptSubmit = (payload, root) => {
   if (lines.length) parts.push(lines.join("\n"));
   if (tier === "strong") parts.push(NUDGE);
   let shown = [];
-  if (!store.readOnly && prompt) {
+  if (!store.readOnly && prompt && !overBudget(root, sid)) {
     const rules = recall(root, payload, store.rules, { prompt }, "talk");
     if (rules.length) parts.push(ruleBlock("never-say-it-twice: project rules related to this request:", rules));
     shown = rules.map((r) => r.id);
@@ -2806,7 +2834,8 @@ var preToolUse = (payload, root) => {
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
   }
   const stickyIds = new Set(sticky.map((r) => r.id));
-  const rules = recall(root, payload, all, situation, "action").filter((r) => !stickyIds.has(r.id));
+  const over = overBudget(root, payload.session_id ?? "unknown");
+  const rules = recall(root, payload, all, situation, "action").filter((r) => !stickyIds.has(r.id) && (!over || r.kind === "lesson"));
   notePending(root, payload, all, action, passed, [...stickyIds, ...rules.map((r) => r.id)]);
   if (!rules.length && !sticky.length) return;
   const text3 = [
@@ -2830,6 +2859,7 @@ function searchRecall(root, payload, tool2, input) {
   if (!dir) return;
   const store = load(root);
   if (store.readOnly) return;
+  if (overBudget(root, payload.session_id ?? "unknown")) return;
   const rules = recall(root, payload, [...store.rules, ...mdRules(root, store.rules)], { tool: tool2, path: dir }, "action");
   if (!rules.length) return;
   const out = context("PreToolUse", ruleBlock(`never-say-it-twice: project rules for ${dir}:`, rules));
@@ -3519,6 +3549,7 @@ var updateRule = {
     return text2(lines.join("\n"));
   }
 };
+var kchars = (n) => `${(n / 1e3).toFixed(1)}K`;
 var day = (iso) => iso ? iso.slice(0, 10) : "not yet";
 function scorecard(root, stored) {
   const stats = readStats(root);
@@ -3535,6 +3566,8 @@ function scorecard(root, stored) {
   const sum = (f) => rows.reduce((n, v) => n + f(v), 0);
   const blocking = rows.filter((v) => v.r.enforce?.mode === "block").length;
   lines.push(`Totals: ${sum((v) => v.shown)} shown, ${sum((v) => v.saves)} saves, ${sum((v) => v.breaks)} breaks, ${blocking} blocking`);
+  const inj = injectedStats(root);
+  if (inj) lines.push(`Context used: this session ~${kchars(inj.latest.chars)} (${inj.latest.events} reminder${inj.latest.events === 1 ? "" : "s"}) \xB7 avg ~${kchars(inj.avg)}/session (cap ${kchars(MAX_SESSION_CHARS)})`);
   return lines.join("\n");
 }
 var listRules = {

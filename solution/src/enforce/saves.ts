@@ -46,5 +46,5 @@ export function sinceLast(root: string): string[] {
   if (!saves && !breaks) return [];
   writeLife(root, { ...life, summaryAt: new Date().toISOString() });
   const n = (k: number, w: string) => `${k} ${w}${k === 1 ? "" : "s"}`;
-  return [`🛡 last session: ${[saves ? n(saves, "save") : "", breaks ? n(breaks, "break") : ""].filter(Boolean).join(", ")}`];
+  return [`🛡 last session: ${[saves ? n(saves, "save") : "", breaks ? n(breaks, "break") : ""].filter(Boolean).join(", ")} (details: /rules score)`];
 }

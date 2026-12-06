@@ -2,6 +2,7 @@
 // any error or timeout ends in exit 0 with no output, as if the plugin were not there.
 import { audit } from "../util/log.ts";
 import { projectRoot } from "../store/paths.ts";
+import { updateSession } from "../state/session.ts";
 
 export type HookPayload = {
   session_id?: string;
@@ -31,6 +32,20 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+/** Count what this answer puts into the session's context, for the budget. */
+function meter(root: string, payload: HookPayload, out: HookOutput): void {
+  const c = (out.hookSpecificOutput as { additionalContext?: unknown } | undefined)?.additionalContext;
+  if (typeof c !== "string" || !c) return;
+  try {
+    updateSession(root, payload.session_id ?? "unknown", (s) => {
+      s.injected.chars += c.length;
+      s.injected.events++;
+    });
+  } catch {
+    /* the meter is a nicety */
+  }
+}
+
 /** Pure core, for tests: payload text in, stdout text out. */
 export async function handle(raw: string, handler: Handler): Promise<string> {
   let payload: HookPayload;
@@ -42,6 +57,7 @@ export async function handle(raw: string, handler: Handler): Promise<string> {
   const root = projectRoot(payload.cwd);
   try {
     const out = await handler(payload, root);
+    if (out) meter(root, payload, out);
     return out ? JSON.stringify(out) : "";
   } catch (e) {
     audit(root, { event: "hook-error", hook: payload.hook_event_name, error: String((e as Error)?.message ?? e).slice(0, 300) });

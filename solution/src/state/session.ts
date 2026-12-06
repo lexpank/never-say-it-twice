@@ -54,6 +54,8 @@ export type SessionState = {
   pending: Record<string, Pending>;
   /** action channel: agentKey -> ruleId -> epoch in which a finished tool call brought it (a parallel call has not seen it yet) */
   delivered: Record<string, Record<string, number>>;
+  /** What this plugin put into the session's context (additionalContext), for the budget. */
+  injected: { chars: number; events: number };
   turn: Turn;
 };
 
@@ -71,7 +73,7 @@ function fileFor(root: string, sessionId: string): string {
   return join(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
 }
 
-const empty = (): SessionState => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], once: {}, pending: {}, delivered: {}, turn: { signal: null, captured: false, broken: [] } });
+const empty = (): SessionState => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], once: {}, pending: {}, delivered: {}, injected: { chars: 0, events: 0 }, turn: { signal: null, captured: false, broken: [] } });
 
 export function readSession(root: string, sessionId: string): SessionState {
   try {
@@ -96,6 +98,23 @@ export function updateSession<T>(root: string, sessionId: string, fn: (s: Sessio
     },
     LOCK_WAIT_MS,
   );
+}
+
+/** Past this many injected characters (about 1.5K tokens) ordinary reminders stop; blocks, repeat-offender reminders and the capture nudge stay. */
+export const MAX_SESSION_CHARS = 6000;
+export const overBudget = (root: string, sessionId: string): boolean => readSession(root, sessionId).injected.chars >= MAX_SESSION_CHARS;
+
+/** The latest session's injected context and the average over the last 20 sessions that injected anything. */
+export function injectedStats(root: string): { latest: SessionState["injected"]; avg: number } | undefined {
+  try {
+    const dir = sessionsDir(root);
+    const files = readdirSync(dir).filter((n) => n.endsWith(".json")).map((n) => ({ n, t: statSync(join(dir, n)).mtimeMs })).sort((a, b) => b.t - a.t).slice(0, 20);
+    const all = files.map((f) => ({ chars: 0, events: 0, ...(JSON.parse(readFileSync(join(dir, f.n), "utf8")) as Partial<SessionState>).injected }));
+    const used = all.filter((x) => x.chars > 0);
+    return used.length ? { latest: all[0]!, avg: used.reduce((n, x) => n + x.chars, 0) / used.length } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export const agentKey = (agentId: unknown) => (typeof agentId === "string" && agentId ? agentId : "main");

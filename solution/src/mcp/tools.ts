@@ -15,6 +15,7 @@ import { staleBlock, sweep } from "../lifecycle/sweep.ts";
 import { matchOf } from "../enforce/match.ts";
 import { mdRules } from "../enforce/mdrules.ts";
 import { isLive } from "../recall/select.ts";
+import { injectedStats, MAX_SESSION_CHARS } from "../state/session.ts";
 import { readStats, updateStats, violationCount } from "../state/stats.ts";
 import { conflictsSection, curate as curateReport, RETIRE_AFTER_DAYS } from "../curate/report.ts";
 
@@ -497,6 +498,7 @@ const updateRule: Tool = {
   },
 };
 
+const kchars = (n: number) => `${(n / 1000).toFixed(1)}K`;
 const day = (iso?: string) => (iso ? iso.slice(0, 10) : "not yet");
 
 /** One line per rule that has a record: shown, saves, breaks, mode, last shown; worst first; with the next step where there is one. */
@@ -518,6 +520,8 @@ export function scorecard(root: string, stored: Rule[]): string {
   const sum = (f: (v: (typeof rows)[number]) => number) => rows.reduce((n, v) => n + f(v), 0);
   const blocking = rows.filter((v) => v.r.enforce?.mode === "block").length;
   lines.push(`Totals: ${sum((v) => v.shown)} shown, ${sum((v) => v.saves)} saves, ${sum((v) => v.breaks)} breaks, ${blocking} blocking`);
+  const inj = injectedStats(root);
+  if (inj) lines.push(`Context used: this session ~${kchars(inj.latest.chars)} (${inj.latest.events} reminder${inj.latest.events === 1 ? "" : "s"}) · avg ~${kchars(inj.avg)}/session (cap ${kchars(MAX_SESSION_CHARS)})`);
   return lines.join("\n");
 }
 

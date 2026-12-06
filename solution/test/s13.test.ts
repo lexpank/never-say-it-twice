@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mutate } from "../src/store/store.ts";
 import { readStats, updateStats } from "../src/state/stats.ts";
+import { readSession, updateSession } from "../src/state/session.ts";
 import { TOOLS, runTool } from "../src/mcp/tools.ts";
 import { tempProject } from "./helpers/project.ts";
 import { rule } from "./helpers/project.ts";
@@ -85,7 +86,7 @@ test("S13 T1 session start: one line on what the rules did since last time", () 
   turn();
   cmd("pnpm install");
   const first = run("session-start", { source: "startup" });
-  assert.match(first.json.systemMessage, /🛡 last session: 1 save$/);
+  assert.match(first.json.systemMessage, /🛡 last session: 1 save \(details: \/rules score\)$/);
   assert.equal(run("session-start", { source: "startup" }).json?.systemMessage, undefined, "told once");
 });
 
@@ -109,4 +110,31 @@ test("S13 T2 scorecard: worst first, hints, an md rule row, totals", () => {
   assert.match(out.find((l) => l.startsWith("r_old"))!, /→ retire\? never shown in \d+ days: \/forget r_old$/);
   assert.match(out.at(-1)!, /^Totals: 16 shown, 3 saves, 2 breaks, 1 blocking$/);
   assert.equal(call("list_rules", { view: "score" }, tempProject()).text, "No rules to score yet.");
+});
+
+test("S13 T3 budget: injected chars are counted; over the cap ordinary reminders stop, blocks and broken rules stay; a compact resets", () => {
+  const { root, data, run, turn, cmd, pre } = session();
+  process.env.CLAUDE_PLUGIN_DATA = data; // the in-process reads below look where the hooks wrote
+  mutate(root, (rules) => ({
+    rules: [...rules, rule({ id: "r_x", text: "Run lint before commit", scope: { commands: ["\\bgit commit\\b"] } }), rule({ id: "r_p", text: "Use pnpm, not npm", scope: { commands: ["\\bnpm\\b"] }, enforce: { mode: "block" } })],
+    value: 0,
+  }));
+  turn();
+  const first = cmd("git commit -m x");
+  assert.match(first.pre.json.hookSpecificOutput.additionalContext, /Run lint/);
+  const used = readSession(root, "s1").injected;
+  assert.equal(used.events, 1);
+  assert.equal(used.chars, first.pre.json.hookSpecificOutput.additionalContext.length);
+  assert.match(call("list_rules", { view: "score" }, root).text, /Context used: this session ~\d\.\dK \(1 reminder\) · avg ~/);
+  // fill the budget, then a rule not shown yet stays quiet
+  updateSession(root, "s1", (s) => void (s.injected.chars = 6000));
+  updateSession(root, "s1", (s) => void (s.surfaced = {}, s.acted = {}, s.delivered = {}));
+  assert.equal(pre("Bash", { command: "git commit -m y" }, { tool_use_id: "t9" }).json, null);
+  // a block still denies
+  assert.equal(cmd("npm i").pre.json.hookSpecificOutput.permissionDecision, "deny");
+  // a compact starts a new context with an empty meter, and the briefing counts again
+  run("session-start", { source: "compact" });
+  const after = readSession(root, "s1").injected;
+  assert.ok(after.chars > 0 && after.chars < 1000 && after.events === 1);
+  delete process.env.CLAUDE_PLUGIN_DATA;
 });
