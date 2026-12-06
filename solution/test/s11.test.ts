@@ -39,7 +39,7 @@ test("S11 U3 a backticked span is a command, a path or nothing", () => {
   assert.deepEqual(scope("Never use `any` in TypeScript"), []);
   assert.deepEqual(scope("Do not import from `src/internal`"), []);
   const line = "Never commit `.env` files";
-  assert.deepEqual(scope(line), [{ paths: [".env", ".env.*"] }]); // the template
+  assert.deepEqual(scope(line), [{ paths: [".env", ".env.{local,production,development,test,staging,prod,dev}", ".env.*.local"] }]); // the template
   assert.deepEqual(scope("Never add `.env` files"), [{ paths: [".env"] }]); // the generic reading
   assert.ok(bash(line, "git add .env"));
   assert.ok(bash(line, "git commit .env -m x"));
