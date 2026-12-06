@@ -1,7 +1,7 @@
+import { tmpDir } from "./helpers/tmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { mdRules } from "../src/enforce/mdrules.ts";
 import { hits } from "../src/enforce/match.ts";
@@ -37,7 +37,7 @@ test("S9 T3 a stored rule with the same id or text hides the virtual one", () =>
 
 test("S9 T3 hooks: a CLAUDE.md line is counted, escalates to a stored block, then denies", () => {
   const root = project("- Never use npm; use pnpm.\n");
-  const data = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  const data = tmpDir("nsit-data-");
   let n = 0;
   const run = (event: string, payload: Record<string, unknown>) => runHook(event, { session_id: "m1", cwd: root, ...payload }, root, { CLAUDE_PLUGIN_DATA: data });
   const npm = () => {
@@ -65,7 +65,7 @@ test("S9 T3 hooks: a CLAUDE.md line is counted, escalates to a stored block, the
 test("S9 T3 a secret in a CLAUDE.md line never reaches rules.json", () => {
   const key = fakeSecrets()[2]!.value;
   const root = project(`- Never use npm with the token ${key}\n`);
-  const data = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  const data = tmpDir("nsit-data-");
   let n = 0;
   const run = (event: string, payload: Record<string, unknown>) => runHook(event, { session_id: "m2", cwd: root, ...payload }, root, { CLAUDE_PLUGIN_DATA: data });
   for (const prompt of ["a", "b", "c"]) {

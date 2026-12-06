@@ -1,8 +1,8 @@
+import { tmpDir } from "./helpers/tmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { countCall, readSession, surfacedIn, updateSession } from "../src/state/session.ts";
 import { countSurfaced, readStats } from "../src/state/stats.ts";
@@ -29,7 +29,7 @@ function withEnv(vars: Record<string, string | undefined>, fn: () => void) {
 
 test("session state goes to the plugin data folder, never into the project", () => {
   const root = tempProject();
-  const data = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  const data = tmpDir("nsit-data-");
   withEnv({ CLAUDE_PLUGIN_DATA: data }, () => {
     updateSession(root, "sess-1", (s) => {
       s.surfaced.main = { r_a: 0 };
@@ -45,7 +45,7 @@ test("session state goes to the plugin data folder, never into the project", () 
 
 test("a new epoch (after compaction) forgets what was surfaced", () => {
   const root = tempProject();
-  withEnv({ CLAUDE_PLUGIN_DATA: mkdtempSync(join(tmpdir(), "nsit-data-")) }, () => {
+  withEnv({ CLAUDE_PLUGIN_DATA: tmpDir("nsit-data-") }, () => {
     updateSession(root, "s", (s) => {
       s.surfaced.main = { r_a: 0 };
       s.epoch = 1;
@@ -56,7 +56,7 @@ test("a new epoch (after compaction) forgets what was surfaced", () => {
 
 test("parallel session updates lose nothing", async () => {
   const root = tempProject();
-  const data = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  const data = tmpDir("nsit-data-");
   const script = `import { updateSession } from ${JSON.stringify(join(import.meta.dirname, "..", "src", "state", "session.ts"))};
 updateSession(process.argv[2], "par", (s) => { (s.surfaced.main ??= {})["r_" + process.argv[3]] = 0; });`;
   const file = join(data, "child.mts");
@@ -97,7 +97,7 @@ test("approve mode: env > project file > plugin option > auto", () => {
 
 test("the two channels keep their own shown-lists; constraints return on the action channel after 25 calls", () => {
   const root = tempProject();
-  withEnv({ CLAUDE_PLUGIN_DATA: mkdtempSync(join(tmpdir(), "nsit-data-")) }, () => {
+  withEnv({ CLAUDE_PLUGIN_DATA: tmpDir("nsit-data-") }, () => {
     updateSession(root, "s", (s) => {
       s.surfaced.main = { r_a: 0 };
       s.acted.main = { r_c: { epoch: 0, call: 0 }, r_d: { epoch: 0, call: 0 } };

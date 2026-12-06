@@ -1,7 +1,7 @@
+import { tmpDir } from "./helpers/tmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mdRules } from "../src/enforce/mdrules.ts";
 import { hits } from "../src/enforce/match.ts";
@@ -92,7 +92,7 @@ test("S11.1 K12 only .sh/.bash bare names are commands", () => {
 
 test("S11.1 K9 a question exempts only the next user turn; a ? in a URL is no question", async () => {
   const { askedQuestion } = await import("../src/hooks/prompt.ts");
-  const dir = mkdtempSync(join(tmpdir(), "nsit-tr-"));
+  const dir = tmpDir("nsit-tr-");
   const a = (t: unknown) => JSON.stringify({ type: "assistant", message: { content: t } });
   const u = (t: unknown) => JSON.stringify({ type: "user", message: { content: t } });
   const file = (name: string, ...lines: string[]) => {
@@ -112,7 +112,7 @@ test("S11.1 K9 a question exempts only the next user turn; a ? in a URL is no qu
 test("S11.1 K10 the scan cache key carries the plugin version", async () => {
   const { readCache } = await import("../src/curate/claudemd.ts");
   const { version } = JSON.parse(readFileSync(join(import.meta.dirname, "../.claude-plugin/plugin.json"), "utf8"));
-  process.env.CLAUDE_PLUGIN_DATA = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  process.env.CLAUDE_PLUGIN_DATA = tmpDir("nsit-data-");
   const root = tempProject();
   writeFileSync(join(root, "CLAUDE.md"), "- Never use npm; use pnpm.\n");
   mdRules(root, []);

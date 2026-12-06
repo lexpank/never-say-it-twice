@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanText, logFiles, readLog, recordFailure, tidy, updateLog, type FailureLog } from "../src/learn/failure.ts";
 import { shareFailures } from "../src/config.ts";

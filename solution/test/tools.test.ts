@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { TOOLS, runTool } from "../src/mcp/tools.ts";
 import { load } from "../src/store/store.ts";
 import { relativeTo } from "../src/store/paths.ts";
+import { removeAtExit } from "./helpers/tmp.ts";
 import { allBytes, tempProject } from "./helpers/project.ts";
 import { fakeSecrets, shapelessSecret } from "./helpers/fake-secrets.ts";
 
@@ -203,6 +204,7 @@ test("relativeTo resolves .., rejects outside paths, and follows symlinked roots
   assert.equal(relativeTo(root, "src/c.ts"), "src/c.ts");
   const link = `${root}-link`;
   symlinkSync(root, link);
+  removeAtExit(link);
   mkdirSync(`${root}/src`, { recursive: true });
   assert.equal(relativeTo(root, `${link}/src/new.ts`), "src/new.ts", "file reached through a symlink to the root");
   assert.equal(relativeTo(link, `${root}/src/new.ts`), "src/new.ts", "root given as a symlink");

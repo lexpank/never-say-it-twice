@@ -1,7 +1,7 @@
+import { tmpDir } from "./helpers/tmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TOOLS, runTool } from "../src/mcp/tools.ts";
 import { load, mutate } from "../src/store/store.ts";
@@ -15,7 +15,7 @@ const NO_TEST = 'Error: no test specified. Use "npm run test:unit"';
 
 function session(id = "s1") {
   const p = tempProject();
-  const data = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  const data = tmpDir("nsit-data-");
   const base = { session_id: id, cwd: p };
   const hook = (event: string, payload: Record<string, unknown>, extra: Record<string, string> = {}) =>
     runHook(event, { ...base, ...payload }, p, { CLAUDE_PLUGIN_DATA: data, ...extra });

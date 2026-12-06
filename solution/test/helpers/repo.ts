@@ -1,7 +1,7 @@
 // A real throwaway git repo (main branch, one commit) for lifecycle tests.
+import { tmpDir } from "./tmp.ts";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_GLOBAL: "/dev/null" };
@@ -17,7 +17,7 @@ export function write(dir: string, file: string, body = "x\n"): void {
 
 /** git init -b main, with src/a/one.ts committed. */
 export function tempRepo(): string {
-  const dir = mkdtempSync(join(tmpdir(), "nsit-repo-"));
+  const dir = tmpDir("nsit-repo-");
   git(dir, "init", "-q", "-b", "main");
   write(dir, "src/a/one.ts");
   write(dir, "package.json", JSON.stringify({ scripts: { "test:unit": "node --test" } }));

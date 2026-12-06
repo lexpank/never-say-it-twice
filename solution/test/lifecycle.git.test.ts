@@ -1,7 +1,6 @@
+import { tmpDir } from "./helpers/tmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { branchTips, defaultBranch, git as runGit, hasGit, holdsWork, isAncestor, lsFiles, mergedInto, newG, renamedTo, renames } from "../src/lifecycle/git.ts";
 import { anchorMissing, deriveAnchors, existingAnchors } from "../src/lifecycle/anchors.ts";
@@ -81,7 +80,7 @@ test("unknown on a timeout, a non-repo, or an exhausted budget", () => {
   const d = tempRepo();
   assert.equal(runGit({ root: d, deadline: Date.now() - 1 }, ["status"]), undefined);
   assert.equal(branchTips({ root: d, deadline: Date.now() - 1 }), undefined);
-  const none = mkdtempSync(join(tmpdir(), "nsit-nogit-"));
+  const none = tmpDir("nsit-nogit-");
   assert.equal(lsFiles(newG(none)), undefined);
   assert.equal(hasGit(newG(none)), false);
   assert.equal(hasGit(newG(d)), true);

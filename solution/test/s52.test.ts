@@ -1,7 +1,7 @@
+import { tmpDir } from "./helpers/tmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TOOLS, runTool } from "../src/mcp/tools.ts";
 import { tempProject } from "./helpers/project.ts";
@@ -32,7 +32,7 @@ test("S5.2: an Edit that replaces a CLAUDE.md line points at remember, unless re
   const p = tempProject();
   mkdirSync(join(p, ".claude", "memory"), { recursive: true });
   writeFileSync(join(p, "CLAUDE.md"), "- Use pnpm.\n");
-  const env = { CLAUDE_PLUGIN_DATA: mkdtempSync(join(tmpdir(), "nsit-data-")) };
+  const env = { CLAUDE_PLUGIN_DATA: tmpDir("nsit-data-") };
   const edit = { session_id: "s1", cwd: p, hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: join(p, "CLAUDE.md"), old_string: "- Use npm for installs.", new_string: "- Use pnpm." }, tool_response: {} };
   assert.match(ctx(runHook("post-tool-use", edit, p, env)), /also call remember/);
   runHook("post-tool-use", { session_id: "s1", cwd: p, hook_event_name: "PostToolUse", tool_name: "mcp__plugin_never-say-it-twice_memory__remember", tool_input: {}, tool_response: "remembered [r_abcd2345] Use pnpm · whole project" }, p, env);

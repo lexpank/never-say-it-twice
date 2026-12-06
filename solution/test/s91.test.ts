@@ -1,7 +1,7 @@
+import { tmpDir } from "./helpers/tmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { forbiddenCommands, hits } from "../src/enforce/match.ts";
 import { mdRules } from "../src/enforce/mdrules.ts";
@@ -82,7 +82,7 @@ test("S9.1 F3 a phrase that is not a correction counts nothing", () => {
 
 test("S9.1 F3 an action that went through on a pass is not blamed", () => {
   const root = tempProject();
-  const data = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  const data = tmpDir("nsit-data-");
   const run = (event: string, payload: Record<string, unknown>) => runHook(event, { session_id: "p1", cwd: root, ...payload }, root, { CLAUDE_PLUGIN_DATA: data });
   mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_b", kind: "constraint", text: "Use pnpm, not npm", scope: { commands: ["(?<![\\w-])npm(?![\\w-])"] }, enforce: { mode: "block" } })], value: 0 }));
   run("user-prompt-submit", { prompt: "go" });
@@ -120,7 +120,7 @@ test("S9.3 G1 a dotted name or backtick span stays inside the forbid clause", ()
 function npmSession(extra: (root: string) => void = () => {}, md = "- Never use npm; use pnpm.\n") {
   const root = project(md);
   extra(root);
-  const data = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  const data = tmpDir("nsit-data-");
   const run = (event: string, payload: Record<string, unknown>) => runHook(event, { session_id: "g", cwd: root, ...payload }, root, { CLAUDE_PLUGIN_DATA: data });
   let n = 0;
   const count = () => Object.values(readStats(root)).reduce((t, s) => t + violationCount(s), 0);
@@ -171,7 +171,7 @@ test("S9.3 G3 asked(): commands and path prefixes, not a rule already blocking",
 
 test("S9.3 G4 a call that used a pass is not told it broke the rule before", () => {
   const root = tempProject();
-  const data = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  const data = tmpDir("nsit-data-");
   const run = (event: string, payload: Record<string, unknown>) => runHook(event, { session_id: "p4", cwd: root, ...payload }, root, { CLAUDE_PLUGIN_DATA: data });
   mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_b", kind: "constraint", text: "Use pnpm, not npm", scope: { commands: ["(?<![\\w-])npm(?![\\w-])"] }, enforce: { mode: "block" } })], value: 0 }));
   updateStats(root, (st) => {
@@ -233,7 +233,7 @@ test("S9.5 J1 a rule already blocking stays denied after yes", () => {
 });
 
 test("S11 U8 hooks: yes after a question is not counted, yes after a statement is", () => {
-  const dir = mkdtempSync(join(tmpdir(), "nsit-tr-"));
+  const dir = tmpDir("nsit-tr-");
   const say = (name: string, text: string) => {
     const f = join(dir, name);
     writeFileSync(f, JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } }) + "\n");

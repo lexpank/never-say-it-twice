@@ -1,8 +1,7 @@
 // Run the built plugin the way Claude Code does: through scripts/run.sh, with the hook JSON on stdin.
+import { tmpDir } from "./tmp.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { after } from "node:test";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 export const PLUGIN_ROOT = join(import.meta.dirname, "..", "..");
@@ -14,7 +13,7 @@ export function pluginEnv(project: string, extra: Record<string, string> = {}): 
     HOME: process.env.HOME ?? "",
     CLAUDE_PROJECT_DIR: project,
     CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT,
-    CLAUDE_PLUGIN_DATA: mkdtempSync(join(tmpdir(), "nsit-data-")),
+    CLAUDE_PLUGIN_DATA: tmpDir("nsit-data-"),
     ...extra,
   };
 }

@@ -1,7 +1,7 @@
+import { tmpDir } from "./helpers/tmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { detect } from "../src/capture/phrases.ts";
 import { mutate, load } from "../src/store/store.ts";
@@ -116,7 +116,7 @@ test("phrase tiers: ordinary requests are not rules", () => {
 
 function session() {
   const p = tempProject();
-  const data = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  const data = tmpDir("nsit-data-");
   const env = { CLAUDE_PLUGIN_DATA: data };
   const base = { session_id: "sess-a", cwd: p };
   const hook = (event: string, payload: Record<string, unknown>, extra: Record<string, string> = {}) =>
@@ -183,7 +183,7 @@ test("a failing bookkeeping write never hides a rule", { skip: process.getuid?.(
   mutate(p, (r) => ({ rules: [...r, rule({ id: "r_co", text: "Leave checkout alone", scope: { paths: ["src/pages/checkout/**"] } })], value: null }));
   const state = memoryPaths(p).state;
   mkdirSync(state, { recursive: true });
-  const lockedData = mkdtempSync(join(tmpdir(), "nsit-ro-"));
+  const lockedData = tmpDir("nsit-ro-");
   chmodSync(state, 0o555);
   chmodSync(lockedData, 0o555);
   try {

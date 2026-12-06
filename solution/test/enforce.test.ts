@@ -1,7 +1,7 @@
+import { tmpDir } from "./helpers/tmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { hits, matchOf } from "../src/enforce/match.ts";
 import { inClaudeMd } from "../src/curate/report.ts";
@@ -118,7 +118,7 @@ test("S6.1 row 8: only a CLAUDE.md that Claude Code loads at the start counts as
 
 function session() {
   const root = tempProject();
-  const data = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  const data = tmpDir("nsit-data-");
   const sid = "s1";
   let n = 0;
   const run = (event: string, payload: Record<string, unknown>) => runHook(event, { session_id: sid, cwd: root, ...payload }, root, { CLAUDE_PLUGIN_DATA: data });

@@ -1,11 +1,11 @@
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpDir } from "./tmp.ts";
+import { mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Rule } from "../../src/store/schema.ts";
 
 /** A throwaway project folder with a .git dir, so projectRoot() stops there. */
 export function tempProject(): string {
-  const dir = mkdtempSync(join(tmpdir(), "nsit-proj-"));
+  const dir = tmpDir("nsit-proj-");
   mkdirSync(join(dir, ".git"));
   return dir;
 }

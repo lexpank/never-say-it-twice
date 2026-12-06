@@ -1,7 +1,7 @@
+import { tmpDir } from "./helpers/tmp.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mdRules } from "../src/enforce/mdrules.ts";
 import { hits } from "../src/enforce/match.ts";
@@ -83,7 +83,7 @@ test("S11 U5 a line never bans the program it recommends", () => {
 
 test("S11 U8 an affirmation exempts only after a question", async () => {
   const { askedQuestion } = await import("../src/hooks/prompt.ts");
-  const dir = mkdtempSync(join(tmpdir(), "nsit-tr-"));
+  const dir = tmpDir("nsit-tr-");
   const transcript = (name: string, text: string, tail = "") => {
     const f = join(dir, name);
     const a = (t: unknown) => JSON.stringify({ type: "assistant", message: { content: t } });
@@ -99,7 +99,7 @@ test("S11 U8 an affirmation exempts only after a question", async () => {
 });
 
 test("S11 U9a a project without a memory folder memoizes the CLAUDE.md scan in the plugin data folder", () => {
-  const data = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  const data = tmpDir("nsit-data-");
   const old = process.env.CLAUDE_PLUGIN_DATA;
   process.env.CLAUDE_PLUGIN_DATA = data;
   try {
@@ -120,7 +120,7 @@ test("S11 U9a a project without a memory folder memoizes the CLAUDE.md scan in t
 test("S11 U9b PostToolUse still notes what ran when PreToolUse found nothing to count", () => {
   const root = tempProject();
   writeFileSync(join(root, "CLAUDE.md"), "- Never use npm; use pnpm.\n");
-  const data = mkdtempSync(join(tmpdir(), "nsit-data-"));
+  const data = tmpDir("nsit-data-");
   const old = process.env.CLAUDE_PLUGIN_DATA;
   process.env.CLAUDE_PLUGIN_DATA = data; // for readSession below
   after(() => (old === undefined ? delete process.env.CLAUDE_PLUGIN_DATA : (process.env.CLAUDE_PLUGIN_DATA = old)));

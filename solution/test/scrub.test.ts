@@ -1,7 +1,7 @@
+import { tmpDir } from "./helpers/tmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MARK, scrub, scrubDeep, mostlySecret, readEnvValues, wordy } from "../src/secrets/scrub.ts";
 import { fakeSecrets, fakePrivateKey, shapelessSecret, secretForms } from "./helpers/fake-secrets.ts";
@@ -95,7 +95,7 @@ test("assignment: leaves placeholders and references alone", () => {
 });
 
 test("project env values are removed wherever they appear", () => {
-  const dir = mkdtempSync(join(tmpdir(), "nsit-env-"));
+  const dir = tmpDir("nsit-env-");
   const secret = shapelessSecret();
   writeFileSync(
     join(dir, ".env"),
