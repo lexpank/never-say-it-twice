@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mutate } from "../src/store/store.ts";
 import { readSession, updateSession } from "../src/state/session.ts";
-import { select } from "../src/recall/select.ts";
+import { namedPaths, select } from "../src/recall/select.ts";
 import { mdRules } from "../src/enforce/mdrules.ts";
 import { frontPaths } from "../src/curate/claudemd.ts";
 import { blockedBy } from "../src/enforce/violations.ts";
@@ -136,4 +136,16 @@ test("S21.1 L3 frontPaths: braces keep their commas, comment lines are skipped, 
   const d = mdRules(root, []).filter((r) => r.why?.includes("d.md"));
   assert.equal(d.length, 1, "an empty list: the rule is read");
   assert.equal(d[0]!.scope.paths, undefined, "and holds everywhere");
+});
+
+test("S21.1 M4 an @mention or an absolute path inside the project names a path like a plain one", () => {
+  const { root, turn } = session();
+  mkdirSync(join(root, "src/other"), { recursive: true });
+  mkdirSync(join(root, "src/checkout"), { recursive: true });
+  writeFileSync(join(root, "src/other/a.ts"), "x");
+  assert.deepEqual(namedPaths(root, "fix @src/other/a.ts"), ["src/other/a.ts"]);
+  assert.deepEqual(namedPaths(root, `fix ${root}/src/other/a.ts`), ["src/other/a.ts"]);
+  add(root, rule({ id: "r_co", text: "Checkout totals are in cents", scope: { paths: ["src/checkout/**"], topics: ["checkout"] } }));
+  assert.doesNotMatch(ctx(turn("fix the checkout summary in @src/other/a.ts")), /r_co/, "an @mention of another file");
+  assert.match(ctx(turn("fix the checkout summary in `@src/checkout/x.ts`")), /r_co/, "an @mention inside the scope");
 });

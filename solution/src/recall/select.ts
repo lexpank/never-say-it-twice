@@ -17,6 +17,8 @@ export type Situation = {
   prompt?: string;
   /** Paths the prompt names (see namedPaths): a rule scoped to paths is then recalled by topic only if one of them is in its scope. */
   named?: string[];
+  /** The project folder: absolute paths in the prompt under it are read as project paths. */
+  root?: string;
   now?: Date;
 };
 
@@ -27,8 +29,12 @@ export const KIND_RANK: Record<Kind, number> = { constraint: 0, decision: 1, les
 // after forbidding rules (0) and lessons (1): where the rule matched
 const HOW_RANK: Record<How, number> = { path: 2, command: 3, tool: 3, topic: 4 };
 
+/** A prompt with "@src/x.ts" mentions and absolute paths inside the project written as plain project paths. */
+const plain = (prompt: string, root?: string) => (root ? prompt.replaceAll(root + "/", "") : prompt).replace(/(^|[\s`(])@(?=[\w.])/g, "$1");
+
 /** Paths a prompt names: a backticked token that looks like a path, or a token with a "/" or a file extension that exists in the project. */
-export function namedPaths(root: string, prompt: string): string[] {
+export function namedPaths(root: string, text: string): string[] {
+  const prompt = plain(text, root);
   const ticked = [...prompt.matchAll(/`([^`\s]+)`/g)].map((m) => m[1]!);
   return [...new Set([...pathsIn(ticked.join(" ")), ...ticked.filter((t) => existsSync(join(root, normPath(t)))).map(normPath), ...pathsIn(prompt).filter((p) => !/[*?{[]/.test(p) && existsSync(join(root, p)))])];
 }
@@ -93,11 +99,12 @@ function promptMatch(r: Rule, prompt: string, promptWords: Set<string>, named: s
 
 export function select(rules: Rule[], s: Situation, opts: { limit?: number; exclude?: Set<string>; broken?: (id: string) => number } = {}): Match[] {
   const now = s.now ?? new Date();
-  const promptWords = s.prompt ? words(s.prompt) : new Set<string>();
+  const prompt = s.prompt === undefined ? undefined : plain(s.prompt, s.root);
+  const promptWords = prompt ? words(prompt) : new Set<string>();
   const out: Match[] = [];
   for (const r of rules) {
     if (!isLive(r, now) || opts.exclude?.has(r.id)) continue;
-    const how = s.prompt !== undefined ? promptMatch(r, s.prompt, promptWords, s.named) : actionMatch(r, s);
+    const how = s.prompt !== undefined ? promptMatch(r, prompt!, promptWords, s.named) : actionMatch(r, s);
     if (how) out.push({ rule: r, how });
   }
   return ranked(out, opts.broken).slice(0, opts.limit ?? 3);

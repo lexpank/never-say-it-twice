@@ -1797,10 +1797,10 @@ function programForms(text3) {
       const at2 = new RegExp(`(?<![\\w-])${esc(w)}(?![\\w-])((?:\\s+[a-z][\\w:-]*)*)`).exec(clause);
       if (!at2) continue;
       const rest = [];
-      const plain = at2[1].trim().split(/\s+/).filter(Boolean);
-      for (const x of plain) if (!STOP2.has(x) && rest.length < 3) rest.push(x);
+      const plain2 = at2[1].trim().split(/\s+/).filter(Boolean);
+      for (const x of plain2) if (!STOP2.has(x) && rest.length < 3) rest.push(x);
       else break;
-      if (rest.length === plain.length && /^\s+-/.test(clause.slice(at2.index + at2[0].length))) continue;
+      if (rest.length === plain2.length && /^\s+-/.test(clause.slice(at2.index + at2[0].length))) continue;
       out.add(`(?<![\\w-])${[w, ...rest].map(esc).join("\\s+")}(?:[^\\w-]|$)`);
     }
   }
@@ -1884,7 +1884,9 @@ import { existsSync as existsSync10 } from "node:fs";
 import { existsSync as existsSync7 } from "node:fs";
 import { join as join7 } from "node:path";
 var HOW_RANK = { path: 2, command: 3, tool: 3, topic: 4 };
-function namedPaths(root, prompt) {
+var plain = (prompt, root) => (root ? prompt.replaceAll(root + "/", "") : prompt).replace(/(^|[\s`(])@(?=[\w.])/g, "$1");
+function namedPaths(root, text3) {
+  const prompt = plain(text3, root);
   const ticked = [...prompt.matchAll(/`([^`\s]+)`/g)].map((m2) => m2[1]);
   return [.../* @__PURE__ */ new Set([...pathsIn(ticked.join(" ")), ...ticked.filter((t) => existsSync7(join7(root, normPath(t)))).map(normPath), ...pathsIn(prompt).filter((p) => !/[*?{[]/.test(p) && existsSync7(join7(root, p)))])];
 }
@@ -1936,11 +1938,12 @@ function promptMatch(r, prompt, promptWords, named = []) {
 }
 function select(rules, s, opts = {}) {
   const now = s.now ?? /* @__PURE__ */ new Date();
-  const promptWords = s.prompt ? words(s.prompt) : /* @__PURE__ */ new Set();
+  const prompt = s.prompt === void 0 ? void 0 : plain(s.prompt, s.root);
+  const promptWords = prompt ? words(prompt) : /* @__PURE__ */ new Set();
   const out = [];
   for (const r of rules) {
     if (!isLive(r, now) || opts.exclude?.has(r.id)) continue;
-    const how = s.prompt !== void 0 ? promptMatch(r, s.prompt, promptWords, s.named) : actionMatch(r, s);
+    const how = s.prompt !== void 0 ? promptMatch(r, prompt, promptWords, s.named) : actionMatch(r, s);
     if (how) out.push({ rule: r, how });
   }
   return ranked(out, opts.broken).slice(0, opts.limit ?? 3);
@@ -3587,7 +3590,7 @@ var userPromptSubmit = (payload, root) => {
   if (tier2 === "strong") parts.push(NUDGE);
   let shown = [];
   if (!store.readOnly && prompt) {
-    const found2 = recall(root, payload, store.rules, { prompt, named: namedPaths(root, prompt) }, "talk");
+    const found2 = recall(root, payload, store.rules, { prompt, named: namedPaths(root, prompt), root }, "talk");
     const capped2 = found2.length > 0 && overBudget(root, sid);
     if (capped2) {
       const paused = capNote(root, sid);

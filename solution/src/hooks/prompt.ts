@@ -141,7 +141,7 @@ export const userPromptSubmit: Handler = (payload, root) => {
   if (tier === "strong") parts.push(NUDGE);
   let shown: string[] = [];
   if (!store.readOnly && prompt) {
-    const found = recall(root, payload, store.rules, { prompt, named: namedPaths(root, prompt) }, "talk");
+    const found = recall(root, payload, store.rules, { prompt, named: namedPaths(root, prompt), root }, "talk");
     const capped = found.length > 0 && overBudget(root, sid);
     if (capped) {
       const paused = capNote(root, sid);
