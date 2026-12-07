@@ -118,7 +118,7 @@ function afterTool(payload: Parameters<Handler>[0], root: string): HookOutput | 
     return { systemMessage: `${icon}: ${rest}${noWhy}${fromFailure}` };
   }
 
-  if (toolName === "allow_once" && first.startsWith("One pass for")) {
+  if (toolName === "allow_once" && first.startsWith("One pass for") && !(payload.tool_response as { isError?: unknown } | undefined)?.isError) { // an error reply that quotes the text is no pass
     try {
       allowOnce(root, payload);
     } catch {

@@ -3717,7 +3717,7 @@ function afterTool(payload, root) {
     const fromFailure = payload.tool_input?.source === "failure" ? " (learned from a failure)" : "";
     return { systemMessage: `${icon}: ${rest}${noWhy}${fromFailure}` };
   }
-  if (toolName === "allow_once" && first.startsWith("One pass for")) {
+  if (toolName === "allow_once" && first.startsWith("One pass for") && !payload.tool_response?.isError) {
     try {
       allowOnce(root, payload);
     } catch {

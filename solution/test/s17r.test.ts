@@ -93,3 +93,16 @@ test("S17.1 R5 the forget/update_rule prompt shows the text of a rule named by q
   const md = mdRules(root, load(root).rules)[0]!;
   assert.match(pre(`${OWN}forget`, { id: md.id }).permissionDecisionReason, /Never run/);
 });
+
+test("S17.1 R6 an isError allow_once response gives no pass", () => {
+  const { pre, run } = setup();
+  const ok = (resp: unknown) => {
+    assert.equal(pre("Bash", { command: "npm i a" }).permissionDecision, "deny");
+    const e = { tool_use_id: `z${Math.random()}`, tool_name: `${OWN}allow_once`, tool_input: { rule_id: "r_pnpm", reason: "r" } };
+    assert.equal(run("pre-tool-use", e).json.hookSpecificOutput.permissionDecision, "ask");
+    run("post-tool-use", { ...e, tool_response: resp });
+    return pre("Bash", { command: "npm i a" })?.permissionDecision !== "deny";
+  };
+  assert.equal(ok({ isError: true, content: [{ type: "text", text: "One pass for [r_pnpm] x" }] }), false);
+  assert.equal(ok({ content: [{ type: "text", text: "One pass for [r_pnpm] x" }] }), true);
+});
