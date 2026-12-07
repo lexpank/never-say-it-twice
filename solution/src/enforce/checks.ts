@@ -112,9 +112,9 @@ function envIgnore(root: string, r: Rule): Proposal[] {
 }
 
 /** What could back this rule: zero or more proposals. */
-export function proposals(root: string, r: Rule): Proposal[] {
-  const store = load(root);
-  return [...packageManager(root, r), ...pushHook(root, r, [...store.rules, ...mdRules(root, store.rules)]), ...envIgnore(root, r)];
+export function proposals(root: string, r: Rule, all?: Rule[]): Proposal[] {
+  const rules = all ?? ((store) => [...store.rules, ...mdRules(root, store.rules)])(load(root));
+  return [...packageManager(root, r), ...pushHook(root, r, rules), ...envIgnore(root, r)];
 }
 
 /** The ones an edit can apply. */

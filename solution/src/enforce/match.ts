@@ -5,6 +5,7 @@ import { normPath, tokenMatchesAny } from "../recall/glob.ts";
 import { relativeTo } from "../store/paths.ts";
 import { EDIT_TOOLS, isEnforceable } from "./actions.ts";
 import { safeRegex } from "./saferegex.ts";
+import { once } from "../util/memo.ts";
 
 /** root: the project folder, to turn absolute paths in a command into project paths. */
 export type Action = { tool: string; path?: string; command?: string; root?: string };
@@ -79,7 +80,8 @@ export const templates = (text: string) =>
   });
 
 /** The forbidden action of a rule, or nothing when the rule is not enforceable (preferences, "always do X", an unclear forbidden form). */
-export function matchOf(r: Rule): Match | undefined {
+export const matchOf = (r: Rule): Match | undefined => once(r, () => deriveMatch(r)); // a rule does not change during one hook run
+function deriveMatch(r: Rule): Match | undefined {
   const e = r.enforce?.match;
   if (e) {
     if (e.tools?.length && !e.tools.some(isEnforceable)) return undefined; // a hand-edited Grep rule enforces nothing
@@ -100,7 +102,18 @@ type Word = { s: string; q: boolean };
 type Seg = { words: Word[]; writes: string[] };
 
 // shortcut: a small shell reader (quotes, comments, heredocs, redirects, && ; | $( ) ); no variables, aliases, `cd`, `sh -c "…"` or scripts, which are missed. Upgrade if a real parser is needed.
+const parsed = new Map<string, Seg[]>();
+/** A command is parsed once however many rules look at it (the last few are kept). */
 function segments(cmd: string): Seg[] {
+  let s = parsed.get(cmd);
+  if (!s) {
+    s = parse(cmd);
+    if (parsed.size >= 8) parsed.delete(parsed.keys().next().value!);
+    parsed.set(cmd, s);
+  }
+  return s;
+}
+function parse(cmd: string): Seg[] {
   const segs: Seg[] = [];
   let words: Word[] = [];
   let writes: string[] = [];

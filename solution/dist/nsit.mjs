@@ -132,6 +132,17 @@ function render(rules) {
 // src/secrets/scrub.ts
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+
+// src/util/memo.ts
+var scope;
+var memoOn = (on) => void (scope = on ? /* @__PURE__ */ new Map() : void 0);
+function once(key, make) {
+  if (!scope) return make();
+  if (!scope.has(key)) scope.set(key, make());
+  return scope.get(key);
+}
+
+// src/secrets/scrub.ts
 var MARK = "[secret removed]";
 var SHAPES = [
   { kind: "private key", re: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g },
@@ -350,7 +361,8 @@ function readEnv(projectRoot2, env) {
   return found2;
 }
 var cache = /* @__PURE__ */ new Map();
-function contextFor(projectRoot2) {
+var contextFor = (projectRoot2) => once(`scrub:${projectRoot2}`, () => buildContext(projectRoot2));
+function buildContext(projectRoot2) {
   const files = projectRoot2 ? envFiles(projectRoot2) : [];
   const stamp = files.map((f) => {
     try {
@@ -723,14 +735,17 @@ function breakIfStale(path) {
   } catch {
   }
 }
+var deadline = Infinity;
+var setDeadline = (at2) => void (deadline = at2);
+var waitBudget = (normal) => deadline === Infinity ? normal : Math.max(0, Math.min(300, deadline - Date.now()));
 function withLock(path, fn, timeoutMs = 2e3) {
   const token = `${process.pid} ${randomBytes2(4).toString("hex")} ${(/* @__PURE__ */ new Date()).toISOString()}
 `;
-  const deadline = Date.now() + timeoutMs;
+  const deadline2 = Date.now() + timeoutMs;
   let wait = 5;
   while (!tryAcquire(path, token)) {
     breakIfStale(path);
-    if (Date.now() > deadline) throw new Error("store is busy (lock held)");
+    if (Date.now() > deadline2) throw new Error("store is busy (lock held)");
     sleep(wait + Math.random() * wait);
     wait = Math.min(wait * 2, 100);
   }
@@ -943,7 +958,8 @@ function updateCache(root, fn) {
   } catch {
   }
 }
-function scan(root) {
+var scan = (root) => once(`scan:${root}`, () => scanFiles(root));
+function scanFiles(root) {
   const files = findFiles(root);
   const key = [`v3@${plugin_default.version}`, ...files.map((f) => {
     try {
@@ -1085,15 +1101,16 @@ function updateSession(root, sessionId, fn) {
       persist(root, "session", file3, s);
       return value;
     },
-    LOCK_WAIT_MS
+    waitBudget(LOCK_WAIT_MS)
   );
 }
 var MAX_SESSION_CHARS = 6e3;
 var overBudget = (root, sessionId) => readSession(root, sessionId).injected.chars >= MAX_SESSION_CHARS;
+var CAP_NOTE = "never-say-it-twice: reminders are paused for the rest of this context (it has used its budget). Rules that forbid something still apply.";
 function capNote(root, sessionId) {
   try {
     const first = updateSession(root, sessionId, (s) => !s.injected.capped && (s.injected.capped = true, true));
-    return first ? "never-say-it-twice: reminders are paused for the rest of this context (it has used its budget). Rules that forbid something still apply." : "";
+    return first ? CAP_NOTE : "";
   } catch {
     return "";
   }
@@ -1132,13 +1149,11 @@ function surfacedIn(s, agent, channel = "talk", constraints = /* @__PURE__ */ ne
     Object.keys(acted).filter((id) => acted[id].epoch === s.epoch && !(constraints.has(id) && now - acted[id].call >= RESHOW_AFTER_CALLS))
   );
 }
-function countCall(root, sessionId, agent, bash2 = false, command) {
-  return updateSession(root, sessionId, (s) => {
-    if (bash2) s.bashCalls[agent] = (s.bashCalls[agent] ?? 0) + 1;
-    if (command) s.bash = [...s.bash, command].slice(-30);
-    return s.calls[agent] = (s.calls[agent] ?? 0) + 1;
-  });
-}
+var countOp = (agent, bash2 = false, command) => (s) => {
+  if (bash2) s.bashCalls[agent] = (s.bashCalls[agent] ?? 0) + 1;
+  if (command) s.bash = [...s.bash, command].slice(-30);
+  s.calls[agent] = (s.calls[agent] ?? 0) + 1;
+};
 function cleanupSessions(root) {
   const dir = sessionsDir(root);
   if (!existsSync6(dir)) return;
@@ -1153,6 +1168,7 @@ function cleanupSessions(root) {
 }
 
 // src/hooks/io.ts
+var HOOK_BUDGET_MS = 1200;
 var CONTEXT_CAP = 4e3;
 function context(event, text3) {
   const t = scrubClip(text3, CONTEXT_CAP, projectRoot(), "\n\u2026(more omitted)");
@@ -1164,6 +1180,8 @@ async function readStdin() {
   for await (const c of process.stdin) chunks.push(c);
   return Buffer.concat(chunks).toString("utf8");
 }
+var metered = /* @__PURE__ */ new WeakSet();
+var markMetered = (out) => void metered.add(out);
 function meter(root, payload, out) {
   const c = out.hookSpecificOutput?.additionalContext;
   if (typeof c !== "string" || !c) return;
@@ -1183,14 +1201,19 @@ async function handle(raw, handler) {
     return "";
   }
   const root = projectRoot(payload.cwd);
+  setDeadline(Date.now() + HOOK_BUDGET_MS);
+  memoOn(true);
   try {
     const raw2 = await handler(payload, root);
     const out = raw2 && scrubDeep(raw2, contextFor(root), [], true);
-    if (out) meter(root, payload, out);
+    if (out && !metered.has(raw2)) meter(root, payload, out);
     return out ? JSON.stringify(out) : "";
   } catch (e) {
     audit(root, { event: "hook-error", hook: payload.hook_event_name, error: scrubClip(String(e?.message ?? e), 300, root, "") });
     return "";
+  } finally {
+    setDeadline(Infinity);
+    memoOn(false);
   }
 }
 async function runHook(handler, budgetMs = 1500) {
@@ -1542,7 +1565,8 @@ var templates = (text3) => TEMPLATES.filter((x) => {
   const m2 = x.test.exec(text3);
   return m2 && !inverted(CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0]);
 });
-function matchOf(r) {
+var matchOf = (r) => once(r, () => deriveMatch(r));
+function deriveMatch(r) {
   const e = r.enforce?.match;
   if (e) {
     if (e.tools?.length && !e.tools.some(isEnforceable)) return void 0;
@@ -1557,7 +1581,17 @@ function matchOf(r) {
   const commands = r.kind === "lesson" ? s.commands : s.commands && forbiddenCommands(r.text, s.commands);
   return commands?.length ? { commands } : void 0;
 }
+var parsed = /* @__PURE__ */ new Map();
 function segments(cmd2) {
+  let s = parsed.get(cmd2);
+  if (!s) {
+    s = parse(cmd2);
+    if (parsed.size >= 8) parsed.delete(parsed.keys().next().value);
+    parsed.set(cmd2, s);
+  }
+  return s;
+}
+function parse(cmd2) {
   const segs = [];
   let words3 = [];
   let writes = [];
@@ -1874,7 +1908,7 @@ function updateStats(root, fn) {
       fn(s);
       persist(root, "stats", f, s);
     },
-    800
+    waitBudget(800)
     // under the hook budget
   );
 }
@@ -2099,7 +2133,7 @@ function conflictsSection(root, id, text3, why, others) {
 }
 function inClaudeMd(root, rules) {
   try {
-    const lines = scan(root).lines.filter((l) => loadedAtStart(root, l.file)).map((l) => prep(l.text));
+    const lines = once(`mdprep:${root}`, () => scan(root).lines.filter((l) => loadedAtStart(root, l.file)).map((l) => prep(l.text)));
     return new Set(rules.filter((r) => {
       const p = prep(r.text);
       return lines.some((l) => compare(p, l) === "duplicate");
@@ -2269,8 +2303,7 @@ function prune(root) {
 }
 
 // src/hooks/recall.ts
-function recall(root, payload, rules, situation, channel, limit = 3) {
-  const state = readSession(root, payload.session_id ?? "unknown");
+function recall(root, payload, rules, situation, channel, limit = 3, state = readSession(root, payload.session_id ?? "unknown")) {
   const constraints = new Set(rules.filter((r) => r.kind === "constraint").map((r) => r.id));
   const seen = surfacedIn(state, agentKey(payload.agent_id), channel, constraints);
   if (channel === "action" && situation.command) {
@@ -2279,20 +2312,21 @@ function recall(root, payload, rules, situation, channel, limit = 3) {
   if (channel === "talk") for (const id of inClaudeMd(root, rules)) seen.add(id);
   return select(rules, situation, { limit, exclude: seen }).map((m2) => m2.rule);
 }
+var shownOp = (agent, ids, channel) => (s) => {
+  for (const id of ids) {
+    if (channel === "talk") (s.surfaced[agent] ??= {})[id] = s.epoch;
+    else {
+      const call = s.calls[agent] ?? 0;
+      const prev = (s.acted[agent] ??= {})[id];
+      s.acted[agent][id] = { epoch: s.epoch, call, since: prev?.epoch === s.epoch ? prev.since ?? prev.call : call };
+    }
+  }
+};
 function markShown(root, payload, ids, channel) {
   if (!ids.length) return;
   const agent = agentKey(payload.agent_id);
   try {
-    updateSession(root, payload.session_id ?? "unknown", (s) => {
-      for (const id of ids) {
-        if (channel === "talk") (s.surfaced[agent] ??= {})[id] = s.epoch;
-        else {
-          const call = s.calls[agent] ?? 0;
-          const prev = (s.acted[agent] ??= {})[id];
-          s.acted[agent][id] = { epoch: s.epoch, call, since: prev?.epoch === s.epoch ? prev.since ?? prev.call : call };
-        }
-      }
-    });
+    updateSession(root, payload.session_id ?? "unknown", shownOp(agent, ids, channel));
   } catch {
   }
   try {
@@ -2845,7 +2879,7 @@ import { join as join12 } from "node:path";
 // src/config.ts
 import { readFileSync as readFileSync11 } from "node:fs";
 import { join as join11 } from "node:path";
-function parse(v) {
+function parse2(v) {
   if (typeof v === "boolean") return v ? "auto" : "ask";
   if (typeof v !== "string") return null;
   const s = v.trim().toLowerCase();
@@ -2854,15 +2888,15 @@ function parse(v) {
   return null;
 }
 function setting(root, envName, key, optionName) {
-  const fromEnv = parse(process.env[envName]);
+  const fromEnv = parse2(process.env[envName]);
   if (fromEnv) return fromEnv;
   try {
     const cfg = JSON.parse(readFileSync11(join11(memoryPaths(root).dir, "config.json"), "utf8"));
-    const fromFile = parse(cfg[key]);
+    const fromFile = parse2(cfg[key]);
     if (fromFile) return fromFile;
   } catch {
   }
-  return parse(process.env[optionName]);
+  return parse2(process.env[optionName]);
 }
 function approveMode(root) {
   return setting(root, "NSIT_APPROVE_MEMORY_TOOLS", "approveMemoryTools", "CLAUDE_PLUGIN_OPTION_AUTO_APPROVE_MEMORY_TOOLS") ?? "auto";
@@ -3134,9 +3168,9 @@ ${add}` }];
   return [{ file: file3, kind: "edit", old_string: last, new_string: `${last}
 ${add}`, explain }];
 }
-function proposals(root, r) {
-  const store = load(root);
-  return [...packageManager(root, r), ...pushHook(root, r, [...store.rules, ...mdRules(root, store.rules)]), ...envIgnore(root, r)];
+function proposals(root, r, all) {
+  const rules = all ?? ((store) => [...store.rules, ...mdRules(root, store.rules)])(load(root));
+  return [...packageManager(root, r), ...pushHook(root, r, rules), ...envIgnore(root, r)];
 }
 var usable = (ps) => ps.filter((p) => p.kind !== "manual");
 
@@ -3198,62 +3232,55 @@ function allowOnce(root, payload) {
 }
 var origin = (r) => r.id.startsWith("md_") ? r.source ? `${r.source.file}:${r.source.line}` : /written in (\S+:\d+)/.exec(r.why ?? "")?.[1] : void 0;
 var worksAs = (r) => [...r.text.matchAll(/`([^`]+)`/g)].map((m2) => m2[1]).find((f) => !hits(r, { tool: "Bash", command: f }));
-function denyReason(root, payload, rules, a) {
-  const blocked = rules.filter((r) => r.enforce?.mode === "block" && !r.probation && isLive(r) && hits(r, a));
-  if (!blocked.length) return { passed: [] };
-  const sid = payload.session_id ?? "unknown";
-  const fp = fingerprint(a);
-  let denied = blocked;
-  try {
-    denied = updateSession(root, sid, (x) => {
-      const t = Date.now();
-      prune2(x, t);
-      const miss = blocked.filter((r) => x.grants[r.id]?.fp !== fp);
-      if (!miss.length) for (const r of blocked) delete x.grants[r.id];
-      else for (const r of miss) x.denials[r.id] = { fp, label: scrubClip((a.command ?? a.path ?? "").trim().replace(/\s+/g, " "), LABEL_MAX * 3, root), at: t };
-      return miss;
-    });
-  } catch {
+var blockedBy = (rules, a) => rules.filter((r) => r.enforce?.mode === "block" && !r.probation && isLive(r) && hits(r, a));
+var withoutPass = (s, blocked, fp, t = Date.now()) => blocked.filter((r) => !(s.grants[r.id]?.fp === fp && s.grants[r.id].expires > t));
+var noteDenied = (root, a, fp, miss, t, x) => {
+  for (const r of miss) x.denials[r.id] = { fp, label: scrubClip((a.command ?? a.path ?? "").trim().replace(/\s+/g, " "), LABEL_MAX * 3, root), at: t };
+  x.turn.denied = [.../* @__PURE__ */ new Set([...x.turn.denied ?? [], ...miss.map((r) => r.id)])].slice(-10);
+};
+var denyOp = (root, a, fp, miss, newOffers) => (x) => {
+  const t = Date.now();
+  prune2(x, t);
+  noteDenied(root, a, fp, miss, t, x);
+  if (newOffers.length) x.offered = [...x.offered ?? [], ...newOffers].slice(-20);
+};
+var consumeOp = (root, a, fp, blocked, out) => (x) => {
+  const t = Date.now();
+  prune2(x, t);
+  const miss = withoutPass(x, blocked, fp, t);
+  if (!miss.length) for (const r of blocked) delete x.grants[r.id];
+  else {
+    out.lost = miss;
+    noteDenied(root, a, fp, miss, t, x);
   }
-  if (!denied.length) return { passed: blocked.map((r) => r.id) };
-  const stats = readStats(root);
-  const offered = readSession(root, sid).offered ?? [];
-  const offer = (r) => !r.backedBy && !offered.includes(r.id) && usable(proposals(root, r)).length > 0;
+};
+function blockReason(root, denied, all, stats, offered) {
+  const offer = (r) => !r.backedBy && !offered.includes(r.id) && usable(proposals(root, r, all)).length > 0;
   const newOffers = denied.filter(offer).map((r) => r.id);
   const reason = denied.map((r) => {
     const n = violationCount(stats[r.id]);
     const works = r.kind === "lesson" ? worksAs(r) : void 0;
     return `Blocked by a project rule${n ? ` (broken ${n}\xD7 before)` : ""}: ${r.text.replace(/[.\s]+$/, "")}.${r.why ? ` why: ${r.why}` : ""}${works ? ` works: \`${works}\`` : ""} (${r.who}, ${r.when.slice(0, 10)}). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id ${r.id} and their reason.${origin(r) ? ` (from ${origin(r)})` : ""}${newOffers.includes(r.id) ? ` A check could enforce this outside Claude: propose_check rule_id ${r.id}` : ""}`;
   }).join("\n");
-  if (newOffers.length) {
-    try {
-      updateSession(root, sid, (x) => void (x.offered = [...x.offered ?? [], ...newOffers].slice(-20)));
-    } catch {
-    }
-  }
-  return { reason, passed: [], denied: denied.map((r) => r.id) };
+  return { reason, newOffers };
 }
-function stickyRules(root, rules, a) {
-  const stats = readStats(root);
+function stickyRules(rules, a, stats) {
   return rules.filter((r) => violationCount(stats[r.id]) > 0 && isLive(r) && hits(r, a));
 }
 var seenBefore = (s, agent, id, md) => md.has(id) || s.surfaced[agent]?.[id] === s.epoch || s.delivered[agent]?.[id] === s.epoch;
-function notePending(root, payload, rules, a, passed, showing) {
+function pendingOp(root, payload, rules, a, passed, showing) {
   const id = payload.tool_use_id;
   if (typeof id !== "string") return;
-  try {
-    const hit = rules.filter((r) => isLive(r) && hits(r, a));
-    const md = hit.length ? inClaudeMd(root, hit) : /* @__PURE__ */ new Set();
-    updateSession(root, payload.session_id ?? "unknown", (s) => {
-      const agent = agentKey(payload.agent_id);
-      const shown = hit.filter((r) => seenBefore(s, agent, r.id, md)).map((r) => r.id);
-      const rec = a.command ? rules.filter((r) => isLive(r) && usesRecommended(r, a)) : [];
-      const recMd = rec.length ? inClaudeMd(root, rec) : md;
-      s.pending[id] = { shown, passed, showing, ran: hit.map((r) => r.id), ...rec.length ? { rec: rec.filter((r) => seenBefore(s, agent, r.id, recMd)).map((r) => r.id) } : {} };
-      for (const old of Object.keys(s.pending).slice(0, -50)) delete s.pending[old];
-    });
-  } catch {
-  }
+  const hit = rules.filter((r) => isLive(r) && hits(r, a));
+  const md = hit.length ? inClaudeMd(root, hit) : /* @__PURE__ */ new Set();
+  const rec = a.command ? rules.filter((r) => isLive(r) && usesRecommended(r, a)) : [];
+  const recMd = rec.length ? inClaudeMd(root, rec) : md;
+  const agent = agentKey(payload.agent_id);
+  return (s) => {
+    const shown = hit.filter((r) => seenBefore(s, agent, r.id, md)).map((r) => r.id);
+    s.pending[id] = { shown, passed, showing, ran: hit.map((r) => r.id), ...rec.length ? { rec: rec.filter((r) => seenBefore(s, agent, r.id, recMd)).map((r) => r.id) } : {} };
+    for (const old of Object.keys(s.pending).slice(0, -50)) delete s.pending[old];
+  };
 }
 function countBreaks(root, sid, broken, action) {
   const at2 = (/* @__PURE__ */ new Date()).toISOString();
@@ -3306,6 +3333,7 @@ function recordViolations(root, payload, failed2 = false) {
     const store = quick ? void 0 : load(root);
     const hit = a && store && !payload.is_interrupt && !store.readOnly ? [...store.rules, ...mdRules(root, store.rules)].filter((r) => isLive(r) && (!failed2 || r.kind === "lesson") && hits(r, a)) : [];
     const saves = [];
+    let showing = [];
     const broken = updateSession(root, sid, (s) => {
       const p = s.pending[id];
       delete s.pending[id];
@@ -3320,11 +3348,16 @@ function recordViolations(root, payload, failed2 = false) {
         s.turn.saved = [...done].slice(-20);
       }
       if (!p) return [];
+      showing = p.showing;
       for (const rid of p.showing) (s.delivered[agent] ??= {})[rid] = s.epoch;
       const mine = hit.filter((r) => p.shown.includes(r.id) && !p.passed.includes(r.id) && !s.turn.broken.includes(r.id) && !s.turn.asked?.includes(r.id));
       s.turn.broken.push(...mine.map((r) => r.id));
       return mine;
     });
+    try {
+      countSurfaced(root, showing);
+    } catch {
+    }
     if (!a) return;
     const action = actionLabel(root, a);
     const lines = broken.length ? countBreaks(root, sid, broken, action) : [];
@@ -3460,6 +3493,27 @@ var userPromptSubmit = (payload, root) => {
   return out;
 };
 
+// src/hooks/ctx.ts
+var MAX_COMMAND = 8 * 1024;
+var MAX_RULE_TEXT = 2 * 1024;
+var MAX_PATTERNS = 32;
+var MAX_RULES = 500;
+var tooBig = (r) => r.text.length > MAX_RULE_TEXT || (r.scope.commands?.length ?? 0) > MAX_PATTERNS || (r.enforce?.match?.commands?.length ?? 0) > MAX_PATTERNS;
+var clip2 = (r) => ({
+  ...r,
+  text: r.text.slice(0, MAX_RULE_TEXT),
+  scope: r.scope.commands ? { ...r.scope, commands: r.scope.commands.slice(0, MAX_PATTERNS) } : r.scope,
+  ...r.enforce?.match?.commands ? { enforce: { ...r.enforce, match: { ...r.enforce.match, commands: r.enforce.match.commands.slice(0, MAX_PATTERNS) } } } : {}
+});
+var bounded = (rules) => {
+  const kept = rules.length > MAX_RULES ? [...rules].sort((a, b) => a.when < b.when ? 1 : a.when > b.when ? -1 : 0).slice(0, MAX_RULES) : rules;
+  return kept.some(tooBig) ? kept.map((r) => tooBig(r) ? clip2(r) : r) : kept;
+};
+function loadRules(root) {
+  const store = load(root);
+  return { store, all: store.readOnly ? [] : bounded([...store.rules, ...mdRules(root, store.rules)]) };
+}
+
 // src/hooks/pre-tool.ts
 import { join as join14, resolve as resolve2, sep as sep2 } from "node:path";
 var FILE_TOOLS = new Set(ENFORCE_TOOLS.filter((t) => t !== "Bash"));
@@ -3502,56 +3556,70 @@ var preToolUse = (payload, root) => {
     situation = { tool: name, command: input.command, root };
     label = "this command";
   } else return;
-  try {
-    countCall(root, payload.session_id ?? "unknown", agentKey(payload.agent_id), name === "Bash", situation.command && cleanCommand(root, situation.command));
-  } catch {
-  }
-  const store = load(root);
-  if (store.readOnly) return;
-  const all = [...store.rules, ...mdRules(root, store.rules)];
-  if (all.length === 0) return;
-  const action = situation;
-  let reason;
-  let passed = [];
-  let denied = [];
-  let sticky = [];
-  try {
-    ({ reason, passed, denied = [] } = denyReason(root, payload, all, action));
-    if (!reason) sticky = stickyRules(root, all, action).filter((r) => !passed.includes(r.id));
-  } catch {
-  }
-  if (reason) {
+  const sid = payload.session_id ?? "unknown";
+  const agent = agentKey(payload.agent_id);
+  const truncated = situation.command !== void 0 && situation.command.length > MAX_COMMAND;
+  const action = truncated ? { ...situation, command: situation.command.slice(0, MAX_COMMAND) } : situation;
+  const count2 = countOp(agent, name === "Bash", action.command && cleanCommand(root, action.command));
+  const write = (...ops2) => updateSession(root, sid, (s) => ops2.forEach((o) => o?.(s)));
+  const quiet = (...ops2) => {
     try {
-      updateSession(root, payload.session_id ?? "unknown", (s) => {
-        s.turn.denied = [.../* @__PURE__ */ new Set([...s.turn.denied ?? [], ...denied])].slice(-10);
-      });
+      write(...ops2);
     } catch {
     }
-    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
+  };
+  const { store, all } = loadRules(root);
+  if (store.readOnly || all.length === 0) return void quiet(count2);
+  const snap = readSession(root, sid);
+  count2(snap);
+  const stats = readStats(root);
+  const blocked = blockedBy(all, action);
+  const fp = fingerprint(action);
+  const miss = truncated ? blocked : withoutPass(snap, blocked, fp);
+  const reasoned = (rules2) => blockReason(root, rules2, all, stats, snap.offered ?? []);
+  const deny = (reason) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+  if (miss.length) {
+    const { reason, newOffers } = reasoned(miss);
+    quiet(count2, denyOp(root, action, fp, miss, newOffers));
+    return deny(reason);
   }
+  const passed = blocked.map((r) => r.id);
+  const sticky = stickyRules(all, action, stats).filter((r) => !passed.includes(r.id));
   const stickyIds = new Set(sticky.map((r) => r.id));
-  const sid = payload.session_id ?? "unknown";
-  const found2 = recall(root, payload, all, situation, "action").filter((r) => !stickyIds.has(r.id));
-  const rules = overBudget(root, sid) ? found2.filter((r) => r.kind === "lesson" || matchOf(r)) : found2;
-  const paused = rules.length < found2.length ? capNote(root, sid) : "";
-  notePending(root, payload, all, action, passed, [...stickyIds, ...rules.map((r) => r.id)]);
-  if (!rules.length && !sticky.length && !paused) return;
+  const found2 = recall(root, payload, all, situation, "action", 3, snap).filter((r) => !stickyIds.has(r.id));
+  const rules = snap.injected.chars >= MAX_SESSION_CHARS ? found2.filter((r) => r.kind === "lesson" || matchOf(r)) : found2;
+  const first = rules.length < found2.length && !snap.injected.capped;
+  const paused = first ? CAP_NOTE : "";
+  const ids = [...stickyIds, ...rules.map((r) => r.id)];
   const text3 = [
     paused,
     sticky.length ? ruleBlock("never-say-it-twice: You broke this rule before, do not do it again:", sticky) : "",
     rules.length ? ruleBlock(`never-say-it-twice: project rules for ${label}:`, rules) : ""
   ].filter(Boolean).join("\n");
-  const out = context("PreToolUse", text3);
-  const ids = [...stickyIds, ...rules.map((r) => r.id)];
-  markShown(root, payload, ids, "action");
-  try {
-    updateSession(root, payload.session_id ?? "unknown", (s) => {
+  const out = text3 ? context("PreToolUse", text3) : void 0;
+  const injected = out ? /* @__PURE__ */ ((c) => (s) => void (s.injected.chars += c.length, s.injected.events++))(out.hookSpecificOutput.additionalContext) : void 0;
+  const ops = [
+    pendingOp(root, payload, all, action, passed, ids),
+    first ? (s) => void (s.injected.capped = true) : void 0,
+    ids.length ? shownOp(agent, ids, "action") : void 0,
+    ids.length ? (s) => {
       s.turn.shown = [.../* @__PURE__ */ new Set([...s.turn.shown ?? [], ...ids])].slice(-20);
       if (name === "Read") s.turn.reminded = [.../* @__PURE__ */ new Set([...s.turn.reminded ?? [], ...pathRuleIds(rules)])].slice(-10);
-    });
-  } catch {
+    } : void 0,
+    injected
+  ];
+  if (out) markMetered(out);
+  if (!blocked.length) {
+    quiet(count2, ...ops);
+    return out;
   }
-  return out;
+  const gate = {};
+  try {
+    write(count2, consumeOp(root, action, fp, blocked, gate), (s) => gate.lost || ops.forEach((o) => o?.(s)));
+  } catch {
+    return deny(reasoned(blocked).reason);
+  }
+  return gate.lost ? deny(reasoned(gate.lost).reason) : out;
 };
 var ask = (reason) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason } });
 function approval(root, payload, own) {
@@ -3630,10 +3698,10 @@ function failed(payload, root, event, errorText, code) {
   const command = commandOf(payload);
   if (!command || payload.is_interrupt || code === 130 || code === 143) return;
   const cleaned = cleanCommand(root, command);
-  const parsed = parseCommand(cleaned, cleanText(root, errorText));
-  if (!parsed || isLookup(parsed, cleaned)) return;
+  const parsed2 = parseCommand(cleaned, cleanText(root, errorText));
+  if (!parsed2 || isLookup(parsed2, cleaned)) return;
   const error = keyLine(cleanText(root, errorText));
-  const sig = signature(parsed.program, error);
+  const sig = signature(parsed2.program, error);
   const sid = payload.session_id ?? "unknown";
   const agent = agentKey(payload.agent_id);
   let out;
@@ -4046,18 +4114,18 @@ var remember = {
     const paths = cleanPaths(strList(args.paths, "paths"), root);
     const tools = strList(args.tools, "tools");
     const commands = checkRegexes(strList(args.commands, "commands"));
-    const scope = { ...paths ? { paths } : {}, ...tools ? { tools } : {}, ...commands ? { commands } : {} };
-    if (!KINDS.includes(args.kind) && kind === "decision" && matchOf({ kind: "constraint", text: textIn, scope })) kind = "constraint";
+    const scope2 = { ...paths ? { paths } : {}, ...tools ? { tools } : {}, ...commands ? { commands } : {} };
+    if (!KINDS.includes(args.kind) && kind === "decision" && matchOf({ kind: "constraint", text: textIn, scope: scope2 })) kind = "constraint";
     const givenTopics = strList(args.topics, "topics")?.map((t) => t.toLowerCase());
     const topics = givenTopics ?? deriveTopics(textIn, paths);
-    if (topics.length) scope.topics = topics;
+    if (topics.length) scope2.topics = topics;
     const expires = parseExpiry(args.expires, root);
     const enf = parseEnforce(args.enforce, root);
     let enforce = enf && { mode: enf.mode ?? "remind", ...enf.match ? { match: enf.match } : {} };
-    if (enforce) needMatch({ kind, text: textIn, scope, enforce });
-    const absolute = !enforce && who === "user" && ABSOLUTE.test(textIn) && !!matchOf({ kind, text: textIn, scope });
+    if (enforce) needMatch({ kind, text: textIn, scope: scope2, enforce });
+    const absolute = !enforce && who === "user" && ABSOLUTE.test(textIn) && !!matchOf({ kind, text: textIn, scope: scope2 });
     if (absolute) enforce = { mode: "block" };
-    const derived = enforce?.match || kind === "lesson" ? void 0 : matchOf({ kind, text: textIn, scope });
+    const derived = enforce?.match || kind === "lesson" ? void 0 : matchOf({ kind, text: textIn, scope: scope2 });
     const stored = derived ? { mode: enforce?.mode ?? "remind", match: derived, derived: true } : enforce;
     const replaces = strList(args.replaces, "replaces") ?? [];
     const anchors = deriveAnchors(root, textIn, paths, cleanAnchors(strList(args.anchors, "anchors"), root));
@@ -4102,7 +4170,7 @@ var remember = {
         who,
         when: now,
         kind,
-        scope,
+        scope: scope2,
         ...anchors.length ? { anchors } : {},
         ...expires ? { expires } : {},
         ...stored ? { enforce: stored } : {},

@@ -16,6 +16,7 @@ import { memoryPaths, projectRoot, relInside } from "../store/paths.ts";
 import { audit } from "../util/log.ts";
 import { context, type HookOutput } from "../hooks/io.ts";
 import { basename } from "node:path";
+import { once } from "../util/memo.ts";
 
 const DAY = 864e5;
 export const RETIRE_AFTER_DAYS = 60;
@@ -91,7 +92,7 @@ export { loadedAtStart };
 /** Ids of rules whose text repeats a CLAUDE.md line that Claude Code loads at the start: it already has that line, so briefing and prompt recall skip them. Uses the cached scan. */
 export function inClaudeMd(root: string, rules: Rule[]): Set<string> {
   try {
-    const lines = scan(root).lines.filter((l) => loadedAtStart(root, l.file)).map((l) => prep(l.text));
+    const lines = once(`mdprep:${root}`, () => scan(root).lines.filter((l) => loadedAtStart(root, l.file)).map((l) => prep(l.text)));
     return new Set(rules.filter((r) => { const p = prep(r.text); return lines.some((l) => compare(p, l) === "duplicate"); }).map((r) => r.id));
   } catch {
     return new Set();

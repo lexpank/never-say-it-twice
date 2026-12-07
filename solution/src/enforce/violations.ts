@@ -6,8 +6,8 @@ import { load, mutate } from "../store/store.ts";
 import { relativeTo } from "../store/paths.ts";
 import { createHash } from "node:crypto";
 import { scrubClip } from "../secrets/scrub.ts";
-import { agentKey, readSession, updateSession, type Pending, type SessionState } from "../state/session.ts";
-import { readStats, updateStats, violationCount } from "../state/stats.ts";
+import { agentKey, readSession, updateSession, type Op, type Pending, type SessionState } from "../state/session.ts";
+import { countSurfaced, updateStats, violationCount, type Stats } from "../state/stats.ts";
 import { actionLabel } from "../learn/failure.ts";
 import { inClaudeMd } from "../curate/report.ts";
 import { sourceGoneWhy } from "../curate/claudemd.ts";
@@ -94,30 +94,43 @@ const origin = (r: Rule) => (r.id.startsWith("md_") ? (r.source ? `${r.source.fi
 /** The working form of a lesson: a backticked command in its text that is not the forbidden one. */
 const worksAs = (r: Rule): string | undefined => [...r.text.matchAll(/`([^`]+)`/g)].map((m) => m[1]!).find((f) => !hits(r, { tool: "Bash", command: f }));
 
-/** Rules this action may not do now, with the reason. When only a pass stands in the way, the pass is used up and its id returned. */
-export function denyReason(root: string, payload: HookPayload, rules: Rule[], a: Action): { reason?: string; passed: string[]; denied?: string[] } {
-  const blocked = rules.filter((r) => r.enforce?.mode === "block" && !r.probation && isLive(r) && hits(r, a)); // a rule on probation only reminds until confirmed
-  if (!blocked.length) return { passed: [] };
-  const sid = payload.session_id ?? "unknown";
-  // Check and use up the passes in ONE locked callback; a pass is returned only once the write succeeded, any failure keeps the deny.
-  const fp = fingerprint(a);
-  let denied = blocked;
-  try {
-    denied = updateSession(root, sid, (x) => {
-      const t = Date.now();
-      prune(x, t);
-      const miss = blocked.filter((r) => x.grants[r.id]?.fp !== fp);
-      if (!miss.length) for (const r of blocked) delete x.grants[r.id];
-      else for (const r of miss) x.denials[r.id] = { fp, label: scrubClip((a.command ?? a.path ?? "").trim().replace(/\s+/g, " "), LABEL_MAX * 3, root), at: t };
-      return miss;
-    });
-  } catch {
-    /* no pass: the deny stands */
+/** The blocking rules (not on probation) that this action hits. */
+export const blockedBy = (rules: Rule[], a: Action): Rule[] => rules.filter((r) => r.enforce?.mode === "block" && !r.probation && isLive(r) && hits(r, a)); // a rule on probation only reminds until confirmed
+
+/** Which of these rules have no unexpired pass for this very action in the session state. */
+export const withoutPass = (s: SessionState, blocked: Rule[], fp: string, t = Date.now()): Rule[] => blocked.filter((r) => !(s.grants[r.id]?.fp === fp && s.grants[r.id]!.expires > t));
+
+const noteDenied = (root: string, a: Action, fp: string, miss: Rule[], t: number, x: SessionState) => {
+  for (const r of miss) x.denials[r.id] = { fp, label: scrubClip((a.command ?? a.path ?? "").trim().replace(/\s+/g, " "), LABEL_MAX * 3, root), at: t };
+  x.turn.denied = [...new Set([...(x.turn.denied ?? []), ...miss.map((r) => r.id)])].slice(-10);
+};
+
+/** Deny decided from the session snapshot: remember what was denied (for allow_once), the turn's denials and the offers made. No pass is touched. */
+export const denyOp = (root: string, a: Action, fp: string, miss: Rule[], newOffers: string[]): Op => (x) => {
+  const t = Date.now();
+  prune(x, t);
+  noteDenied(root, a, fp, miss, t, x);
+  if (newOffers.length) x.offered = [...(x.offered ?? []), ...newOffers].slice(-20);
+};
+
+/**
+ * Pass decided from the snapshot: use the passes up, in the same locked write as everything else the call records. A pass counts only if,
+ * under the lock, every blocking rule still has one; otherwise (another call used it first) the call is denied: out.lost, and nothing else of the call is recorded.
+ */
+export const consumeOp = (root: string, a: Action, fp: string, blocked: Rule[], out: { lost?: Rule[] }): Op => (x) => {
+  const t = Date.now();
+  prune(x, t);
+  const miss = withoutPass(x, blocked, fp, t);
+  if (!miss.length) for (const r of blocked) delete x.grants[r.id];
+  else {
+    out.lost = miss;
+    noteDenied(root, a, fp, miss, t, x);
   }
-  if (!denied.length) return { passed: blocked.map((r) => r.id) };
-  const stats = readStats(root);
-  const offered = readSession(root, sid).offered ?? [];
-  const offer = (r: Rule) => !r.backedBy && !offered.includes(r.id) && usable(proposals(root, r)).length > 0;
+};
+
+/** The deny message for these rules, and the ones among them for which propose_check was not yet offered. */
+export function blockReason(root: string, denied: Rule[], all: Rule[], stats: Stats, offered: string[]): { reason: string; newOffers: string[] } {
+  const offer = (r: Rule) => !r.backedBy && !offered.includes(r.id) && usable(proposals(root, r, all)).length > 0;
   const newOffers = denied.filter(offer).map((r) => r.id);
   const reason = denied
     .map((r) => {
@@ -126,43 +139,31 @@ export function denyReason(root: string, payload: HookPayload, rules: Rule[], a:
       return `Blocked by a project rule${n ? ` (broken ${n}× before)` : ""}: ${r.text.replace(/[.\s]+$/, "")}.${r.why ? ` why: ${r.why}` : ""}${works ? ` works: \`${works}\`` : ""} (${r.who}, ${r.when.slice(0, 10)}). If the user explicitly wants this anyway, ask them, then call allow_once with rule_id ${r.id} and their reason.${origin(r) ? ` (from ${origin(r)})` : ""}${newOffers.includes(r.id) ? ` A check could enforce this outside Claude: propose_check rule_id ${r.id}` : ""}`;
     })
     .join("\n");
-  if (newOffers.length) {
-    try {
-      updateSession(root, sid, (x) => void (x.offered = [...(x.offered ?? []), ...newOffers].slice(-20)));
-    } catch {
-      /* offered again next time */
-    }
-  }
-  return { reason, passed: [], denied: denied.map((r) => r.id) };
+  return { reason, newOffers };
 }
 
 /** Rules this action matches that were broken before: their reminder comes every time. */
-export function stickyRules(root: string, rules: Rule[], a: Action): Rule[] {
-  const stats = readStats(root);
+export function stickyRules(rules: Rule[], a: Action, stats: Stats): Rule[] {
   return rules.filter((r) => violationCount(stats[r.id]) > 0 && isLive(r) && hits(r, a));
 }
 
 /** Was this rule in front of this context when the call was made? A showing counts once its tool call has finished: a parallel call was issued without it. */
 const seenBefore = (s: SessionState, agent: string, id: string, md: Set<string>) => md.has(id) || s.surfaced[agent]?.[id] === s.epoch || s.delivered[agent]?.[id] === s.epoch;
 
-/** PreToolUse, for the call's PostToolUse: which rules this action matches that were seen before, which passes it used, which rules this call shows. Never throws. */
-export function notePending(root: string, payload: HookPayload, rules: Rule[], a: Action, passed: string[], showing: string[]): void {
+/** PreToolUse, for the call's PostToolUse: which rules this action matches that were seen before, which passes it used, which rules this call shows. */
+export function pendingOp(root: string, payload: HookPayload, rules: Rule[], a: Action, passed: string[], showing: string[]): Op | undefined {
   const id = payload.tool_use_id;
   if (typeof id !== "string") return;
-  try {
-    const hit = rules.filter((r) => isLive(r) && hits(r, a));
-    const md = hit.length ? inClaudeMd(root, hit) : new Set<string>();
-    updateSession(root, payload.session_id ?? "unknown", (s) => {
-      const agent = agentKey(payload.agent_id);
-      const shown = hit.filter((r) => seenBefore(s, agent, r.id, md)).map((r) => r.id);
-      const rec = a.command ? rules.filter((r) => isLive(r) && usesRecommended(r, a)) : [];
-      const recMd = rec.length ? inClaudeMd(root, rec) : md;
-      s.pending[id] = { shown, passed, showing, ran: hit.map((r) => r.id), ...(rec.length ? { rec: rec.filter((r) => seenBefore(s, agent, r.id, recMd)).map((r) => r.id) } : {}) } satisfies Pending;
-      for (const old of Object.keys(s.pending).slice(0, -50)) delete s.pending[old]; // calls that never finished (refused, interrupted)
-    });
-  } catch {
-    /* not noted: the call counts nothing */
-  }
+  const hit = rules.filter((r) => isLive(r) && hits(r, a));
+  const md = hit.length ? inClaudeMd(root, hit) : new Set<string>();
+  const rec = a.command ? rules.filter((r) => isLive(r) && usesRecommended(r, a)) : [];
+  const recMd = rec.length ? inClaudeMd(root, rec) : md;
+  const agent = agentKey(payload.agent_id);
+  return (s) => {
+    const shown = hit.filter((r) => seenBefore(s, agent, r.id, md)).map((r) => r.id);
+    s.pending[id] = { shown, passed, showing, ran: hit.map((r) => r.id), ...(rec.length ? { rec: rec.filter((r) => seenBefore(s, agent, r.id, recMd)).map((r) => r.id) } : {}) } satisfies Pending;
+    for (const old of Object.keys(s.pending).slice(0, -50)) delete s.pending[old]; // calls that never finished (refused, interrupted)
+  };
 }
 
 /** Count one violation for each rule, escalate the ones that reach BLOCK_AFTER, and return the ⚠/⛔ lines for the user. Never throws past its callers' try/catch. */
@@ -227,6 +228,7 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
     const store = quick ? undefined : load(root);
     const hit = a && store && !payload.is_interrupt && !store.readOnly ? [...store.rules, ...mdRules(root, store.rules)].filter((r) => isLive(r) && (!failed || r.kind === "lesson") && hits(r, a)) : [];
     const saves: { id: string; how: SaveHow }[] = [];
+    let showing: string[] = [];
     const broken = updateSession(root, sid, (s) => {
       const p = s.pending[id];
       delete s.pending[id];
@@ -241,11 +243,17 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
         s.turn.saved = [...done].slice(-20);
       }
       if (!p) return [];
+      showing = p.showing;
       for (const rid of p.showing) (s.delivered[agent] ??= {})[rid] = s.epoch;
       const mine = hit.filter((r) => p.shown.includes(r.id) && !p.passed.includes(r.id) && !s.turn.broken.includes(r.id) && !s.turn.asked?.includes(r.id));
       s.turn.broken.push(...mine.map((r) => r.id));
       return mine;
     });
+    try {
+      countSurfaced(root, showing); // PreToolUse leaves this counter to the call's PostToolUse: one write less on the hot path
+    } catch {
+      /* statistics are a nicety */
+    }
     if (!a) return;
     const action = actionLabel(root, a);
     const lines = broken.length ? countBreaks(root, sid, broken, action) : [];

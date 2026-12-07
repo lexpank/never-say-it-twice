@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { withLock } from "../store/lock.ts";
+import { waitBudget, withLock } from "../store/lock.ts";
 import { ensureMemoryDir } from "../store/store.ts";
 import { persist } from "../store/persist.ts";
 import { memoryPaths } from "../store/paths.ts";
@@ -70,7 +70,7 @@ export type SessionState = {
   turn: Turn;
 };
 
-/** Hooks must answer within their budget (1.5 s), so they never wait long for a lock. */
+/** Hooks must answer within their budget (1.5 s), so they never wait long for a lock (inside a hook the shared deadline shortens this). */
 const LOCK_WAIT_MS = 800;
 
 const MAX_AGE_MS = 14 * 24 * 3600 * 1000;
@@ -110,7 +110,7 @@ export function updateSession<T>(root: string, sessionId: string, fn: (s: Sessio
       persist(root, "session", file, s);
       return value;
     },
-    LOCK_WAIT_MS,
+    waitBudget(LOCK_WAIT_MS),
   );
 }
 
@@ -119,10 +119,11 @@ export const MAX_SESSION_CHARS = 6000;
 export const overBudget = (root: string, sessionId: string): boolean => readSession(root, sessionId).injected.chars >= MAX_SESSION_CHARS;
 
 /** Said once per context when the cap holds reminders back, so Claude knows why a rule it expected is quiet. Empty after the first time. */
+export const CAP_NOTE = "never-say-it-twice: reminders are paused for the rest of this context (it has used its budget). Rules that forbid something still apply.";
 export function capNote(root: string, sessionId: string): string {
   try {
     const first = updateSession(root, sessionId, (s) => !s.injected.capped && ((s.injected.capped = true), true));
-    return first ? "never-say-it-twice: reminders are paused for the rest of this context (it has used its budget). Rules that forbid something still apply." : "";
+    return first ? CAP_NOTE : "";
   } catch {
     return "";
   }
@@ -177,13 +178,19 @@ export function surfacedIn(s: SessionState, agent: string, channel: Channel = "t
   );
 }
 
+/** One change to the session state, applied inside updateSession; a hook collects several and writes them in one locked write. */
+export type Op = (s: SessionState) => void;
+
+/** Count one more tool call in this agent's context (and remember a Bash command for failure pairing and dry runs). */
+export const countOp = (agent: string, bash = false, command?: string): Op => (s) => {
+  if (bash) s.bashCalls[agent] = (s.bashCalls[agent] ?? 0) + 1;
+  if (command) s.bash = [...s.bash, command].slice(-30);
+  s.calls[agent] = (s.calls[agent] ?? 0) + 1;
+};
+
 /** Count one more tool call in this agent's context; returns the new count. */
 export function countCall(root: string, sessionId: string, agent: string, bash = false, command?: string): number {
-  return updateSession(root, sessionId, (s) => {
-    if (bash) s.bashCalls[agent] = (s.bashCalls[agent] ?? 0) + 1;
-    if (command) s.bash = [...s.bash, command].slice(-30);
-    return (s.calls[agent] = (s.calls[agent] ?? 0) + 1);
-  });
+  return updateSession(root, sessionId, (s) => (countOp(agent, bash, command)(s), s.calls[agent]!));
 }
 
 export function cleanupSessions(root: string): void {

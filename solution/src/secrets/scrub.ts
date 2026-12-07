@@ -3,6 +3,7 @@
 // scrub() is idempotent: scrub(scrub(x)) === scrub(x), because the store re-scrubs on every write.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { once } from "../util/memo.ts";
 
 export const MARK = "[secret removed]";
 
@@ -284,7 +285,8 @@ export function readEnvValues(projectRoot: string | undefined, env: NodeJS.Proce
 
 // Cached per project, refreshed when any known .env file changes.
 const cache = new Map<string, { stamp: string; ctx: ScrubContext }>();
-export function contextFor(projectRoot: string | undefined): ScrubContext {
+export const contextFor = (projectRoot: string | undefined): ScrubContext => once(`scrub:${projectRoot}`, () => buildContext(projectRoot));
+function buildContext(projectRoot: string | undefined): ScrubContext {
   const files = projectRoot ? envFiles(projectRoot) : [];
   const stamp = files
     .map((f) => {

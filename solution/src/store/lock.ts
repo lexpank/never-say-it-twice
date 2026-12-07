@@ -43,6 +43,12 @@ function breakIfStale(path: string): void {
   }
 }
 
+let deadline = Infinity;
+/** A hook sets the time by which it must be done; every lock wait then draws on what is left. */
+export const setDeadline = (at: number) => void (deadline = at);
+/** How long a lock may be waited for: `normal` outside a hook; inside, what is left of the hook's budget, at most 300 ms (0 = one try). */
+export const waitBudget = (normal: number) => (deadline === Infinity ? normal : Math.max(0, Math.min(300, deadline - Date.now())));
+
 /** Run fn while holding the lock. Waits up to timeoutMs; breaks a lock older than 10 s. */
 export function withLock<T>(path: string, fn: () => T, timeoutMs = 2_000): T {
   const token = `${process.pid} ${randomBytes(4).toString("hex")} ${new Date().toISOString()}\n`;

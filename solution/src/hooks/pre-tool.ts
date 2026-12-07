@@ -1,13 +1,15 @@
 // PreToolUse: approve our own memory tools (C2), and bring up rules for the file or command (C8).
-import { context, type Handler } from "./io.ts";
+import { context, markMetered, type Handler } from "./io.ts";
 import { isOwnTool, NEEDS_APPROVAL, TOOL_PREFIX } from "./names.ts";
 import { approveMode } from "../config.ts";
 import type { Rule } from "../store/schema.ts";
 import { load } from "../store/store.ts";
 import { words } from "../recall/topics.ts";
 import { isLive } from "../recall/select.ts";
-import { markShown, recall, ruleBlock } from "./recall.ts";
-import { agentKey, countCall, capNote, overBudget, updateSession } from "../state/session.ts";
+import { markShown, recall, ruleBlock, shownOp } from "./recall.ts";
+import { agentKey, CAP_NOTE, countOp, MAX_SESSION_CHARS, overBudget, readSession, updateSession, type Op, type SessionState } from "../state/session.ts";
+import { readStats } from "../state/stats.ts";
+import { loadRules, MAX_COMMAND } from "./ctx.ts";
 import { relInside, relativeTo } from "../store/paths.ts";
 import { join, resolve, sep } from "node:path";
 import type { Action } from "../enforce/match.ts";
@@ -17,7 +19,7 @@ import { mdRules } from "../enforce/mdrules.ts";
 import { cleanCommand } from "../learn/failure.ts";
 import { scrubClip } from "../secrets/scrub.ts";
 import { pathRuleIds } from "../enforce/saves.ts";
-import { GRANT_MS, denyReason, holdOnce, notePending, stickyRules } from "../enforce/violations.ts";
+import { GRANT_MS, blockReason, blockedBy, consumeOp, denyOp, fingerprint, holdOnce, pendingOp, stickyRules, withoutPass } from "../enforce/violations.ts";
 
 export { relativeTo };
 
@@ -66,61 +68,75 @@ export const preToolUse: Handler = (payload, root) => {
     label = "this command";
   } else return;
 
-  try {
-    countCall(root, payload.session_id ?? "unknown", agentKey(payload.agent_id), name === "Bash", situation.command && cleanCommand(root, situation.command)); // lets constraints come back, and failures pair up
-  } catch {
-    /* counting is a nicety */
-  }
-  const store = load(root);
-  if (store.readOnly) return;
-  const all = [...store.rules, ...mdRules(root, store.rules)];
-  if (all.length === 0) return;
-  const action = situation;
-  let reason: string | undefined;
-  let passed: string[] = [];
-  let denied: string[] = [];
-  let sticky: Rule[] = [];
-  try {
-    ({ reason, passed, denied = [] } = denyReason(root, payload, all, action));
-    if (!reason) sticky = stickyRules(root, all, action).filter((r) => !passed.includes(r.id)); // a pass was the user's say-so
-  } catch {
-    /* enforcing is on top of reminding: fall back to the reminder */
-  }
-  if (reason) {
+  const sid = payload.session_id ?? "unknown";
+  const agent = agentKey(payload.agent_id);
+  // Over 8 KB only the start of a command is matched, and a truncated command never gets a pass.
+  const truncated = situation.command !== undefined && situation.command.length > MAX_COMMAND;
+  const action: Action = truncated ? { ...situation, command: situation.command!.slice(0, MAX_COMMAND) } : situation;
+  const count = countOp(agent, name === "Bash", action.command && cleanCommand(root, action.command)); // lets constraints come back, and failures pair up
+  const write = (...ops: (Op | undefined)[]) => updateSession(root, sid, (s) => ops.forEach((o) => o?.(s)));
+  const quiet = (...ops: (Op | undefined)[]) => {
     try {
-      updateSession(root, payload.session_id ?? "unknown", (s) => {
-        s.turn.denied = [...new Set([...(s.turn.denied ?? []), ...denied])].slice(-10);
-      });
+      write(...ops);
     } catch {
-      /* a save just isn't counted */
+      /* these records are a nicety */
     }
-    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
+  };
+  const { store, all } = loadRules(root);
+  if (store.readOnly || all.length === 0) return void quiet(count);
+  const snap = readSession(root, sid); // one read; the call's own count applied to it, as the write will
+  count(snap);
+  const stats = readStats(root);
+  const blocked = blockedBy(all, action);
+  const fp = fingerprint(action);
+  const miss = truncated ? blocked : withoutPass(snap, blocked, fp);
+  const reasoned = (rules: Rule[]) => blockReason(root, rules, all, stats, snap.offered ?? []);
+  const deny = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+  if (miss.length) {
+    // The deny stands whether or not its records are written.
+    const { reason, newOffers } = reasoned(miss);
+    quiet(count, denyOp(root, action, fp, miss, newOffers));
+    return deny(reason);
   }
+  const passed = blocked.map((r) => r.id);
+  const sticky = stickyRules(all, action, stats).filter((r) => !passed.includes(r.id)); // a pass was the user's say-so
   // A rule broken before is shown every time, whatever this context has seen.
   const stickyIds = new Set(sticky.map((r) => r.id));
   // Over the session's budget only rules with a forbidden form speak (a break can only be counted for a rule that was shown); the plain reminders wait.
-  const sid = payload.session_id ?? "unknown";
-  const found = recall(root, payload, all, situation, "action").filter((r) => !stickyIds.has(r.id));
-  const rules = overBudget(root, sid) ? found.filter((r) => r.kind === "lesson" || matchOf(r)) : found;
-  const paused = rules.length < found.length ? capNote(root, sid) : "";
-  notePending(root, payload, all, action, passed, [...stickyIds, ...rules.map((r) => r.id)]);
-  if (!rules.length && !sticky.length && !paused) return;
+  const found = recall(root, payload, all, situation, "action", 3, snap).filter((r) => !stickyIds.has(r.id));
+  const rules = snap.injected.chars >= MAX_SESSION_CHARS ? found.filter((r) => r.kind === "lesson" || matchOf(r)) : found;
+  const first = rules.length < found.length && !snap.injected.capped;
+  const paused = first ? CAP_NOTE : "";
+  const ids = [...stickyIds, ...rules.map((r) => r.id)];
   const text = [paused,
     sticky.length ? ruleBlock("never-say-it-twice: You broke this rule before, do not do it again:", sticky) : "",
     rules.length ? ruleBlock(`never-say-it-twice: project rules for ${label}:`, rules) : "",
   ].filter(Boolean).join("\n");
-  const out = context("PreToolUse", text);
-  const ids = [...stickyIds, ...rules.map((r) => r.id)];
-  markShown(root, payload, ids, "action");
-  try {
-    updateSession(root, payload.session_id ?? "unknown", (s) => {
+  const out = text ? context("PreToolUse", text) : undefined;
+  const injected = out ? ((c: string) => (s: SessionState) => void ((s.injected.chars += c.length), s.injected.events++))((out.hookSpecificOutput as { additionalContext: string }).additionalContext) : undefined;
+  const ops: (Op | undefined)[] = [
+    pendingOp(root, payload, all, action, passed, ids),
+    first ? (s) => void (s.injected.capped = true) : undefined,
+    ids.length ? shownOp(agent, ids, "action") : undefined,
+    ids.length ? (s) => {
       s.turn.shown = [...new Set([...(s.turn.shown ?? []), ...ids])].slice(-20);
       if (name === "Read") s.turn.reminded = [...new Set([...(s.turn.reminded ?? []), ...pathRuleIds(rules)])].slice(-10);
-    });
-  } catch {
-    /* an affirmation just counts as before */
+    } : undefined,
+    injected,
+  ];
+  if (out) markMetered(out);
+  if (!blocked.length) {
+    quiet(count, ...ops);
+    return out;
   }
-  return out;
+  // The pass is used up in the same locked write as the rest, and counts only if that write succeeds.
+  const gate: { lost?: Rule[] } = {};
+  try {
+    write(count, consumeOp(root, action, fp, blocked, gate), (s) => gate.lost || ops.forEach((o) => o?.(s)));
+  } catch {
+    return deny(reasoned(blocked).reason); // no pass: the deny stands
+  }
+  return gate.lost ? deny(reasoned(gate.lost).reason) : out;
 };
 
 const ask = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason } });

@@ -3,7 +3,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryPaths } from "../store/paths.ts";
-import { withLock } from "../store/lock.ts";
+import { waitBudget, withLock } from "../store/lock.ts";
 import { ensureMemoryDir } from "../store/store.ts";
 import { persist } from "../store/persist.ts";
 
@@ -37,7 +37,7 @@ export function updateStats(root: string, fn: (s: Stats) => void): void {
       fn(s);
       persist(root, "stats", f, s);
     },
-    800, // under the hook budget
+    waitBudget(800), // under the hook budget
   );
 }
 
