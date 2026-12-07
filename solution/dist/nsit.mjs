@@ -1939,9 +1939,9 @@ function renamedTo(all, path) {
   }
   return cur === path ? void 0 : cur;
 }
-function lsFiles(g) {
-  const r = ok(g, ["ls-files", "-co", "--exclude-standard"]);
-  return r === void 0 ? void 0 : r.split("\n").filter(Boolean);
+function lsFiles(g, args = ["-co"]) {
+  const r = ok(g, ["ls-files", "-z", ...args, "--exclude-standard"]);
+  return r === void 0 ? void 0 : r.split("\0").filter(Boolean);
 }
 
 // src/lifecycle/anchors.ts

@@ -38,3 +38,14 @@ test("X1: merged: true takes no other change; expires manual is refused like nul
   call(d, { id: "r_m", merged: true });
   assert.equal(get(d, "r_m").status, "expired");
 });
+
+test("X4: a non-ASCII file name still counts as there (tracked or not)", () => {
+  for (const tracked of [true, false]) {
+    const d = tempRepo();
+    write(d, "gen/ä.ts");
+    if (tracked) git(d, "add", "."), git(d, "commit", "-q", "-m", "x");
+    put(d, gone("r_u", "gen/*.ts"));
+    sweep(d);
+    assert.equal(get(d, "r_u").status, "active", `tracked=${tracked}`);
+  }
+});
