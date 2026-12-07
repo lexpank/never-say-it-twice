@@ -42,3 +42,18 @@ test("S17.1 R1 remember cannot lower, supersede or replace a blocking rule or an
   assert.equal(pre(`${OWN}remember`, { text: "x", replaces: ["r_nope"] }).permissionDecision, "allow");
   assert.equal(pre(`${OWN}remember`, { text: "x" }).permissionDecision, "allow");
 });
+
+test("S17.1 R3 Claude cannot write plugin state; reading it, CLAUDE.md and propose_check's files stay allowed", () => {
+  const { root, data, pre } = setup();
+  const mem = `${root}/.claude/memory/rules.json`, sess = `${data}/sessions/s171.json`;
+  const denied = (o: any) => o?.permissionDecision === "deny" && /plugin state/.test(o.permissionDecisionReason);
+  for (const t of ["Edit", "Write", "MultiEdit", "NotebookEdit"]) {
+    assert.ok(denied(pre(t, { file_path: mem, ...(t === "NotebookEdit" ? { notebook_path: mem } : {}) })), t);
+    assert.ok(denied(pre(t, { file_path: sess })), `${t} session`);
+  }
+  assert.ok(denied(pre("Write", { file_path: ".claude/memory/../memory/RULES.md" })), "relative, with ..");
+  for (const c of [`echo '{}' > ${mem}`, `cat x >> .claude/memory/rules.json`, `sed -i s/a/b/ ${sess}`, `tee $CLAUDE_PLUGIN_DATA/sessions/s171.json < x`, `rm -f ${root}/.claude/memory/log.jsonl`, `cp x $CLAUDE_PROJECT_DIR/.claude/memory/rules.json`]) assert.ok(denied(pre("Bash", { command: c })), c);
+  for (const o of [pre("Read", { file_path: mem }), pre("Grep", { path: `${root}/.claude/memory`, pattern: "x" }), pre("Edit", { file_path: `${root}/CLAUDE.md` }), pre("Write", { file_path: `${root}/.githooks/pre-commit` }), pre("Edit", { file_path: `${root}/package.json` }), pre("Write", { file_path: `${root}/.gitignore` }), pre("Bash", { command: `cat ${mem} ${sess}` }), pre("Bash", { command: "echo x > .githooks/pre-commit" })]) assert.notEqual(o?.permissionDecision, "deny");
+  // the plugin's own write (through persist) is a process of its own, not a tool call
+  assert.equal(call("remember", { text: "Another rule here" }, root).isError, false);
+});

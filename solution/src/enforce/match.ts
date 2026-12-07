@@ -221,6 +221,9 @@ function writeTargets(seg: Seg, vcs: boolean): string[] {
   return [...out, ...seg.writes];
 }
 
+/** Every file a command writes, deletes or moves away, as written. */
+export const commandWrites = (command: string): string[] => segments(command).flatMap((s) => writeTargets(s, false));
+
 /** A command's path as a project path; undefined when it is outside the project. */
 function projectPath(t: string, root?: string): string | undefined {
   const p = t.replace(/^\$\{?(?:PWD|CLAUDE_PROJECT_DIR)\}?\//, "");

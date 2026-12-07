@@ -7,10 +7,11 @@ import { load } from "../store/store.ts";
 import { isLive } from "../recall/select.ts";
 import { markShown, recall, ruleBlock } from "./recall.ts";
 import { agentKey, countCall, capNote, overBudget, updateSession } from "../state/session.ts";
-import { relativeTo } from "../store/paths.ts";
+import { relInside, relativeTo } from "../store/paths.ts";
+import { join, resolve, sep } from "node:path";
 import type { Action } from "../enforce/match.ts";
-import { matchOf } from "../enforce/match.ts";
-import { ENFORCE_TOOLS } from "../enforce/actions.ts";
+import { commandWrites, matchOf } from "../enforce/match.ts";
+import { EDIT_TOOLS, ENFORCE_TOOLS } from "../enforce/actions.ts";
 import { mdRules } from "../enforce/mdrules.ts";
 import { cleanCommand } from "../learn/failure.ts";
 import { scrubClip } from "../secrets/scrub.ts";
@@ -20,6 +21,15 @@ import { GRANT_MS, denyReason, holdOnce, notePending, stickyRules } from "../enf
 export { relativeTo };
 
 const FILE_TOOLS = new Set(ENFORCE_TOOLS.filter((t) => t !== "Bash")); // what can be denied comes from the table; Glob and Grep only recall
+
+/** The plugin's own state: .claude/memory in the project and the sessions folder of the plugin data. Claude changes it through the memory tools only. */
+function isState(root: string, file: string): boolean {
+  const data = process.env.CLAUDE_PLUGIN_DATA;
+  const f = file.replace(/^\$\{?CLAUDE_PLUGIN_DATA\}?(?=\/|$)/, data ?? "\0").replace(/^\$\{?CLAUDE_PROJECT_DIR\}?(?=\/|$)/, root);
+  const rel = relInside(root, f);
+  return (rel !== undefined && (rel === ".claude/memory" || rel.startsWith(".claude/memory/"))) || (!!data && (resolve(root, f) + sep).startsWith(join(resolve(data), "sessions") + sep));
+}
+const STATE_DENIED = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "never-say-it-twice: plugin state: change it through the memory tools" } };
 
 export const preToolUse: Handler = (payload, root) => {
   const name = payload.tool_name;
@@ -44,11 +54,13 @@ export const preToolUse: Handler = (payload, root) => {
   let situation: Action | undefined;
   if (typeof name === "string" && FILE_TOOLS.has(name)) {
     const file = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : undefined;
+    if (file && (EDIT_TOOLS as string[]).includes(name) && isState(root, file)) return STATE_DENIED;
     const path = file ? relativeTo(root, file) : undefined;
     if (!path) return;
     situation = { tool: name, path };
     label = path;
   } else if (name === "Bash" && typeof input.command === "string") {
+    if (commandWrites(input.command).some((t) => isState(root, t))) return STATE_DENIED;
     situation = { tool: name, command: input.command, root };
     label = "this command";
   } else return;

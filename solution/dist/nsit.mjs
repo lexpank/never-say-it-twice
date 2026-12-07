@@ -1609,6 +1609,7 @@ function writeTargets(seg, vcs) {
   else if (name === "git" && (sub === "restore" || sub === "rm" || sub === "clean")) out = files.slice(1);
   return [...out, ...seg.writes];
 }
+var commandWrites = (command) => segments(command).flatMap((s) => writeTargets(s, false));
 function projectPath(t, root) {
   const p = t.replace(/^\$\{?(?:PWD|CLAUDE_PROJECT_DIR)\}?\//, "");
   return p.startsWith("/") ? root ? relativeTo(root, p) : void 0 : normPath(p);
@@ -3368,7 +3369,15 @@ var userPromptSubmit = (payload, root) => {
 };
 
 // src/hooks/pre-tool.ts
+import { join as join14, resolve as resolve2, sep as sep2 } from "node:path";
 var FILE_TOOLS = new Set(ENFORCE_TOOLS.filter((t) => t !== "Bash"));
+function isState(root, file3) {
+  const data = process.env.CLAUDE_PLUGIN_DATA;
+  const f = file3.replace(/^\$\{?CLAUDE_PLUGIN_DATA\}?(?=\/|$)/, data ?? "\0").replace(/^\$\{?CLAUDE_PROJECT_DIR\}?(?=\/|$)/, root);
+  const rel = relInside(root, f);
+  return rel !== void 0 && (rel === ".claude/memory" || rel.startsWith(".claude/memory/")) || !!data && (resolve2(root, f) + sep2).startsWith(join14(resolve2(data), "sessions") + sep2);
+}
+var STATE_DENIED = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "never-say-it-twice: plugin state: change it through the memory tools" } };
 var preToolUse = (payload, root) => {
   const name = payload.tool_name;
   if (isOwnTool(name)) {
@@ -3391,11 +3400,13 @@ var preToolUse = (payload, root) => {
   let situation;
   if (typeof name === "string" && FILE_TOOLS.has(name)) {
     const file3 = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : void 0;
+    if (file3 && EDIT_TOOLS.includes(name) && isState(root, file3)) return STATE_DENIED;
     const path = file3 ? relativeTo(root, file3) : void 0;
     if (!path) return;
     situation = { tool: name, path };
     label = path;
   } else if (name === "Bash" && typeof input.command === "string") {
+    if (commandWrites(input.command).some((t) => isState(root, t))) return STATE_DENIED;
     situation = { tool: name, command: input.command, root };
     label = "this command";
   } else return;
@@ -3573,7 +3584,7 @@ function succeeded(payload, root) {
   if (!worked || isLookup(worked, cleaned)) return;
   const open = (st.failures[agent] ?? []).filter((x) => !x.resolved && parseCommand(x.command)?.family === worked.family);
   if (!open.length || worked.filtered && !open.some((x) => x.how)) return;
-  const resolve2 = (done) => {
+  const resolve3 = (done) => {
     try {
       updateSession(root, sid, (s) => {
         for (const x of s.failures[agent] ?? []) if (done.some((d) => d.sig === x.sig && d.at === x.at)) x.resolved = true;
@@ -3582,11 +3593,11 @@ function succeeded(payload, root) {
     }
   };
   const same3 = open.filter((x) => x.command === cleaned);
-  if (same3.length) return resolve2(same3);
+  if (same3.length) return resolve3(same3);
   const near = open.filter((x) => (st.bashCalls[agent] ?? 0) - x.call <= WINDOW);
   const f = near.at(-1);
   if (!f) return;
-  if (new Set(near.map((x) => x.command)).size > 1) return resolve2(open);
+  if (new Set(near.map((x) => x.command)).size > 1) return resolve3(open);
   if (worked.filtered && !f.how) return;
   const failedCmd = parseCommand(f.command, f.error);
   if (!failedCmd || isTypo(failedCmd.base, worked.base) || isTransient(f.error)) return;
@@ -3598,7 +3609,7 @@ function succeeded(payload, root) {
     known = select(load(root).rules, { tool: "Bash", command: f.command }).some((m2) => m2.rule.kind === "lesson");
   } catch {
   }
-  resolve2(open);
+  resolve3(open);
   if (known) return;
   const extra = `${regex2 ? `, commands ${JSON.stringify([regex2])}` : ""}${worked.script ? `, anchors ${JSON.stringify([`package.json#scripts.${worked.script}`])}` : ""}`;
   return context(
@@ -3739,7 +3750,7 @@ import { createInterface } from "node:readline";
 
 // src/mcp/tools.ts
 import { existsSync as existsSync13 } from "node:fs";
-import { isAbsolute as isAbsolute2, join as join14 } from "node:path";
+import { isAbsolute as isAbsolute2, join as join15 } from "node:path";
 
 // src/enforce/dryrun.ts
 var prog = (c) => c.split(/\s+/)[0].replace(/^.*\//, "");
@@ -4127,7 +4138,7 @@ var updateRule = {
     const enf = parseEnforce(args.enforce, root);
     const status = args.status;
     const backedBy = str(args.backed_by, "backed_by") && cleanPaths([str(args.backed_by, "backed_by")], root)[0];
-    if (backedBy && !existsSync13(join14(root, backedBy))) throw new InputError(`${backedBy} does not exist yet: apply the proposed check first, then call update_rule again.`);
+    if (backedBy && !existsSync13(join15(root, backedBy))) throw new InputError(`${backedBy} does not exist yet: apply the proposed check first, then call update_rule again.`);
     if (status !== void 0 && status !== "active" && status !== "retired") throw new InputError("status must be active or retired");
     const anchorsIn = cleanAnchors(strList(args.anchors, "anchors"), root);
     const wasStale = !!readLife(root).stale[id];
