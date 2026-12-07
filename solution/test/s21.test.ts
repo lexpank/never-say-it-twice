@@ -136,6 +136,39 @@ test("S21 a blocking rule from a paths: rules file denies only inside its paths"
   assert.equal(denied({ tool: "Bash", command: "npm install", root }), 0);
 });
 
+test("S21.1 H1 the folder a command runs in counts: from web/ a bare npm install is inside the scope", () => {
+  const { root } = webRules();
+  const blocks = mdRules(root, []).map((r) => ({ ...r, enforce: { ...r.enforce, mode: "block" as const } }));
+  const denied = (command: string, cwd?: string) => blockedBy(blocks, { tool: "Bash", command, root, cwd }).length;
+  assert.equal(denied("npm install", "web"), 1, "cwd web");
+  assert.equal(denied("npm install", "web/sub"), 1, "cwd under web");
+  assert.equal(denied("npm install", "api"), 0, "cwd elsewhere");
+  assert.equal(denied("npm install --prefix web"), 1, "a path word");
+  assert.equal(denied("cd web && cd .. && npm install"), 0, "back at the root");
+  assert.equal(denied("cd .. && npm install", "web"), 0, "cd .. out of web");
+  assert.equal(denied("pushd web && npm install"), 1);
+  // through the hook: the payload's cwd
+  const s = session();
+  mkdirSync(join(s.root, "web"), { recursive: true });
+  mkdirSync(join(s.root, ".claude/rules"), { recursive: true });
+  writeFileSync(join(s.root, ".claude/rules/web.md"), "---\npaths: web/**\n---\n- Do not use `npm install`\n");
+  add(s.root, ...mdRules(s.root, []).map((r) => ({ ...r, enforce: { mode: "block" as const } })));
+  const pre = (cwd: string) => s.run("pre-tool-use", { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "npm install" }, cwd, tool_use_id: "t" + cwd.length }).json?.hookSpecificOutput?.permissionDecision;
+  assert.equal(pre(join(s.root, "web")), "deny");
+  assert.equal(pre(s.root), undefined);
+});
+
+test("S21.1 L2 only the segment with the forbidden form (and a cd before it) is looked at", () => {
+  const { root } = webRules();
+  const blocks = mdRules(root, []).map((r) => ({ ...r, enforce: { ...r.enforce, mode: "block" as const } }));
+  const denied = (command: string) => blockedBy(blocks, { tool: "Bash", command, root }).length;
+  assert.equal(denied("npm install && cat web/README"), 0, "web/ is named in another segment");
+  assert.equal(denied("cat web/README && npm install"), 0);
+  assert.equal(denied("npm install web/x && ls"), 1);
+  assert.equal(denied("cd web && ls && npm install"), 1, "a cd earlier in the chain");
+  assert.ok(!ctx(ran("npm install && cat web/README")).includes("npm install"), "the reminder reads it the same way");
+});
+
 test("S21.1 M3 a stored md rule holds where its rules file's paths: say now", () => {
   const { root } = webRules();
   const stored = mdRules(root, []).filter((r) => r.text.includes("npm install")).map((r) => ({ ...r, enforce: { mode: "block" as const } }));

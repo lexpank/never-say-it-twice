@@ -19,6 +19,8 @@ export type Situation = {
   named?: string[];
   /** The project folder: absolute paths in the prompt under it are read as project paths. */
   root?: string;
+  /** The folder a command runs in, project-relative. */
+  cwd?: string;
   now?: Date;
 };
 
@@ -69,7 +71,7 @@ function commandMatches(command: string, patterns: string[] | undefined): boolea
 /** Does this rule apply to an action (a tool about to run)? Every scope the rule names must fit. */
 function actionMatch(r: Rule, s: Situation): How | null {
   const sc = r.scope;
-  if (isProjectWide(r) || !inWithin(r, { tool: s.tool ?? "", path: s.path, command: s.command, root: s.root })) return null;
+  if (isProjectWide(r) || !inWithin(r, { tool: s.tool ?? "", path: s.path, command: s.command, root: s.root, cwd: s.cwd })) return null;
   let how: How | null = null;
   if (sc.paths?.length) {
     const targets = s.path ? [normPath(s.path)] : s.command ? pathsIn(s.command) : [];

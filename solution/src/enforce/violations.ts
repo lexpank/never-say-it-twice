@@ -30,7 +30,7 @@ export function actionOf(payload: HookPayload, root: string): Action | undefined
   const name = payload.tool_name;
   const input = (payload.tool_input ?? {}) as Record<string, unknown>;
   if (typeof name !== "string") return;
-  if (name === "Bash") return typeof input.command === "string" ? { tool: name, command: input.command, root } : undefined;
+  if (name === "Bash") return typeof input.command === "string" ? { tool: name, command: input.command, root, cwd: payload.cwd ? relativeTo(root, payload.cwd) : undefined } : undefined;
   const file = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : undefined;
   const path = file ? relativeTo(root, file) : undefined;
   return path ? { tool: name, path } : undefined;

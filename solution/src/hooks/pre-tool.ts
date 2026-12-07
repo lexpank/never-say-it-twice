@@ -66,7 +66,7 @@ export const preToolUse: Handler = (payload, root) => {
     label = path;
   } else if (name === "Bash" && typeof input.command === "string") {
     if (commandWrites(input.command).some((t) => isState(root, t))) return STATE_DENIED;
-    situation = { tool: name, command: input.command, root };
+    situation = { tool: name, command: input.command, root, cwd: payload.cwd ? relativeTo(root, payload.cwd) : undefined };
     label = "this command";
   } else return;
 

@@ -1471,6 +1471,9 @@ function pathsIn(text3) {
   return [...out];
 }
 
+// src/enforce/match.ts
+import { posix } from "node:path";
+
 // src/enforce/actions.ts
 var ENFORCEABLE = [
   { action: "run", tools: ["Bash"], matcher: "commands", how: "a command whose start matches a regex" },
@@ -1758,11 +1761,25 @@ function projectPath(t, root) {
   const p = t.replace(/^\$\{?(?:PWD|CLAUDE_PROJECT_DIR)\}?\//, "");
   return p.startsWith("/") ? root ? relativeTo(root, p) : void 0 : normPath(p);
 }
+var starts = (re, s) => commandStarts(s.words).some((i) => {
+  const w = s.words.slice(i);
+  const bare = w[0] && !w[0].q ? [{ ...w[0], s: w[0].s.replace(/^.*\//, "") }, ...w.slice(1)] : w;
+  return [w, bare].some((x) => re.exec(text(x).slice(0, MAX_SUBJECT))?.index === 0);
+});
 var unchecked = (command) => segments(command).some((s) => text(s.words).length > MAX_SUBJECT);
 function inWithin(r, a) {
-  if (!r.scope.within?.length) return true;
-  const targets = a.tool === "Bash" ? segments(a.command ?? "").flatMap((s) => [...s.words.map((w) => w.s), ...s.writes]).map((t) => projectPath(t, a.root)) : [a.path && normPath(a.path)];
-  return targets.some((p) => !!p && tokenMatchesAny(p, r.scope.within));
+  const within = r.scope.within;
+  if (!within?.length) return true;
+  if (a.tool !== "Bash") return !!a.path && tokenMatchesAny(normPath(a.path), within);
+  const forms = (matchOf(r)?.commands ?? r.scope.commands)?.map(regex);
+  let cwd = a.cwd ?? "";
+  const at2 = (t) => /^(?:\/|\$\{?(?:PWD|CLAUDE_PROJECT_DIR)\}?\/)/.test(t) ? projectPath(t, a.root) : posix.normalize(posix.join(cwd, normPath(t))).replace(/^\.$/, "");
+  return segments(a.command ?? "").some((s) => {
+    const dir = s.words[0] && !s.words[0].q && /^(?:cd|pushd)$/.test(s.words[0].s) ? s.words[1]?.s : void 0;
+    if (dir && !/^[-~$]/.test(dir)) cwd = at2(dir) ?? "../outside";
+    if (forms?.length && !forms.some((re) => starts(re, s))) return false;
+    return [cwd, ...[...s.words.map((w) => w.s), ...s.writes].map(at2)].some((p) => !!p && tokenMatchesAny(p, within));
+  });
 }
 function hits(r, a) {
   const m2 = matchOf(r);
@@ -1771,11 +1788,7 @@ function hits(r, a) {
     const segs = segments(a.command ?? "");
     if (m2.commands?.some((p) => {
       const re = regex(p);
-      return segs.some((s) => commandStarts(s.words).some((i) => {
-        const w = s.words.slice(i);
-        const bare = w[0] && !w[0].q ? [{ ...w[0], s: w[0].s.replace(/^.*\//, "") }, ...w.slice(1)] : w;
-        return [w, bare].some((x) => re.exec(text(x).slice(0, MAX_SUBJECT))?.index === 0);
-      }));
+      return segs.some((s) => starts(re, s));
     })) return true;
     const writes = !m2.tools?.length || m2.tools.some((t) => t === "Bash" || EDIT_TOOLS.includes(t));
     return !!m2.paths && writes && segs.some((s) => writeTargets(s, m2.tools?.length === 0).some((t) => {
@@ -1918,7 +1931,7 @@ function commandMatches(command, patterns) {
 }
 function actionMatch(r, s) {
   const sc = r.scope;
-  if (isProjectWide(r) || !inWithin(r, { tool: s.tool ?? "", path: s.path, command: s.command, root: s.root })) return null;
+  if (isProjectWide(r) || !inWithin(r, { tool: s.tool ?? "", path: s.path, command: s.command, root: s.root, cwd: s.cwd })) return null;
   let how = null;
   if (sc.paths?.length) {
     const targets = s.path ? [normPath(s.path)] : s.command ? pathsIn(s.command) : [];
@@ -3297,7 +3310,7 @@ function actionOf(payload, root) {
   const name = payload.tool_name;
   const input = payload.tool_input ?? {};
   if (typeof name !== "string") return;
-  if (name === "Bash") return typeof input.command === "string" ? { tool: name, command: input.command, root } : void 0;
+  if (name === "Bash") return typeof input.command === "string" ? { tool: name, command: input.command, root, cwd: payload.cwd ? relativeTo(root, payload.cwd) : void 0 } : void 0;
   const file3 = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : void 0;
   const path = file3 ? relativeTo(root, file3) : void 0;
   return path ? { tool: name, path } : void 0;
@@ -3656,7 +3669,7 @@ var preToolUse = (payload, root) => {
     label = path;
   } else if (name === "Bash" && typeof input.command === "string") {
     if (commandWrites(input.command).some((t) => isState(root, t))) return STATE_DENIED;
-    situation = { tool: name, command: input.command, root };
+    situation = { tool: name, command: input.command, root, cwd: payload.cwd ? relativeTo(root, payload.cwd) : void 0 };
     label = "this command";
   } else return;
   const sid = payload.session_id ?? "unknown";

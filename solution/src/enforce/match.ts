@@ -3,12 +3,13 @@
 import type { Rule } from "../store/schema.ts";
 import { normPath, tokenMatchesAny } from "../recall/glob.ts";
 import { relativeTo } from "../store/paths.ts";
+import { posix } from "node:path";
 import { EDIT_TOOLS, isEnforceable } from "./actions.ts";
 import { MAX_SUBJECT, safeRegex } from "./saferegex.ts";
 import { once } from "../util/memo.ts";
 
-/** root: the project folder, to turn absolute paths in a command into project paths. */
-export type Action = { tool: string; path?: string; command?: string; root?: string };
+/** root: the project folder, to turn absolute paths in a command into project paths. cwd: the folder the command runs in, project-relative (undefined: the project folder). */
+export type Action = { tool: string; path?: string; command?: string; root?: string; cwd?: string };
 type Match = NonNullable<NonNullable<Rule["enforce"]>["match"]>;
 
 export const FORBID = /\b(?:not(?!\s+(?:every|all|always|only|just|necessarily|each)\b)|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
@@ -243,14 +244,30 @@ function projectPath(t: string, root?: string): string | undefined {
   return p.startsWith("/") ? (root ? relativeTo(root, p) : undefined) : normPath(p);
 }
 
+/** Does the simple command (after any wrapper words) start with something this pattern matches? */
+const starts = (re: RegExp, s: Seg): boolean => commandStarts(s.words).some((i) => { const w = s.words.slice(i); const bare = w[0] && !w[0].q ? [{ ...w[0], s: w[0].s.replace(/^.*\//, "") }, ...w.slice(1)] : w; return [w, bare].some((x) => re.exec(text(x).slice(0, MAX_SUBJECT))?.index === 0); });
+
 /** A command with a simple command too long to check against patterns: a block rule cannot vouch for it (S20.1). Quoted text counts as nothing, a heredoc body is skipped. */
 export const unchecked = (command: string): boolean => segments(command).some((s) => text(s.words).length > MAX_SUBJECT);
 
-/** A rule from a `.claude/rules` file with `paths:` (scope.within) holds only for actions inside those paths: the file edited, or a path a command names. */
+/**
+ * A rule from a `.claude/rules` file with `paths:` (scope.within) holds only for actions inside those paths: the file edited, or for a command
+ * the words of a segment that has the rule's forbidden form, the folder it runs in (the hook's cwd, moved by an earlier `cd`/`pushd`) and where it writes.
+ * shortcut: a `cd` inside ( ) or a subshell still counts for the rest of the command, and `cd $VAR`, `cd -` and a bare `cd` are ignored; upgrade if a rule needs the exact folder.
+ */
 export function inWithin(r: Rule, a: Action): boolean {
-  if (!r.scope.within?.length) return true;
-  const targets = a.tool === "Bash" ? segments(a.command ?? "").flatMap((s) => [...s.words.map((w) => w.s), ...s.writes]).map((t) => projectPath(t, a.root)) : [a.path && normPath(a.path)];
-  return targets.some((p) => !!p && tokenMatchesAny(p, r.scope.within));
+  const within = r.scope.within;
+  if (!within?.length) return true;
+  if (a.tool !== "Bash") return !!a.path && tokenMatchesAny(normPath(a.path), within);
+  const forms = (matchOf(r)?.commands ?? r.scope.commands)?.map(regex);
+  let cwd = a.cwd ?? "";
+  const at = (t: string) => (/^(?:\/|\$\{?(?:PWD|CLAUDE_PROJECT_DIR)\}?\/)/.test(t) ? projectPath(t, a.root) : posix.normalize(posix.join(cwd, normPath(t))).replace(/^\.$/, ""));
+  return segments(a.command ?? "").some((s) => {
+    const dir = s.words[0] && !s.words[0].q && /^(?:cd|pushd)$/.test(s.words[0].s) ? s.words[1]?.s : undefined;
+    if (dir && !/^[-~$]/.test(dir)) cwd = at(dir) ?? "../outside";
+    if (forms?.length && !forms.some((re) => starts(re, s))) return false;
+    return [cwd, ...[...s.words.map((w) => w.s), ...s.writes].map(at)].some((p) => !!p && tokenMatchesAny(p, within));
+  });
 }
 
 /** Is this action the forbidden one? */
@@ -259,7 +276,7 @@ export function hits(r: Rule, a: Action): boolean {
   if (!m || !inWithin(r, a)) return false;
   if (a.tool === "Bash") {
     const segs = segments(a.command ?? "");
-    if (m.commands?.some((p) => { const re = regex(p); return segs.some((s) => commandStarts(s.words).some((i) => { const w = s.words.slice(i); const bare = w[0] && !w[0].q ? [{ ...w[0], s: w[0].s.replace(/^.*\//, "") }, ...w.slice(1)] : w; return [w, bare].some((x) => re.exec(text(x).slice(0, MAX_SUBJECT))?.index === 0); })); })) return true;
+    if (m.commands?.some((p) => { const re = regex(p); return segs.some((s) => starts(re, s)); })) return true;
     // a rule that names only the Read tool is about reading: a Bash write is not it
     const writes = !m.tools?.length || m.tools.some((t) => t === "Bash" || (EDIT_TOOLS as string[]).includes(t));
     return !!m.paths && writes && segs.some((s) => writeTargets(s, m.tools?.length === 0).some((t) => { const p = projectPath(t, a.root); return !!p && tokenMatchesAny(p, m.paths); }));
