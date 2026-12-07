@@ -128,8 +128,8 @@ export function renamedTo(all: [string, string][], path: string): string | undef
   return cur === path ? undefined : cur;
 }
 
-/** Tracked and untracked (not ignored) files, for glob checks. -z: names with non-ASCII characters come back unquoted. `args` replaces -co. */
-export function lsFiles(g: G, args = ["-co"]): string[] | undefined {
-  const r = ok(g, ["ls-files", "-z", ...args, "--exclude-standard"]);
+/** Tracked and untracked (not ignored) files, for glob checks. -z: names with non-ASCII characters come back unquoted. `args` replaces -co; `under` limits it to a folder. */
+export function lsFiles(g: G, args = ["-co"], under?: string): string[] | undefined {
+  const r = ok(g, ["ls-files", "-z", ...args, "--exclude-standard", ...(under ? ["--", under] : [])]);
   return r === undefined ? undefined : r.split("\0").filter(Boolean);
 }

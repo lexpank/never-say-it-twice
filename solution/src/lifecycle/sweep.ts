@@ -14,7 +14,7 @@ import { matchOf } from "../enforce/match.ts";
 import { matchesGlob } from "../recall/glob.ts";
 import { contextFor, scrub, scrubClip } from "../secrets/scrub.ts";
 import { audit } from "../util/log.ts";
-import { anchorMissing } from "./anchors.ts";
+import { anchorMissing, fixedPrefix } from "./anchors.ts";
 import { branchTips, defaultBranch, hasGit, holdsWork, isAncestor, lsFiles, mergedInto, newG, reflogTip, renamedTo, renames, type G, type Tip } from "./git.ts";
 
 export type Change = { id: string; text: string; from: Status; to: "active" | "expired" | "stale"; why: string };
@@ -80,7 +80,15 @@ function fileGone(c: Ctx, path: string): boolean | "unknown" {
   }
   const l = filesOf(c);
   if (!l) return "unknown";
-  if (l.files.some((f) => matchesGlob(f, path) && existsSync(join(c.root, f)))) return false;
+  const there = (fs: string[]) => fs.some((f) => matchesGlob(f, path) && existsSync(join(c.root, f)));
+  if (there(l.files)) return false;
+  if (c.git) {
+    // ignored files are not listed above but are there: ask for them only now, and only under the glob's fixed folder
+    const fp = fixedPrefix(path);
+    const ign = lsFiles(c.g, ["-o", "-i"], fp);
+    if (!ign) return "unknown";
+    if (there(ign)) return false;
+  }
   return l.complete && !/(^|\/)(node_modules|\.git)(\/|$)/.test(path) ? true : "unknown";
 }
 

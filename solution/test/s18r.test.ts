@@ -49,3 +49,16 @@ test("X4: a non-ASCII file name still counts as there (tracked or not)", () => {
     assert.equal(get(d, "r_u").status, "active", `tracked=${tracked}`);
   }
 });
+
+test("X3: an existing gitignored file keeps the rule; a gone one still expires it", () => {
+  const d = tempRepo();
+  write(d, ".gitignore", "dist/\n");
+  write(d, "dist/app.js");
+  git(d, "add", "."), git(d, "commit", "-q", "-m", "x");
+  put(d, gone("r_i", "dist/*.js"), gone("r_i2", "dist/**"), gone("r_n", "nothing/*.js"));
+  sweep(d);
+  assert.deepEqual(["r_i", "r_i2", "r_n"].map((i) => get(d, i).status), ["active", "active", "expired"]);
+  rmSync(join(d, "dist"), { recursive: true });
+  sweep(d);
+  assert.equal(get(d, "r_i").status, "expired");
+});

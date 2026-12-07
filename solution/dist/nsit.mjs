@@ -1939,8 +1939,8 @@ function renamedTo(all, path) {
   }
   return cur === path ? void 0 : cur;
 }
-function lsFiles(g, args = ["-co"]) {
-  const r = ok(g, ["ls-files", "-z", ...args, "--exclude-standard"]);
+function lsFiles(g, args = ["-co"], under) {
+  const r = ok(g, ["ls-files", "-z", ...args, "--exclude-standard", ...under ? ["--", under] : []]);
   return r === void 0 ? void 0 : r.split("\0").filter(Boolean);
 }
 
@@ -2345,7 +2345,14 @@ function fileGone(c, path) {
   }
   const l = filesOf(c);
   if (!l) return "unknown";
-  if (l.files.some((f) => matchesGlob(f, path) && existsSync9(join10(c.root, f)))) return false;
+  const there = (fs) => fs.some((f) => matchesGlob(f, path) && existsSync9(join10(c.root, f)));
+  if (there(l.files)) return false;
+  if (c.git) {
+    const fp = fixedPrefix(path);
+    const ign = lsFiles(c.g, ["-o", "-i"], fp);
+    if (!ign) return "unknown";
+    if (there(ign)) return false;
+  }
   return l.complete && !/(^|\/)(node_modules|\.git)(\/|$)/.test(path) ? true : "unknown";
 }
 var setOf = (c, sha) => {
