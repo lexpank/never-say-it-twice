@@ -3,6 +3,16 @@ import { createInterface } from "node:readline";
 import { TOOLS, runTool, text, type Tool } from "./tools.ts";
 import { projectRoot } from "../store/paths.ts";
 import { audit } from "../util/log.ts";
+import { contextFor, keepEnvWalk, scrubDeep } from "../secrets/scrub.ts";
+
+/** Every reply is scrubbed with the project's known values, whatever built it. Claude still gets the message. */
+function clean<T>(reply: T, root: string): T {
+  try {
+    return scrubDeep(reply, contextFor(root), [], true);
+  } catch {
+    return text("reply withheld: it could not be checked for secrets", true) as T;
+  }
+}
 
 const PROTOCOL = "2025-06-18";
 const KNOWN_PROTOCOLS = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
@@ -43,11 +53,11 @@ export function dispatch(req: Req, root: string, tools: Tool[] = TOOLS): Res | n
       if (!tool) return fail(-32602, `unknown tool: ${String(name)}`);
       const args = (req.params?.arguments ?? {}) as Record<string, unknown>;
       try {
-        return ok(runTool(tool, args, root));
+        return ok(clean(runTool(tool, args, root), root));
       } catch (e) {
         const msg = String((e as Error)?.message ?? e).slice(0, 300);
         audit(root, { event: "tool-error", tool: tool.name, error: msg });
-        return ok(text(`${tool.name} failed: ${msg}`, true));
+        return ok(clean(text(`${tool.name} failed: ${msg}`, true), root));
       }
     }
     default:
@@ -56,6 +66,7 @@ export function dispatch(req: Req, root: string, tools: Tool[] = TOOLS): Res | n
 }
 
 export function serve(): void {
+  keepEnvWalk();
   const root = projectRoot();
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   rl.on("line", (line) => {

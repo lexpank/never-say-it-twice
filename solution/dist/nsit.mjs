@@ -256,6 +256,9 @@ function walkEnv(projectRoot2) {
 }
 var keepWalk = false;
 var walks = /* @__PURE__ */ new Map();
+function keepEnvWalk() {
+  keepWalk = true;
+}
 function envFiles(projectRoot2) {
   const hit = walks.get(projectRoot2);
   if (keepWalk && hit && Date.now() - hit.at < 3e4) return hit.files;
@@ -449,36 +452,36 @@ var HEX = /^[0-9a-f]{7,64}$/;
 function typePolicy(type, value, ctx, out) {
   const v = structuredClone(value);
   const known = (t) => typeof t === "string" && !!containsKnown(t, ctx);
-  const clean2 = (x) => scrubDeep(x, ctx, out);
+  const clean3 = (x) => scrubDeep(x, ctx, out);
   switch (type) {
     case "session": {
       delete v.turn?.snippet;
-      v.bash = (v.bash ?? []).filter((c) => !known(c)).map((c) => clean2(c).slice(0, 300));
+      v.bash = (v.bash ?? []).filter((c) => !known(c)).map((c) => clean3(c).slice(0, 300));
       for (const a of Object.keys(v.failures ?? {})) v.failures[a] = v.failures[a].filter((f) => !known(f.command));
-      const s = clean2(v);
+      const s = clean3(v);
       for (const f of Object.values(s.failures ?? {}).flat()) if (f.command) f.command = clip(f.command, 300);
       for (const o of Object.values(s.once ?? {})) o.reason = clip(o.reason, 120);
       return s;
     }
     case "failures": {
       for (const [sig, e] of Object.entries(v)) if (known(e.command) || known(e.error)) delete v[sig];
-      const s = clean2(v);
+      const s = clean3(v);
       for (const e of Object.values(s)) e.command = clip(e.command, 300), e.error = clip(e.error, 300);
       return s;
     }
     case "stats": {
       for (const e of Object.values(v)) for (const a of [...e.violations ?? [], ...e.saves ?? []]) if (known(a.action)) a.action = String(a.action).split(" ")[0] + " (withheld)";
-      const s = clean2(v);
+      const s = clean3(v);
       for (const e of Object.values(s)) for (const a of [...e.violations ?? [], ...e.saves ?? []]) a.action = clip(a.action, 200);
       return s;
     }
     case "curate": {
       v.lines = (v.lines ?? []).filter((l) => ![l.text, l.raw, l.part].some(known));
       if (v.hintKey !== void 0 && !/^(?:[0-9a-f]{12})?$/.test(v.hintKey)) delete v.hintKey;
-      return clean2(v);
+      return clean3(v);
     }
     case "life": {
-      const s = clean2(v);
+      const s = clean3(v);
       for (const x of Object.values(s.stale ?? {})) x.why = clip(x.why, 200);
       const hexes = (o) => Object.fromEntries(Object.entries(o ?? {}).filter(([k, x]) => HEX.test(x) && scrub(k, ctx).text === k && !known(k)));
       s.tips = hexes(v.tips);
@@ -487,7 +490,7 @@ function typePolicy(type, value, ctx, out) {
       return s;
     }
     default:
-      return clean2(v);
+      return clean3(v);
   }
 }
 var same = (file3, text3) => existsSync(file3) && readFileSync2(file3, "utf8") === text3;
@@ -735,23 +738,23 @@ function mutate(root, fn) {
     const current = readStore(paths);
     if (current.readOnly) throw new Error(`${current.readOnly}; left untouched`);
     const { rules: next, value } = fn(structuredClone(current.rules));
-    const { rules: clean2, rejected, known, redactions } = persist(root, "rules", paths.rules, { rules: next, before: current.rules, invalid: current.invalid.map((i) => i.record), version: STORE_VERSION, order: ordered, sort: sortRules });
+    const { rules: clean3, rejected, known, redactions } = persist(root, "rules", paths.rules, { rules: next, before: current.rules, invalid: current.invalid.map((i) => i.record), version: STORE_VERSION, order: ordered, sort: sortRules });
     try {
-      persist(root, "rulesmd", paths.rulesmd, clean2);
+      persist(root, "rulesmd", paths.rulesmd, clean3);
     } catch {
     }
     const before = new Map(current.rules.map((r) => [r.id, JSON.stringify(r)]));
-    const after = new Set(clean2.map((r) => r.id));
+    const after = new Set(clean3.map((r) => r.id));
     audit(root, {
       event: "store-write",
-      added: clean2.filter((r) => !before.has(r.id)).map((r) => r.id),
-      changed: clean2.filter((r) => before.has(r.id) && before.get(r.id) !== JSON.stringify(r)).map((r) => r.id),
+      added: clean3.filter((r) => !before.has(r.id)).map((r) => r.id),
+      changed: clean3.filter((r) => before.has(r.id) && before.get(r.id) !== JSON.stringify(r)).map((r) => r.id),
       removed: current.rules.filter((r) => !after.has(r.id)).map((r) => r.id),
       ...rejected.length ? { rejectedAsSecret: rejected } : {},
       ...redactions.length ? { redactions: redactions.map((x) => x.kind) } : {},
       ...current.invalid.length ? { invalidKept: current.invalid.map((i) => i.problem) } : {}
     });
-    return { value, rules: clean2, rejected, known, redactions };
+    return { value, rules: clean3, rejected, known, redactions };
   });
 }
 var ORDER = ["id", "text", "why", "who", "when", "kind", "scope", "expires", "anchors", "enforce", "status", "ended", "supersedes", "supersededBy", "probation", "backedBy", "session"];
@@ -900,7 +903,8 @@ async function handle(raw, handler) {
   }
   const root = projectRoot(payload.cwd);
   try {
-    const out = await handler(payload, root);
+    const raw2 = await handler(payload, root);
+    const out = raw2 && scrubDeep(raw2, contextFor(root), [], true);
     if (out) meter(root, payload, out);
     return out ? JSON.stringify(out) : "";
   } catch (e) {
@@ -2290,14 +2294,14 @@ function sweep(root, opts = {}) {
   const life = readLife(root);
   const before = JSON.stringify(life);
   const c = { root, g, git: hasGit(g), now: /* @__PURE__ */ new Date(), life, moves: opts.moves ?? [], notes: [], sets: /* @__PURE__ */ new Map(), squash: {} };
-  const clean2 = (t) => scrub(t, contextFor(root)).text;
+  const clean3 = (t) => scrub(t, contextFor(root)).text;
   const at2 = c.now.toISOString();
   const changes = [];
   const expired = /* @__PURE__ */ new Map();
   for (const r of rules) {
     const v = evaluate(r, c);
     if (!v) continue;
-    const why = clean2(v.why);
+    const why = clean3(v.why);
     if (v.status === "expired") {
       expired.set(r.id, why);
       continue;
@@ -4102,6 +4106,13 @@ function runTool(tool2, args, root) {
 }
 
 // src/mcp/server.ts
+function clean2(reply, root) {
+  try {
+    return scrubDeep(reply, contextFor(root), [], true);
+  } catch {
+    return text2("reply withheld: it could not be checked for secrets", true);
+  }
+}
 var PROTOCOL = "2025-06-18";
 var KNOWN_PROTOCOLS = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 var SERVER_INFO = { name: "never-say-it-twice", version: "0.1.0" };
@@ -4130,11 +4141,11 @@ function dispatch(req, root, tools = TOOLS) {
       if (!tool2) return fail(-32602, `unknown tool: ${String(name)}`);
       const args = req.params?.arguments ?? {};
       try {
-        return ok2(runTool(tool2, args, root));
+        return ok2(clean2(runTool(tool2, args, root), root));
       } catch (e) {
         const msg = String(e?.message ?? e).slice(0, 300);
         audit(root, { event: "tool-error", tool: tool2.name, error: msg });
-        return ok2(text2(`${tool2.name} failed: ${msg}`, true));
+        return ok2(clean2(text2(`${tool2.name} failed: ${msg}`, true), root));
       }
     }
     default:
@@ -4142,6 +4153,7 @@ function dispatch(req, root, tools = TOOLS) {
   }
 }
 function serve() {
+  keepEnvWalk();
   const root = projectRoot();
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   rl.on("line", (line) => {

@@ -3,6 +3,7 @@
 import { audit } from "../util/log.ts";
 import { projectRoot } from "../store/paths.ts";
 import { updateSession } from "../state/session.ts";
+import { contextFor, scrubDeep } from "../secrets/scrub.ts";
 
 export type HookPayload = {
   session_id?: string;
@@ -56,7 +57,9 @@ export async function handle(raw: string, handler: Handler): Promise<string> {
   }
   const root = projectRoot(payload.cwd);
   try {
-    const out = await handler(payload, root);
+    const raw = await handler(payload, root);
+    // Everything a hook says (context, system message, deny reason) is scrubbed here, whatever built it. Claude still gets the message.
+    const out = raw && scrubDeep(raw, contextFor(root), [], true);
     if (out) meter(root, payload, out);
     return out ? JSON.stringify(out) : "";
   } catch (e) {
