@@ -3362,10 +3362,12 @@ function recordViolations(root, payload, failed2 = false) {
     const store = quick ? void 0 : load(root);
     const hit = a && store && !payload.is_interrupt && !store.readOnly ? [...store.rules, ...mdRules(root, store.rules)].filter((r) => isLive(r) && (!failed2 || r.kind === "lesson") && hits(r, a)) : [];
     const saves = [];
-    let showing = [];
+    let tally = {};
     const broken = updateSession(root, sid, (s) => {
       const p = s.pending[id];
       delete s.pending[id];
+      tally = s.tally ?? {};
+      delete s.tally;
       const ran = quick ? payload.is_interrupt ? [] : p?.ran ?? [] : hit.map((r) => r.id);
       if (!failed2) s.turn.ran = [...s.turn.ran ?? [], ...ran.filter((x) => !p?.passed.includes(x))].slice(-10);
       if (!failed2 && !payload.is_interrupt && a && SAVE_TOOLS.has(a.tool)) {
@@ -3377,14 +3379,13 @@ function recordViolations(root, payload, failed2 = false) {
         s.turn.saved = [...done].slice(-20);
       }
       if (!p) return [];
-      showing = p.showing;
       for (const rid of p.showing) (s.delivered[agent] ??= {})[rid] = s.epoch;
       const mine = hit.filter((r) => p.shown.includes(r.id) && !p.passed.includes(r.id) && !s.turn.broken.includes(r.id) && !s.turn.asked?.includes(r.id));
       s.turn.broken.push(...mine.map((r) => r.id));
       return mine;
     });
     try {
-      countSurfaced(root, showing);
+      countSurfaced(root, Object.entries(tally).flatMap(([rid, n]) => Array(n).fill(rid)));
     } catch {
     }
     if (!a) return;
@@ -3635,6 +3636,10 @@ var preToolUse = (payload, root) => {
   const ops = [
     pendingOp(root, payload, all, action, passed, ids),
     first ? (s) => void (s.injected.capped = true) : void 0,
+    ids.length ? (s) => {
+      const t = s.tally ??= {};
+      for (const id of ids) t[id] = (t[id] ?? 0) + 1;
+    } : void 0,
     ids.length ? shownOp(agent, ids, "action") : void 0,
     ids.length ? (s) => {
       s.turn.shown = [.../* @__PURE__ */ new Set([...s.turn.shown ?? [], ...ids])].slice(-20);

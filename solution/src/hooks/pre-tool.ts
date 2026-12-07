@@ -120,6 +120,7 @@ export const preToolUse: Handler = (payload, root) => {
   const ops: (Op | undefined)[] = [
     pendingOp(root, payload, all, action, passed, ids),
     first ? (s) => void (s.injected.capped = true) : undefined,
+    ids.length ? (s) => { const t = (s.tally ??= {}); for (const id of ids) t[id] = (t[id] ?? 0) + 1; } : undefined,
     ids.length ? shownOp(agent, ids, "action") : undefined,
     ids.length ? (s) => {
       s.turn.shown = [...new Set([...(s.turn.shown ?? []), ...ids])].slice(-20);

@@ -228,10 +228,12 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
     const store = quick ? undefined : load(root);
     const hit = a && store && !payload.is_interrupt && !store.readOnly ? [...store.rules, ...mdRules(root, store.rules)].filter((r) => isLive(r) && (!failed || r.kind === "lesson") && hits(r, a)) : [];
     const saves: { id: string; how: SaveHow }[] = [];
-    let showing: string[] = [];
+    let tally: Record<string, number> = {};
     const broken = updateSession(root, sid, (s) => {
       const p = s.pending[id];
       delete s.pending[id];
+      tally = s.tally ?? {}; // showings of every call so far, finished or not, counted once here
+      delete s.tally;
       const ran = quick ? (payload.is_interrupt ? [] : p?.ran ?? []) : hit.map((r) => r.id);
       if (!failed) s.turn.ran = [...(s.turn.ran ?? []), ...ran.filter((x) => !p?.passed.includes(x))].slice(-10); // a pass was the user's say-so: no blame
       if (!failed && !payload.is_interrupt && a && SAVE_TOOLS.has(a.tool)) {
@@ -243,14 +245,13 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
         s.turn.saved = [...done].slice(-20);
       }
       if (!p) return [];
-      showing = p.showing;
       for (const rid of p.showing) (s.delivered[agent] ??= {})[rid] = s.epoch;
       const mine = hit.filter((r) => p.shown.includes(r.id) && !p.passed.includes(r.id) && !s.turn.broken.includes(r.id) && !s.turn.asked?.includes(r.id));
       s.turn.broken.push(...mine.map((r) => r.id));
       return mine;
     });
     try {
-      countSurfaced(root, showing); // PreToolUse leaves this counter to the call's PostToolUse: one write less on the hot path
+      countSurfaced(root, Object.entries(tally).flatMap(([rid, n]) => Array<string>(n).fill(rid))); // PreToolUse only tallies in the session: one write less on the hot path
     } catch {
       /* statistics are a nicety */
     }

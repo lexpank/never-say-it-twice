@@ -57,6 +57,8 @@ export type SessionState = {
   holds: Record<string, { rule: string; fp: string; label: string; reason: string; at: number }>;
   /** ruleId -> a pass for the action with this fp, until expires (ms); used up by the first matching action */
   grants: Record<string, { fp: string; expires: number; reason: string }>;
+  /** ruleId -> showings PreToolUse made that no PostToolUse has folded into the stats yet (a call that never finishes still showed its rules) */
+  tally?: Record<string, number>;
   /** tool_use_id -> what its PreToolUse found; read and deleted by its PostToolUse (the last 50 are kept) */
   pending: Record<string, Pending>;
   /** action channel: agentKey -> ruleId -> epoch in which a finished tool call brought it (a parallel call has not seen it yet) */

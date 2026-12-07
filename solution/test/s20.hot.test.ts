@@ -8,6 +8,7 @@ import { mutate } from "../src/store/store.ts";
 import { fingerprint } from "../src/enforce/violations.ts";
 import { rule, tempProject } from "./helpers/project.ts";
 import { pluginEnv, runHook, RUN_SH } from "./helpers/run.ts";
+import { readStats } from "../src/state/stats.ts";
 import { memoryPaths } from "../src/store/paths.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -125,4 +126,16 @@ test("S20.1 H2: the realistic pattern \\bgit\\b.*\\bpush\\b.*--force on an 8 KB 
   assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
   assert.notEqual(r.json?.hookSpecificOutput?.permissionDecision, "deny");
   assert.equal(pre({ tool_input: { command: `${segment}--force` }, tool_use_id: "u2" }, "h2").json?.hookSpecificOutput?.permissionDecision, "deny");
+});
+
+test("S20.1 M2: a showing is counted even when its call never finishes (the PreToolUse tallies it, the next PostToolUse folds it into the stats)", () => {
+  const { root, data, pre } = setup();
+  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_gen", text: "Generated files are never edited by hand", kind: "constraint", scope: { paths: ["src/gen/**"] } })], value: 0 }));
+  const shown = pre({ tool_name: "Read", tool_input: { file_path: join(root, "src/gen/a.ts") }, tool_use_id: "u1" }, "m2");
+  assert.match(shown.stdout, /Generated files/);
+  assert.equal(readStats(root).r_gen?.surfaced ?? 0, 0, "not counted yet: PostToolUse never ran for u1");
+  assert.equal(JSON.parse(readFileSync(sessionFile(data, "m2"), "utf8")).tally.r_gen, 1);
+  runHook("post-tool-use", { session_id: "m2", cwd: root, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "ls" }, tool_response: { stdout: "" }, tool_use_id: "u2" }, root, { CLAUDE_PLUGIN_DATA: data });
+  assert.equal(readStats(root).r_gen?.surfaced, 1);
+  assert.equal(JSON.parse(readFileSync(sessionFile(data, "m2"), "utf8")).tally, undefined);
 });
