@@ -349,7 +349,7 @@ test("S13 T7 propose_check: .env goes into .gitignore; other rules get no check"
   assert.match(propose(other, "r_n"), /^No ready-made check fits \[r_n\]/);
 });
 
-test("S13 T7 backed_by: the file must exist; a backed rule is not briefed, still enforced, and shows ✔ and no check hint", () => {
+test("S13 T7 backed_by: the file must exist; a backed rule whose check is not proven is still briefed and enforced, and says why", () => {
   const { root, run, turn, cmd } = session();
   mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_pm", text: "Use pnpm, never npm", scope: { commands: ["\\bnpm\\b"] }, enforce: { mode: "block" } })], value: 0 }));
   writeFileSync(join(root, "package.json"), JSON.stringify({ private: true, scripts: {} }, null, 2));
@@ -359,9 +359,9 @@ test("S13 T7 backed_by: the file must exist; a backed rule is not briefed, still
   call("update_rule", { id: "r_pm", backed_by: "package.json" }, root);
   assert.equal(load(root).rules[0]!.backedBy, "package.json");
   const score = call("list_rules", { view: "score" }, root).text;
-  assert.match(score, /Use pnpm, never npm ✔ package\.json/);
+  assert.match(score, /Use pnpm, never npm backed by package\.json \(not run: propose_check did not generate this file/); // S22: only a proven check counts
   assert.doesNotMatch(score, /check it\?/);
-  assert.doesNotMatch(run("session-start", { source: "startup" }).json.hookSpecificOutput.additionalContext, /Use pnpm/);
+  assert.match(run("session-start", { source: "startup" }).json.hookSpecificOutput.additionalContext, /Use pnpm/, "not proven: still briefed");
   turn();
   assert.equal(cmd("npm i").pre.json.hookSpecificOutput.permissionDecision, "deny");
   assert.equal(ruleProblem({ ...load(root).rules[0], backedBy: 3 }), "bad backedBy");

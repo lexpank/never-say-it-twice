@@ -1024,10 +1024,10 @@ function scanFiles(root) {
 function readStore(paths) {
   if (!existsSync5(paths.rules)) return { rules: [], invalid: [], readOnly: false };
   let raw;
-  let mtime;
+  let mtime2;
   try {
     raw = JSON.parse(readFileSync6(paths.rules, "utf8"));
-    mtime = statSync4(paths.rules).mtime.toISOString();
+    mtime2 = statSync4(paths.rules).mtime.toISOString();
   } catch {
     return { rules: [], invalid: [], readOnly: "rules.json is not valid JSON (a merge conflict?)" };
   }
@@ -1039,7 +1039,7 @@ function readStore(paths) {
   const rules = [];
   const invalid = [];
   for (const rec of file3.rules) {
-    const r = normalize(rec, mtime);
+    const r = normalize(rec, mtime2);
     const problem = ruleProblem(r);
     if (problem) invalid.push({ record: rec, problem });
     else rules.push(r);
@@ -1898,17 +1898,278 @@ function mdRules(root, rules) {
 }
 
 // src/hooks/session-start.ts
-import { existsSync as existsSync10 } from "node:fs";
+import { existsSync as existsSync12 } from "node:fs";
+
+// src/enforce/proof.ts
+import { spawnSync } from "node:child_process";
+import { createHash as createHash3 } from "node:crypto";
+import { existsSync as existsSync8, readFileSync as readFileSync10, statSync as statSync7 } from "node:fs";
+import { dirname as dirname4, join as join9, resolve as resolve2 } from "node:path";
+
+// src/state/stats.ts
+import { mkdirSync as mkdirSync5, readFileSync as readFileSync8 } from "node:fs";
+import { join as join7 } from "node:path";
+var violationCount = (s) => s?.violations?.length ?? 0;
+var file2 = (root) => join7(memoryPaths(root).state, "stats.json");
+function readStats(root) {
+  try {
+    const st = JSON.parse(readFileSync8(file2(root), "utf8"));
+    for (const x of Object.values(st)) delete x.saves, delete x.savesTotal;
+    return st;
+  } catch {
+    return {};
+  }
+}
+function updateStats(root, fn) {
+  const f = file2(root);
+  ensureMemoryDir(memoryPaths(root));
+  mkdirSync5(memoryPaths(root).state, { recursive: true });
+  withLock(
+    `${f}.lock`,
+    () => {
+      const s = readStats(root);
+      fn(s);
+      persist(root, "stats", f, s);
+    },
+    waitBudget(800)
+    // under the hook budget
+  );
+}
+function countSurfaced(root, ids) {
+  if (!ids.length) return;
+  const at2 = (/* @__PURE__ */ new Date()).toISOString();
+  updateStats(root, (s) => {
+    for (const id of ids) {
+      const r = s[id] ??= { surfaced: 0 };
+      r.surfaced++;
+      r.lastSurfaced = at2;
+    }
+  });
+}
+
+// src/enforce/checks.ts
+import { existsSync as existsSync7, readFileSync as readFileSync9 } from "node:fs";
+import { join as join8 } from "node:path";
+var PMS = ["npm", "yarn", "pnpm", "bun"];
+var bash = (r, command) => hits(r, { tool: "Bash", command });
+function pmChoice(r) {
+  const banned = PMS.filter((p) => bash(r, `${p} install`));
+  return { banned, use: recommended(r.text).find((w) => PMS.includes(w) && !banned.includes(w)) };
+}
+var preinstallScript = (use, id) => `node -e "if(!/^${use}\\//.test(process.env.npm_config_user_agent||'')){console.error('Use ${use} in this project (never-say-it-twice rule ${id})');process.exit(1)}"`;
+function packageManager(root, r) {
+  const { banned, use } = pmChoice(r);
+  if (!banned.length || !use) return [];
+  const file3 = "package.json";
+  const manual = (explain) => [{ file: file3, kind: "manual", explain }];
+  if (!existsSync7(join8(root, file3))) return manual(`There is no package.json, so there is nowhere to put a preinstall check for ${use}.`);
+  const src = readFileSync9(join8(root, file3), "utf8");
+  const script = preinstallScript(use, r.id);
+  if (/"preinstall"\s*:/.test(src)) return manual(`package.json already has a preinstall script. Add this check to it by hand: ${script}`);
+  let isPrivate = false;
+  try {
+    isPrivate = JSON.parse(src).private === true;
+  } catch {
+    return manual("package.json is not valid JSON, so it was left alone.");
+  }
+  if (!isPrivate) return manual(`This package is not marked "private": true, so a preinstall check would also run for the people who install it from npm. Nothing was added. If this project is never published, add "private": true first, or add scripts.preinstall by hand: ${script}`);
+  const at2 = /"scripts"\s*:\s*\{/.exec(src);
+  if (!at2 || src.split(at2[0]).length !== 2) return manual(`package.json has no single "scripts" block to extend. Add scripts.preinstall by hand: ${script}`);
+  const indent = /\n([ \t]+)"/.exec(src)?.[1] ?? "  ";
+  const last = /^\s*\}/.test(src.slice(at2.index + at2[0].length));
+  return [{ file: file3, kind: "edit", old_string: at2[0], new_string: `${at2[0]}
+${indent}${indent}"preinstall": ${JSON.stringify(script)}${last ? "" : ","}`, explain: `makes an install with anything but ${use} fail, for people and CI too`, proof: script }];
+}
+var pushKinds = (r) => ({
+  main: bash(r, "git push origin main") && !bash(r, "git push origin feature-x"),
+  forceAny: bash(r, "git push --force origin feature-x"),
+  forceMain: !bash(r, "git push --force origin feature-x") && bash(r, "git push --force origin main")
+});
+function hasOwnHooks(root) {
+  if (existsSync7(join8(root, ".husky"))) return ".husky/ (husky)";
+  try {
+    if (/hooksPath/i.test(readFileSync9(join8(root, ".git", "config"), "utf8"))) return "core.hooksPath (a hooks folder is already set)";
+  } catch {
+  }
+  if (existsSync7(join8(root, ".git", "hooks", "pre-push"))) return ".git/hooks/pre-push";
+  return void 0;
+}
+function pushHook(root, r, all) {
+  const mine = pushKinds(r);
+  if (!mine.main && !mine.forceAny && !mine.forceMain) return [];
+  const group = all.filter((x) => x.id === r.id || x.status === "active" && Object.values(pushKinds(x)).some(Boolean));
+  const kinds = group.map(pushKinds);
+  const main = kinds.some((k) => k.main);
+  const forceAny = kinds.some((k) => k.forceAny);
+  const forceMain = !forceAny && kinds.some((k) => k.forceMain);
+  const ids = group.map((x) => x.id).join(", ");
+  const say = (m2) => `echo "${m2} (never-say-it-twice rule ${ids})" >&2; exit 1`;
+  const body = [
+    "zero=0000000000000000000000000000000000000000",
+    "while read local_ref local_sha remote_ref remote_sha; do",
+    '  case "$remote_ref" in refs/heads/main|refs/heads/master) main=1 ;; *) main=0 ;; esac',
+    ...main ? [`  [ "$main" = 1 ] && { ${say("Do not push to main")}; }`] : [],
+    // a push to main is already refused above, so a force-to-main check would never run
+    ...forceAny || forceMain && !main ? [`  ${forceMain ? '[ "$main" = 1 ] && ' : ""}[ "$remote_sha" != "$zero" ] && [ "$local_sha" != "$zero" ] && { git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; [ $? = 1 ]; } && { ${say(`Do not force push${forceMain ? " to main" : ""}`)}; }`] : [],
+    "done"
+  ];
+  const content = ["#!/bin/sh", `# never-say-it-twice rules ${ids}: ${group.map((x) => x.text.replace(/\s+/g, " ")).join(" | ")}`, ...body, "exit 0", ""].join("\n");
+  const file3 = ".githooks/pre-push";
+  const own = hasOwnHooks(root) ?? (existsSync7(join8(root, file3)) ? `${file3}` : void 0);
+  if (own) return [{ file: file3, kind: "manual", explain: `This project already has its own git hooks (${own}), so nothing is written over them. Add this check to your pre-push hook by hand (it reads the push list from stdin):
+${body.join("\n")}` }];
+  return [{ file: file3, kind: "create", content, explain: `refuses the push before it leaves the machine${group.length > 1 ? `; one hook for ${group.length} rules (${ids}): set backed_by on each` : ""}`, proof: content, run: "chmod +x .githooks/pre-push && git config core.hooksPath .githooks" }];
+}
+var commitStyle = (r) => matchOf(r)?.tools?.length === 0 || /\b(commit|stage|git add)\b/i.test(r.text) && !/\b(edit|modify|change|touch|write|delete)\b/i.test(r.text);
+var ENV_LINES = [".env", ".env.local", ".env.*.local"];
+function envIgnore(root, r) {
+  if (!commitStyle(r) || !matchOf(r)?.paths?.some((p) => p === ".env" || p.startsWith(".env."))) return [];
+  const add = ENV_LINES.join("\n");
+  const file3 = ".gitignore";
+  const explain = "keeps env files (with secrets) out of every commit, for everyone; .env.example stays committable";
+  const src = existsSync7(join8(root, file3)) ? readFileSync9(join8(root, file3), "utf8") : void 0;
+  if (src === void 0 || !src.trim()) return [{ file: file3, kind: "create", content: add + "\n", explain, proof: add }];
+  if (src.split("\n").some((l) => /^\/?\.env\*?$/.test(l.trim()))) return [{ file: file3, kind: "manual", explain: ".gitignore already ignores .env: nothing to add." }];
+  const last = src.trimEnd().split("\n").pop();
+  if (src.split(last).length !== 2) return [{ file: file3, kind: "manual", explain: `Add these lines to the end of .gitignore:
+${add}` }];
+  return [{ file: file3, kind: "edit", old_string: last, new_string: `${last}
+${add}`, explain, proof: add }];
+}
+function proposals(root, r, all) {
+  const rules = all ?? ((store) => [...store.rules, ...mdRules(root, store.rules)])(load(root));
+  return [...packageManager(root, r), ...pushHook(root, r, rules), ...envIgnore(root, r)];
+}
+var usable = (ps) => ps.filter((p) => p.kind !== "manual");
+
+// src/enforce/proof.ts
+var sha = (t) => createHash3("sha1").update(t).digest("hex");
+var ZERO = "0".repeat(40);
+var FAKE = "1".repeat(40);
+var STEP_MS = 1e3;
+var PROOF_BUDGET_MS = 2e3;
+var OutOfTime = class extends Error {
+};
+var no = (reason) => ({ proven: false, reason });
+function runner(root, deadline2) {
+  return (cmd2, args, o = {}) => {
+    const left = deadline2 - Date.now();
+    if (left < 50) throw new OutOfTime();
+    return spawnSync(cmd2, args, { cwd: root, input: o.input, env: { ...process.env, ...o.env }, timeout: Math.min(STEP_MS, left), encoding: "utf8", shell: false });
+  };
+}
+var mtime = (root, f) => {
+  try {
+    const st = statSync7(join9(root, f));
+    return `${st.mtimeMs}/${st.mode}`;
+  } catch {
+    return 0;
+  }
+};
+var keyOf = (root, file3) => [file3, ".git/config", "package.json", ".gitignore"].map((f) => mtime(root, f)).join(":");
+function prePush(root, r, file3, check, run) {
+  const dir = dirname4(file3);
+  const path = run("git", ["config", "--get", "core.hooksPath"]).stdout?.trim();
+  if (!(path && resolve2(root, path) === resolve2(root, dir) || dir === ".git/hooks")) return no(`not installed: run git config core.hooksPath ${dir}`);
+  if (!(statSync7(join9(root, file3)).mode & 73)) return no(`not installed: run chmod +x ${file3}`);
+  const src = readFileSync10(join9(root, file3), "utf8");
+  if (sha(src) !== check.hash) return no("the file differs from what propose_check generated: not run");
+  const k = pushKinds(r);
+  if (!k.main && !k.forceAny && !k.forceMain) return no("no test known for this rule");
+  let head = FAKE;
+  let orphan = FAKE;
+  if (!k.main) {
+    head = run("git", ["rev-parse", "HEAD"]).stdout?.trim() ?? "";
+    orphan = run("git", ["commit-tree", "HEAD^{tree}", "-m", "nsit check"], { env: { GIT_AUTHOR_NAME: "nsit", GIT_AUTHOR_EMAIL: "nsit@localhost", GIT_COMMITTER_NAME: "nsit", GIT_COMMITTER_EMAIL: "nsit@localhost" } }).stdout?.trim() ?? "";
+    if (!/^[0-9a-f]{40}$/.test(head) || !/^[0-9a-f]{40}$/.test(orphan)) return no("not tested: no commit to test a force push with");
+  }
+  const cases = k.main ? [{ ref: "refs/heads/main", local: FAKE, remote: ZERO, block: true }, { ref: "refs/heads/feature-x", local: FAKE, remote: ZERO, block: false }] : [{ ref: k.forceAny ? "refs/heads/feature-x" : "refs/heads/main", local: orphan, remote: head, block: true }, { ref: "refs/heads/feature-x", local: k.forceAny ? head : orphan, remote: head, block: false }];
+  for (const c of cases) {
+    const out = run(join9(root, file3), ["origin", "none"], { input: `refs/heads/work ${c.local} ${c.ref} ${c.remote}
+` });
+    if (out.status === null || out.error) return no("not tested: the hook did not finish");
+    if (out.status !== 0 !== c.block) return no(`failed its test: it ${c.block ? "let a forbidden push" : "stopped an allowed push"} (${c.ref})`);
+  }
+  return { proven: true };
+}
+function preinstall(root, r, check, run) {
+  let script;
+  try {
+    script = JSON.parse(readFileSync10(join9(root, "package.json"), "utf8")).scripts?.preinstall;
+  } catch {
+    return no("package.json is not readable");
+  }
+  if (typeof script !== "string") return no("not installed: package.json has no scripts.preinstall");
+  if (sha(script) !== check.hash || !script.startsWith('node -e "') || !script.endsWith('"')) return no("the script differs from what propose_check generated: not run");
+  const { banned, use } = pmChoice(r);
+  const code = script.slice(9, -1);
+  const agent = (m2) => ({ npm_config_user_agent: `${m2}/9.0.0 node/20` });
+  if (!use || !banned.length) return no("no test known for this rule");
+  for (const [m2, block] of [[banned[0], true], [use, false]]) {
+    const out = run(process.execPath, ["-e", code], { env: agent(m2) });
+    if (out.status === null || out.error) return no("not tested: the script did not finish");
+    if (out.status !== 0 !== block) return no(`failed its test: it ${block ? "allowed" : "refused"} ${m2}`);
+  }
+  return { proven: true };
+}
+function gitignore(root, check, run) {
+  const lines = readFileSync10(join9(root, ".gitignore"), "utf8").split("\n").map((l) => l.trim());
+  const missing = ENV_LINES.filter((l) => !lines.includes(l));
+  if (missing.length) return no(`not installed: .gitignore lacks ${missing.join(", ")}`);
+  if (sha(ENV_LINES.join("\n")) !== check.hash) return no("the lines differ from what propose_check generated");
+  for (const [p, ignored] of [[".env", true], [".env.example", false]]) {
+    const out = run("git", ["check-ignore", "-q", p]);
+    if (out.status === null) return no("not tested: git did not finish");
+    if (out.status === 0 !== ignored) return no(`not installed: git ${ignored ? "does not ignore" : "ignores"} ${p}`);
+  }
+  return { proven: true };
+}
+function verdict(root, r, check, run) {
+  const file3 = r.backedBy;
+  if (!existsSync8(join9(root, file3))) return no(`${file3} does not exist`);
+  if (!check || check.file !== file3) return no("not run: propose_check did not generate this file for the rule");
+  if (/(^|\/)pre-push$/.test(file3)) return prePush(root, r, file3, check, run);
+  if (file3 === "package.json") return preinstall(root, r, check, run);
+  if (file3 === ".gitignore") return gitignore(root, check, run);
+  return no("no test known for this file");
+}
+var backedNote = (r, st) => !r.backedBy ? "" : st?.check?.proven && st.check.file === r.backedBy ? `\u2714 backed by ${r.backedBy}` : `backed by ${r.backedBy} (${st?.check?.reason ?? "not verified yet"})`;
+function verifyBacked(root, rules, budgetMs = PROOF_BUDGET_MS) {
+  try {
+    const backed = rules.filter((r) => r.backedBy && r.status === "active");
+    if (!backed.length) return;
+    const stats = readStats(root);
+    const run = runner(root, Date.now() + budgetMs);
+    const done = {};
+    for (const r of backed) {
+      const check = stats[r.id]?.check;
+      const key = keyOf(root, r.backedBy);
+      if (check && check.key === key && typeof check.proven === "boolean") continue;
+      try {
+        const v = verdict(root, r, check, run);
+        if (check) done[r.id] = { file: check.file, hash: check.hash, key, proven: v.proven, ...v.reason ? { reason: v.reason } : {} };
+        else done[r.id] = { file: r.backedBy, hash: "", key, proven: false, reason: v.reason };
+      } catch (e) {
+        if (e instanceof OutOfTime) break;
+        done[r.id] = { file: check?.file ?? r.backedBy, hash: check?.hash ?? "", proven: false, reason: "could not be verified" };
+      }
+    }
+    if (Object.keys(done).length) updateStats(root, (st) => {
+      for (const [id, c] of Object.entries(done)) (st[id] ??= { surfaced: 0 }).check = c;
+    });
+  } catch {
+  }
+}
 
 // src/recall/select.ts
-import { existsSync as existsSync7 } from "node:fs";
-import { join as join7 } from "node:path";
+import { existsSync as existsSync9 } from "node:fs";
+import { join as join10 } from "node:path";
 var HOW_RANK = { path: 2, command: 3, tool: 3, topic: 4 };
 var plain = (prompt, root) => (root ? prompt.replaceAll(root + "/", "") : prompt).replace(/(^|[\s`(])@(?=[\w.])/g, "$1");
 function namedPaths(root, text3) {
   const prompt = plain(text3, root);
   const ticked = [...prompt.matchAll(/`([^`\s]+)`/g)].map((m2) => m2[1]);
-  return [.../* @__PURE__ */ new Set([...pathsIn(ticked.join(" ")), ...ticked.filter((t) => existsSync7(join7(root, normPath(t)))).map(normPath), ...pathsIn(prompt).filter((p) => !/[*?{[]/.test(p) && existsSync7(join7(root, p)))])];
+  return [.../* @__PURE__ */ new Set([...pathsIn(ticked.join(" ")), ...ticked.filter((t) => existsSync9(join10(root, normPath(t)))).map(normPath), ...pathsIn(prompt).filter((p) => !/[*?{[]/.test(p) && existsSync9(join10(root, p)))])];
 }
 var tier = (r, how) => r.enforce?.mode === "block" || matchOf(r) ? 0 : r.kind === "lesson" ? 1 : HOW_RANK[how];
 function ranked(ms, broken = () => 0, shown = () => 0) {
@@ -1923,7 +2184,7 @@ function isProjectWide(r) {
   const s = r.scope;
   return !s.paths?.length && !s.tools?.length && !s.commands?.length;
 }
-var isBriefed = (r) => !r.scope.paths?.length && !r.scope.within?.length && !r.backedBy;
+var isBriefed = (r, proven = false) => !r.scope.paths?.length && !r.scope.within?.length && !(r.backedBy && proven);
 function commandMatches(command, patterns) {
   return !!patterns?.some((p) => {
     const re = safeRegex(p);
@@ -1969,64 +2230,23 @@ function select(rules, s, opts = {}) {
   return ranked(out, opts.broken, opts.shown).slice(0, opts.limit ?? 3);
 }
 
-// src/state/stats.ts
-import { mkdirSync as mkdirSync5, readFileSync as readFileSync8 } from "node:fs";
-import { join as join8 } from "node:path";
-var violationCount = (s) => s?.violations?.length ?? 0;
-var file2 = (root) => join8(memoryPaths(root).state, "stats.json");
-function readStats(root) {
-  try {
-    const st = JSON.parse(readFileSync8(file2(root), "utf8"));
-    for (const x of Object.values(st)) delete x.saves, delete x.savesTotal;
-    return st;
-  } catch {
-    return {};
-  }
-}
-function updateStats(root, fn) {
-  const f = file2(root);
-  ensureMemoryDir(memoryPaths(root));
-  mkdirSync5(memoryPaths(root).state, { recursive: true });
-  withLock(
-    `${f}.lock`,
-    () => {
-      const s = readStats(root);
-      fn(s);
-      persist(root, "stats", f, s);
-    },
-    waitBudget(800)
-    // under the hook budget
-  );
-}
-function countSurfaced(root, ids) {
-  if (!ids.length) return;
-  const at2 = (/* @__PURE__ */ new Date()).toISOString();
-  updateStats(root, (s) => {
-    for (const id of ids) {
-      const r = s[id] ??= { surfaced: 0 };
-      r.surfaced++;
-      r.lastSurfaced = at2;
-    }
-  });
-}
-
 // src/curate/report.ts
-import { createHash as createHash3 } from "node:crypto";
-import { existsSync as existsSync8, statSync as statSync7 } from "node:fs";
-import { dirname as dirname4, join as join10 } from "node:path";
+import { createHash as createHash4 } from "node:crypto";
+import { existsSync as existsSync10, statSync as statSync8 } from "node:fs";
+import { dirname as dirname5, join as join12 } from "node:path";
 
 // src/lifecycle/anchors.ts
-import { lstatSync, readFileSync as readFileSync9 } from "node:fs";
-import { join as join9 } from "node:path";
+import { lstatSync, readFileSync as readFileSync11 } from "node:fs";
+import { join as join11 } from "node:path";
 
 // src/lifecycle/git.ts
-import { spawnSync } from "node:child_process";
+import { spawnSync as spawnSync2 } from "node:child_process";
 var newG = (root, budgetMs = 1e3) => ({ root, deadline: Date.now() + budgetMs });
 var hasGit = (g) => git(g, ["rev-parse", "--is-inside-work-tree"])?.out === "true";
 function git(g, args) {
   const left = g.deadline - Date.now();
   if (left <= 0) return void 0;
-  const r = spawnSync("git", args, {
+  const r = spawnSync2("git", args, {
     cwd: g.root,
     encoding: "utf8",
     timeout: Math.min(400, left),
@@ -2044,8 +2264,8 @@ var commitSha = (g, ref) => ok(g, ["rev-parse", "--verify", "--quiet", `${ref}^{
 function defaultBranch(g) {
   const head = ok(g, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
   for (const name of [head?.replace(/^refs\/remotes\//, ""), "main", "master"]) {
-    const sha = name ? commitSha(g, `refs/${name.startsWith("origin/") ? "remotes/" : "heads/"}${name}`) : void 0;
-    if (name && sha) return { name, sha };
+    const sha2 = name ? commitSha(g, `refs/${name.startsWith("origin/") ? "remotes/" : "heads/"}${name}`) : void 0;
+    if (name && sha2) return { name, sha: sha2 };
   }
   return void 0;
 }
@@ -2054,10 +2274,10 @@ function branchTips(g) {
   if (r === void 0) return void 0;
   const tips = /* @__PURE__ */ new Map();
   for (const line of r.split("\n").filter(Boolean)) {
-    const [ref, sha] = line.split(" ");
+    const [ref, sha2] = line.split(" ");
     const local = ref.startsWith("refs/heads/");
     const name = ref.replace(/^refs\/(heads|remotes\/origin)\//, "");
-    if (name !== "HEAD" && (local || !tips.has(name))) tips.set(name, { ref, sha });
+    if (name !== "HEAD" && (local || !tips.has(name))) tips.set(name, { ref, sha: sha2 });
   }
   return tips;
 }
@@ -2066,8 +2286,8 @@ function reflogTip(g, branch) {
   const i = lines.findIndex((l) => l.slice(41).startsWith(`checkout: moving from ${branch} to `));
   return i < 0 ? void 0 : lines[i + 1]?.slice(0, 40);
 }
-function mergedInto(g, sha) {
-  const r = ok(g, ["for-each-ref", `--merged=${sha}`, "--format=%(refname)", "refs/heads", "refs/remotes/origin"]);
+function mergedInto(g, sha2) {
+  const r = ok(g, ["for-each-ref", `--merged=${sha2}`, "--format=%(refname)", "refs/heads", "refs/remotes/origin"]);
   return r === void 0 ? void 0 : new Set(r.split("\n").filter(Boolean));
 }
 function isAncestor(g, a, b) {
@@ -2139,11 +2359,11 @@ function anchorMissing(root, anchor) {
   const [file3, frag] = [anchor.split("#")[0], anchor.includes("#") ? anchor.slice(anchor.indexOf("#") + 1) : void 0];
   const rel = relInside(root, fixedPrefix(file3) || file3);
   if (rel === void 0 || !rel) return void 0;
-  const gone = pathGone(join9(root, rel));
+  const gone = pathGone(join11(root, rel));
   if (gone !== false) return gone;
   if (frag === void 0) return false;
   try {
-    const obj = JSON.parse(readFileSync9(join9(root, rel), "utf8"));
+    const obj = JSON.parse(readFileSync11(join11(root, rel), "utf8"));
     const [key, ...rest] = frag.split(".");
     return obj?.[key]?.[rest.join(".")] === void 0;
   } catch {
@@ -2313,14 +2533,14 @@ function analyze(root) {
       if (!p.includes("/") && !wasTracked(p)) continue;
       const firm = /\.\w{1,5}$/.test(p) || p.endsWith("/");
       const rel = fixedPrefix(p);
-      const near = join10(dirname4(l.file), rel).replace(/^\.\//, "");
+      const near = join12(dirname5(l.file), rel).replace(/^\.\//, "");
       if (firm && anchorMissing(root, rel) && anchorMissing(root, near)) {
         if (NEG_LINE.test(l.text)) continue;
         ren ??= hasGit(g) ? renames(g) : [];
         stale.push({ l, path: p, to: renamedTo(ren, rel) });
       } else if (rel.includes("/") && (!l.file.includes("/") || l.file === ".claude/CLAUDE.md")) {
         try {
-          if (anchorMissing(root, rel) === false && statSync7(join10(root, rel)).isDirectory()) dirs.push(rel);
+          if (anchorMissing(root, rel) === false && statSync8(join12(root, rel)).isDirectory()) dirs.push(rel);
         } catch {
         }
       }
@@ -2336,7 +2556,7 @@ function analyze(root) {
   return { files: files.length, lines: lines.length, pairs, stale, scoped, temp: lines.filter((l) => TEMP.test(l.text)), retire };
 }
 function hint(root) {
-  if (!existsSync8(memoryPaths(root).dir)) return "";
+  if (!existsSync10(memoryPaths(root).dir)) return "";
   const c = readCache(root);
   if (c.hintAt && Date.now() - Date.parse(c.hintAt) < DAY) return "";
   const a = analyze(root);
@@ -2345,7 +2565,7 @@ function hint(root) {
   const con = mine.filter((p) => p.kind === "conflict");
   const parts = [[dup.length, "duplicate"], [con.length, "contradiction"], [a.stale.length, "stale line"]];
   const total = parts.reduce((n, [k]) => n + k, 0);
-  const key = total ? createHash3("sha1").update([...dup, ...con].map((p) => `${p.kind}|${p.a.text}|${p.b.text}`).concat(a.stale.map((s) => s.l.raw)).join("\n")).digest("hex").slice(0, 12) : "";
+  const key = total ? createHash4("sha1").update([...dup, ...con].map((p) => `${p.kind}|${p.a.text}|${p.b.text}`).concat(a.stale.map((s) => s.l.raw)).join("\n")).digest("hex").slice(0, 12) : "";
   if (key === (c.hintKey ?? "")) return "";
   updateCache(root, (x) => {
     x.hintKey = key;
@@ -2537,13 +2757,13 @@ function decayProbation(root, now = Date.now()) {
 }
 
 // src/lifecycle/sweep.ts
-import { existsSync as existsSync9, readdirSync as readdirSync4, statSync as statSync8 } from "node:fs";
-import { join as join11 } from "node:path";
+import { existsSync as existsSync11, readdirSync as readdirSync4, statSync as statSync9 } from "node:fs";
+import { join as join13 } from "node:path";
 var hasWild = (p) => /[*?{[]/.test(p);
 function walk(root, dir = "", depth = 0, out = { files: [], complete: true }) {
   if (depth > 6 || out.files.length > 2e4) return out.complete = false, out;
   try {
-    for (const e of readdirSync4(join11(root, dir), { withFileTypes: true })) {
+    for (const e of readdirSync4(join13(root, dir), { withFileTypes: true })) {
       if (e.name === "node_modules" || e.name === ".git") continue;
       const rel = dir ? `${dir}/${e.name}` : e.name;
       if (e.isDirectory()) walk(root, rel, depth + 1, out);
@@ -2565,10 +2785,10 @@ function filesOf(c) {
 function fileGone(c, path) {
   const fixed = fixedPrefix(path);
   if (fixed && relInside(c.root, fixed) === void 0) return "unknown";
-  if (!hasWild(path)) return pathGone(join11(c.root, path)) ?? "unknown";
+  if (!hasWild(path)) return pathGone(join13(c.root, path)) ?? "unknown";
   const l = filesOf(c);
   if (!l) return "unknown";
-  const there = (fs) => fs.some((f) => matchesGlob(f, path) && existsSync9(join11(c.root, f)));
+  const there = (fs) => fs.some((f) => matchesGlob(f, path) && existsSync11(join13(c.root, f)));
   if (there(l.files)) return false;
   if (l.skipped?.some((f) => matchesGlob(f, path))) return "unknown";
   const fp = fixedPrefix(path);
@@ -2581,7 +2801,7 @@ function fileGone(c, path) {
   }
   const folder = (f) => {
     try {
-      return statSync8(join11(c.root, f)).isDirectory();
+      return statSync9(join13(c.root, f)).isDirectory();
     } catch {
       return false;
     }
@@ -2589,9 +2809,9 @@ function fileGone(c, path) {
   if (all.some((f) => (!fp || f === fp || fp.startsWith(f + "/") || f.startsWith(fp + "/")) && folder(f))) return "unknown";
   return l.complete && !/(^|\/)(node_modules|\.git)(\/|$)/.test(path) ? true : "unknown";
 }
-var setOf = (c, sha) => {
-  if (!c.sets.has(sha)) c.sets.set(sha, mergedInto(c.g, sha));
-  return c.sets.get(sha);
+var setOf = (c, sha2) => {
+  if (!c.sets.has(sha2)) c.sets.set(sha2, mergedInto(c.g, sha2));
+  return c.sets.get(sha2);
 };
 function squashed(c, def, tip, base) {
   if (def === base) return false;
@@ -2864,6 +3084,10 @@ var sessionStart = (payload, root) => {
     } catch {
     }
     try {
+      verifyBacked(root, load(root).rules);
+    } catch {
+    }
+    try {
       prune(root);
     } catch {
     }
@@ -2877,7 +3101,7 @@ var sessionStart = (payload, root) => {
   }
   try {
     const md = memoryPaths(root).rulesmd;
-    if (store.rules.some((r) => r.status === "active") && !existsSync10(md)) persist(root, "rulesmd", md, store.rules);
+    if (store.rules.some((r) => r.status === "active") && !existsSync12(md)) persist(root, "rulesmd", md, store.rules);
   } catch {
   }
   const live2 = store.rules.filter((r) => isLive(r));
@@ -2915,8 +3139,9 @@ var sessionStart = (payload, root) => {
   const dup = inClaudeMd(root, live2);
   const seen = payload.source === "resume" ? surfacedIn(readSession(root, payload.session_id ?? "unknown"), agentKey(payload.agent_id), "talk") : /* @__PURE__ */ new Set();
   const stats = readStats(root);
-  const pool = ranked(live2.filter((r) => isBriefed(r) && !dup.has(r.id) && !seen.has(r.id)).map((rule) => ({ rule, how: "topic" })), (id) => violationCount(stats[id]), (id) => stats[id]?.surfaced ?? 0).map((m2) => m2.rule);
-  const scoped = live2.filter((r) => !isBriefed(r)).length;
+  const briefed = (r) => isBriefed(r, stats[r.id]?.check?.proven === true && stats[r.id]?.check?.file === r.backedBy);
+  const pool = ranked(live2.filter((r) => briefed(r) && !dup.has(r.id) && !seen.has(r.id)).map((rule) => ({ rule, how: "topic" })), (id) => violationCount(stats[id]), (id) => stats[id]?.surfaced ?? 0).map((m2) => m2.rule);
+  const scoped = live2.filter((r) => !briefed(r)).length;
   const head = `Project memory (never-say-it-twice). To keep a new lasting rule: ${tool("remember")}.`;
   const tail = [];
   if (scoped > 0) tail.push(`${scoped} more rule${scoped === 1 ? " applies" : "s apply"} to specific folders; ${scoped === 1 ? "it" : "they"} will be shown when those files are touched.`);
@@ -3005,16 +3230,16 @@ function detect(prompt) {
 }
 
 // src/enforce/violations.ts
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 
 // src/learn/failure.ts
-import { createHash as createHash4 } from "node:crypto";
-import { existsSync as existsSync11, mkdirSync as mkdirSync6, readFileSync as readFileSync12 } from "node:fs";
-import { join as join13 } from "node:path";
+import { createHash as createHash5 } from "node:crypto";
+import { existsSync as existsSync13, mkdirSync as mkdirSync6, readFileSync as readFileSync14 } from "node:fs";
+import { join as join15 } from "node:path";
 
 // src/config.ts
-import { readFileSync as readFileSync11 } from "node:fs";
-import { join as join12 } from "node:path";
+import { readFileSync as readFileSync13 } from "node:fs";
+import { join as join14 } from "node:path";
 function parse2(v) {
   if (typeof v === "boolean") return v ? "auto" : "ask";
   if (typeof v !== "string") return null;
@@ -3027,7 +3252,7 @@ function setting(root, envName, key, optionName) {
   const fromEnv = parse2(process.env[envName]);
   if (fromEnv) return fromEnv;
   try {
-    const cfg = JSON.parse(readFileSync11(join12(memoryPaths(root).dir, "config.json"), "utf8"));
+    const cfg = JSON.parse(readFileSync13(join14(memoryPaths(root).dir, "config.json"), "utf8"));
     const fromFile = parse2(cfg[key]);
     if (fromFile) return fromFile;
   } catch {
@@ -3155,17 +3380,17 @@ function actionLabel(root, a) {
 }
 var cleanCommand = (root, command) => squash(cleanText(root, command)).slice(0, 300);
 var normalise = (s) => s.replace(/"[^"]*"|'[^']*'|`[^`]*`/g, "Q").replace(/\S*\/\S*/g, "P").replace(/\b0x[0-9a-f]+\b|\b[0-9a-f]{7,}\b/gi, "H").replace(/\d+/g, "N").toLowerCase();
-var signature = (program, error) => "f_" + createHash4("sha1").update(`${program}
+var signature = (program, error) => "f_" + createHash5("sha1").update(`${program}
 ${normalise(error)}`).digest("hex").slice(0, 12);
 var MAX_SIGS = 200;
 var MAX_AGE_MS2 = 30 * 24 * 3600 * 1e3;
 function logFiles(root) {
   const p = memoryPaths(root);
-  return { local: join13(p.state, "failures.json"), shared: join13(p.dir, "failures.json") };
+  return { local: join15(p.state, "failures.json"), shared: join15(p.dir, "failures.json") };
 }
 function readFile(file3) {
   try {
-    const v = JSON.parse(readFileSync12(file3, "utf8"));
+    const v = JSON.parse(readFileSync14(file3, "utf8"));
     return v && typeof v === "object" && !Array.isArray(v) ? v : {};
   } catch {
     return {};
@@ -3196,7 +3421,7 @@ function updateLog(root, fn) {
   mkdirSync6(paths.state, { recursive: true });
   const files = logFiles(root);
   return withLock(
-    join13(paths.state, "failures.lock"),
+    join15(paths.state, "failures.lock"),
     () => {
       const log = readLog(root);
       const value = fn(log);
@@ -3209,7 +3434,7 @@ function updateLog(root, fn) {
         persist(root, "failures", file3, part);
       };
       write(files.local, mine);
-      if (share && (Object.keys(team).length || existsSync11(files.shared))) write(files.shared, team);
+      if (share && (Object.keys(team).length || existsSync13(files.shared))) write(files.shared, team);
       return value;
     },
     waitBudget(800)
@@ -3224,98 +3449,8 @@ function recordFailure(root, sig, command, error) {
   });
 }
 
-// src/enforce/checks.ts
-import { existsSync as existsSync12, readFileSync as readFileSync13 } from "node:fs";
-import { join as join14 } from "node:path";
-var PMS = ["npm", "yarn", "pnpm", "bun"];
-var bash = (r, command) => hits(r, { tool: "Bash", command });
-function packageManager(root, r) {
-  const banned = PMS.filter((p) => bash(r, `${p} install`));
-  const use = recommended(r.text).find((w) => PMS.includes(w) && !banned.includes(w));
-  if (!banned.length || !use) return [];
-  const file3 = "package.json";
-  const manual = (explain) => [{ file: file3, kind: "manual", explain }];
-  if (!existsSync12(join14(root, file3))) return manual(`There is no package.json, so there is nowhere to put a preinstall check for ${use}.`);
-  const src = readFileSync13(join14(root, file3), "utf8");
-  const script = `node -e "if(!/^${use}\\//.test(process.env.npm_config_user_agent||'')){console.error('Use ${use} in this project (never-say-it-twice rule ${r.id})');process.exit(1)}"`;
-  if (/"preinstall"\s*:/.test(src)) return manual(`package.json already has a preinstall script. Add this check to it by hand: ${script}`);
-  let isPrivate = false;
-  try {
-    isPrivate = JSON.parse(src).private === true;
-  } catch {
-    return manual("package.json is not valid JSON, so it was left alone.");
-  }
-  if (!isPrivate) return manual(`This package is not marked "private": true, so a preinstall check would also run for the people who install it from npm. Nothing was added. If this project is never published, add "private": true first, or add scripts.preinstall by hand: ${script}`);
-  const at2 = /"scripts"\s*:\s*\{/.exec(src);
-  if (!at2 || src.split(at2[0]).length !== 2) return manual(`package.json has no single "scripts" block to extend. Add scripts.preinstall by hand: ${script}`);
-  const indent = /\n([ \t]+)"/.exec(src)?.[1] ?? "  ";
-  const last = /^\s*\}/.test(src.slice(at2.index + at2[0].length));
-  return [{ file: file3, kind: "edit", old_string: at2[0], new_string: `${at2[0]}
-${indent}${indent}"preinstall": ${JSON.stringify(script)}${last ? "" : ","}`, explain: `makes an install with anything but ${use} fail, for people and CI too` }];
-}
-var pushKinds = (r) => ({
-  main: bash(r, "git push origin main") && !bash(r, "git push origin feature-x"),
-  forceAny: bash(r, "git push --force origin feature-x"),
-  forceMain: !bash(r, "git push --force origin feature-x") && bash(r, "git push --force origin main")
-});
-function hasOwnHooks(root) {
-  if (existsSync12(join14(root, ".husky"))) return ".husky/ (husky)";
-  try {
-    if (/hooksPath/i.test(readFileSync13(join14(root, ".git", "config"), "utf8"))) return "core.hooksPath (a hooks folder is already set)";
-  } catch {
-  }
-  if (existsSync12(join14(root, ".git", "hooks", "pre-push"))) return ".git/hooks/pre-push";
-  return void 0;
-}
-function pushHook(root, r, all) {
-  const mine = pushKinds(r);
-  if (!mine.main && !mine.forceAny && !mine.forceMain) return [];
-  const group = all.filter((x) => x.id === r.id || x.status === "active" && Object.values(pushKinds(x)).some(Boolean));
-  const kinds = group.map(pushKinds);
-  const main = kinds.some((k) => k.main);
-  const forceAny = kinds.some((k) => k.forceAny);
-  const forceMain = !forceAny && kinds.some((k) => k.forceMain);
-  const ids = group.map((x) => x.id).join(", ");
-  const say = (m2) => `echo "${m2} (never-say-it-twice rule ${ids})" >&2; exit 1`;
-  const body = [
-    "zero=0000000000000000000000000000000000000000",
-    "while read local_ref local_sha remote_ref remote_sha; do",
-    '  case "$remote_ref" in refs/heads/main|refs/heads/master) main=1 ;; *) main=0 ;; esac',
-    ...main ? [`  [ "$main" = 1 ] && { ${say("Do not push to main")}; }`] : [],
-    // a push to main is already refused above, so a force-to-main check would never run
-    ...forceAny || forceMain && !main ? [`  ${forceMain ? '[ "$main" = 1 ] && ' : ""}[ "$remote_sha" != "$zero" ] && [ "$local_sha" != "$zero" ] && { git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; [ $? = 1 ]; } && { ${say(`Do not force push${forceMain ? " to main" : ""}`)}; }`] : [],
-    "done"
-  ];
-  const content = ["#!/bin/sh", `# never-say-it-twice rules ${ids}: ${group.map((x) => x.text.replace(/\s+/g, " ")).join(" | ")}`, ...body, "exit 0", ""].join("\n");
-  const file3 = ".githooks/pre-push";
-  const own = hasOwnHooks(root) ?? (existsSync12(join14(root, file3)) ? `${file3}` : void 0);
-  if (own) return [{ file: file3, kind: "manual", explain: `This project already has its own git hooks (${own}), so nothing is written over them. Add this check to your pre-push hook by hand (it reads the push list from stdin):
-${body.join("\n")}` }];
-  return [{ file: file3, kind: "create", content, explain: `refuses the push before it leaves the machine${group.length > 1 ? `; one hook for ${group.length} rules (${ids}): set backed_by on each` : ""}`, run: "chmod +x .githooks/pre-push && git config core.hooksPath .githooks" }];
-}
-var commitStyle = (r) => matchOf(r)?.tools?.length === 0 || /\b(commit|stage|git add)\b/i.test(r.text) && !/\b(edit|modify|change|touch|write|delete)\b/i.test(r.text);
-function envIgnore(root, r) {
-  if (!commitStyle(r) || !matchOf(r)?.paths?.some((p) => p === ".env" || p.startsWith(".env."))) return [];
-  const add = ".env\n.env.local\n.env.*.local";
-  const file3 = ".gitignore";
-  const explain = "keeps env files (with secrets) out of every commit, for everyone; .env.example stays committable";
-  const src = existsSync12(join14(root, file3)) ? readFileSync13(join14(root, file3), "utf8") : void 0;
-  if (src === void 0 || !src.trim()) return [{ file: file3, kind: "create", content: add + "\n", explain }];
-  if (src.split("\n").some((l) => /^\/?\.env\*?$/.test(l.trim()))) return [{ file: file3, kind: "manual", explain: ".gitignore already ignores .env: nothing to add." }];
-  const last = src.trimEnd().split("\n").pop();
-  if (src.split(last).length !== 2) return [{ file: file3, kind: "manual", explain: `Add these lines to the end of .gitignore:
-${add}` }];
-  return [{ file: file3, kind: "edit", old_string: last, new_string: `${last}
-${add}`, explain }];
-}
-function proposals(root, r, all) {
-  const rules = all ?? ((store) => [...store.rules, ...mdRules(root, store.rules)])(load(root));
-  return [...packageManager(root, r), ...pushHook(root, r, rules), ...envIgnore(root, r)];
-}
-var usable = (ps) => ps.filter((p) => p.kind !== "manual");
-
 // src/enforce/intent.ts
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 var PMS2 = /* @__PURE__ */ new Set(["npm", "pnpm", "yarn", "bun"]);
 var ALIAS = { i: "install", add: "install", ci: "install", t: "test", "run-script": "run" };
 function intentKey(command) {
@@ -3331,7 +3466,7 @@ function taskKey(a) {
     const k = intentKey(a.command);
     return k && `bash:${k}`;
   }
-  return a.path ? `file:${createHash5("sha1").update(a.path).digest("hex").slice(0, 12)}` : void 0;
+  return a.path ? `file:${createHash6("sha1").update(a.path).digest("hex").slice(0, 12)}` : void 0;
 }
 
 // src/enforce/violations.ts
@@ -3350,7 +3485,7 @@ function actionOf(payload, root) {
 }
 var GRANT_MS = 5 * 6e4;
 var LABEL_MAX = 120;
-var fingerprint = (a) => createHash6("sha1").update(`${a.tool}
+var fingerprint = (a) => createHash7("sha1").update(`${a.tool}
 ${a.command !== void 0 ? a.command.trim().replace(/\s+/g, " ") : a.path}`).digest("hex");
 function prune2(s, t) {
   for (const [k, g] of Object.entries(s.grants)) if (g.expires <= t) delete s.grants[k];
@@ -3396,7 +3531,7 @@ var blockedBy = (rules, a) => rules.filter((r) => r.enforce?.mode === "block" &&
 var withoutPass = (s, blocked, fp, t = Date.now()) => blocked.filter((r) => !(s.grants[r.id]?.fp === fp && s.grants[r.id].expires > t));
 var noteDenied = (root, a, fp, miss, t, x, agent) => {
   const key = taskKey(a);
-  if (key) x.alts = [...x.alts ?? [], ...miss.map((r) => ({ id: `d_${createHash6("sha1").update(`${r.id}${t}${x.calls[agent]}`).digest("hex").slice(0, 10)}`, rule: r.id, kind: "deny", agent, call: x.calls[agent] ?? 0, key }))].slice(-20);
+  if (key) x.alts = [...x.alts ?? [], ...miss.map((r) => ({ id: `d_${createHash7("sha1").update(`${r.id}${t}${x.calls[agent]}`).digest("hex").slice(0, 10)}`, rule: r.id, kind: "deny", agent, call: x.calls[agent] ?? 0, key }))].slice(-20);
   for (const r of miss) x.denials[r.id] = { fp, label: scrubClip((a.command ?? a.path ?? "").trim().replace(/\s+/g, " "), LABEL_MAX * 3, root), at: t };
   x.turn.denied = [.../* @__PURE__ */ new Set([...x.turn.denied ?? [], ...miss.map((r) => r.id)])].slice(-10);
 };
@@ -3506,7 +3641,7 @@ function recordViolations(root, payload, failed2 = false) {
       const key = a && taskKey(a);
       if (failed2 && key && !payload.is_interrupt) {
         const mine2 = hit.filter((r) => r.kind === "lesson" && !p?.passed.includes(r.id));
-        s.alts = [...s.alts ?? [], ...mine2.map((r) => ({ id: `x_${createHash6("sha1").update(`${r.id}${id}`).digest("hex").slice(0, 10)}`, rule: r.id, kind: "failure", agent, call: s.calls[agent] ?? 0, key }))].slice(-20);
+        s.alts = [...s.alts ?? [], ...mine2.map((r) => ({ id: `x_${createHash7("sha1").update(`${r.id}${id}`).digest("hex").slice(0, 10)}`, rule: r.id, kind: "failure", agent, call: s.calls[agent] ?? 0, key }))].slice(-20);
       }
       if (!failed2 && !payload.is_interrupt && a && SAVE_TOOLS.has(a.tool)) {
         const done = new Set(s.turn.saved ?? []);
@@ -3694,13 +3829,13 @@ var userPromptSubmit = (payload, root) => {
 };
 
 // src/hooks/pre-tool.ts
-import { join as join15, resolve as resolve2, sep as sep2 } from "node:path";
+import { join as join16, resolve as resolve3, sep as sep2 } from "node:path";
 var FILE_TOOLS = new Set(ENFORCE_TOOLS.filter((t) => t !== "Bash"));
 function isState(root, file3) {
   const data = process.env.CLAUDE_PLUGIN_DATA;
   const f = file3.replace(/^\$\{?CLAUDE_PLUGIN_DATA\}?(?=\/|$)/, data ?? "\0").replace(/^\$\{?CLAUDE_PROJECT_DIR\}?(?=\/|$)/, root);
   const rel = relInside(root, f);
-  return rel !== void 0 && (rel === ".claude/memory" || rel.startsWith(".claude/memory/")) || !!data && (resolve2(root, f) + sep2).startsWith(join15(resolve2(data), "sessions") + sep2);
+  return rel !== void 0 && (rel === ".claude/memory" || rel.startsWith(".claude/memory/")) || !!data && (resolve3(root, f) + sep2).startsWith(join16(resolve3(data), "sessions") + sep2);
 }
 var STATE_DENIED = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "never-say-it-twice: plugin state: change it through the memory tools" } };
 var preToolUse = (payload, root) => {
@@ -3955,7 +4090,7 @@ function succeeded(payload, root) {
   if (!worked || isLookup(worked, cleaned)) return;
   const open = (st.failures[agent] ?? []).filter((x) => !x.resolved && parseCommand(x.command)?.family === worked.family);
   if (!open.length || worked.filtered && !open.some((x) => x.how)) return;
-  const resolve3 = (done) => {
+  const resolve4 = (done) => {
     try {
       updateSession(root, sid, (s) => {
         for (const x of s.failures[agent] ?? []) if (done.some((d) => d.sig === x.sig && d.at === x.at)) x.resolved = true;
@@ -3964,11 +4099,11 @@ function succeeded(payload, root) {
     }
   };
   const same3 = open.filter((x) => x.command === cleaned);
-  if (same3.length) return resolve3(same3);
+  if (same3.length) return resolve4(same3);
   const near = open.filter((x) => (st.bashCalls[agent] ?? 0) - x.call <= WINDOW);
   const f = near.at(-1);
   if (!f) return;
-  if (new Set(near.map((x) => x.command)).size > 1) return resolve3(open);
+  if (new Set(near.map((x) => x.command)).size > 1) return resolve4(open);
   if (worked.filtered && !f.how) return;
   const failedCmd = parseCommand(f.command, f.error);
   if (!failedCmd || isTypo(failedCmd.base, worked.base) || isTransient(f.error)) return;
@@ -3983,7 +4118,7 @@ function succeeded(payload, root) {
     known = select(load(root).rules, { tool: "Bash", command: f.command }).some((m2) => m2.rule.kind === "lesson");
   } catch {
   }
-  resolve3(open);
+  resolve4(open);
   if (known) return;
   const extra = `${regex2 ? `, commands ${JSON.stringify([regex2])}` : ""}${worked.script ? `, anchors ${JSON.stringify([`package.json#scripts.${worked.script}`])}` : ""}`;
   return context(
@@ -4123,8 +4258,8 @@ var stop = (payload, root) => {
 import { createInterface } from "node:readline";
 
 // src/mcp/tools.ts
-import { existsSync as existsSync13 } from "node:fs";
-import { isAbsolute as isAbsolute2, join as join16 } from "node:path";
+import { existsSync as existsSync14 } from "node:fs";
+import { isAbsolute as isAbsolute2, join as join17 } from "node:path";
 
 // src/enforce/dryrun.ts
 var prog = (c) => c.split(/\s+/)[0].replace(/^.*\//, "");
@@ -4476,7 +4611,7 @@ var updateRule = {
       text: { type: "string" },
       why: { type: "string" },
       kind: { type: "string", enum: KINDS },
-      backed_by: { type: "string", description: "A project file that now enforces this rule (after propose_check was applied), e.g. .githooks/pre-push. It must exist." },
+      backed_by: { type: "string", description: "A project file that now enforces this rule (after propose_check was applied), e.g. .githooks/pre-push. It must exist. It counts as evidence (and the rule stops being briefed) only once it is installed, still as propose_check generated it, and passes a test." },
       confirm: { type: "boolean", description: "true when the user agrees to keep a rule you learned (one on probation): it can then block." },
       merged: { type: "boolean", description: "true when the user says the until-merged branch was merged but git can't show it (branch gone or never traced): ends the rule. The user approves it." },
       status: { type: "string", enum: ["active", "retired"], description: "active = confirm or reactivate (a stale or expired rule applies again); retired = no longer applies." },
@@ -4504,7 +4639,7 @@ var updateRule = {
     const enf = parseEnforce(args.enforce, root);
     const status = args.status;
     const backedBy = str(args.backed_by, "backed_by") && cleanPaths([str(args.backed_by, "backed_by")], root)[0];
-    if (backedBy && !existsSync13(join16(root, backedBy))) throw new InputError(`${backedBy} does not exist yet: apply the proposed check first, then call update_rule again.`);
+    if (backedBy && !existsSync14(join17(root, backedBy))) throw new InputError(`${backedBy} does not exist yet: apply the proposed check first, then call update_rule again.`);
     if (status !== void 0 && status !== "active" && status !== "retired") throw new InputError("status must be active or retired");
     const anchorsIn = cleanAnchors(strList(args.anchors, "anchors"), root);
     const wasStale = !!readLife(root).stale[id];
@@ -4610,6 +4745,11 @@ var updateRule = {
     if (args.confirm === true && cur?.probation) recordEvidence(root, "user", [{ rule: cur, kind: "confirmed" }], "update_rule confirm");
     if (args.enforce !== void 0) resetViolations(root, id);
     const lines = [`updated ${ruleLine(res.rules.find((r) => r.id === id))}`];
+    if (backedBy) {
+      const back = res.rules.find((r) => r.id === id);
+      verifyBacked(root, [back]);
+      lines.push(`${backedNote(back, readStats(root)[id])}${readStats(root)[id]?.check?.proven ? "" : ". Until the check is installed and tested, the rule is still briefed and enforced by the plugin."}`);
+    }
     if (missing.length) lines.push(`Not found, so not recorded: ${missing.join(", ")}.`);
     if (wasStale && !cleared) lines.push("Still flagged stale: none of the new paths exist. Give paths that exist, or status active to keep the rule as it is.");
     const clash = textIn ? conflictsSection(root, id, textIn, res.rules.find((r) => r.id === id)?.why, res.rules.filter((r) => r.id !== id)) : "";
@@ -4625,6 +4765,7 @@ function checkable(root, stored) {
   return [...stored.filter((r) => r.status === "active"), ...mdRules(root, stored)].filter((r) => !r.backedBy && (violationCount(stats[r.id]) >= 2 || r.enforce?.mode === "block") && usable(proposals(root, r)).length).map((r) => r.id);
 }
 function scorecard(root, stored) {
+  verifyBacked(root, stored);
   const stats = readStats(root);
   const md = mdRules(root, stored);
   const rows = [...stored.filter((r) => r.status === "active"), ...md].map((r) => ({ r, x: stats[r.id], breaks: violationCount(stats[r.id]), kept: (stats[r.id]?.alternative ?? 0) + (stats[r.id]?.confirmed ?? 0), any: ["reminded", "denied", "alternative", "confirmed"].reduce((n, k) => n + (stats[r.id]?.[k] ?? 0), 0), shown: stats[r.id]?.surfaced ?? 0 }));
@@ -4634,7 +4775,7 @@ function scorecard(root, stored) {
     const age = Math.floor((Date.now() - Date.parse(r.when)) / 864e5);
     const hint2 = breaks >= 2 && !r.backedBy && usable(proposals(root, r)).length ? ` \u2192 check it? broken ${breaks}\xD7: propose_check rule_id ${r.id}` : shown >= 10 && !any && !breaks && matchOf(r) ? ` \u2192 retire? shown ${shown}\xD7, no sign it helped, never broken: /forget ${r.id}` : !shown && !breaks && age >= RETIRE_AFTER_DAYS && (r.scope.paths?.length || r.scope.commands?.length) ? ` \u2192 retire? never shown in ${age} days: /forget ${r.id}` : r.probation ? ` \u2192 confirm? learned, not confirmed: update_rule id ${r.id} confirm true` : "";
     const from = r.id.startsWith("md_") ? /written in (\S+:\d+)/.exec(r.why ?? "")?.[1] : void 0;
-    return `${r.id}  shown ${shown} \xB7 reminded ${x?.reminded ?? 0} \xB7 denied ${x?.denied ?? 0} \xB7 alternative ${x?.alternative ?? 0} \xB7 confirmed ${x?.confirmed ?? 0} \xB7 broken ${breaks} \xB7 ${r.enforce?.mode === "block" ? "block" : "remind"} \xB7 last ${day(x?.lastSurfaced)}  ${r.text}${from ? ` (${from})` : ""}${r.backedBy ? ` \u2714 ${r.backedBy}` : ""}${hint2}`;
+    return `${r.id}  shown ${shown} \xB7 reminded ${x?.reminded ?? 0} \xB7 denied ${x?.denied ?? 0} \xB7 alternative ${x?.alternative ?? 0} \xB7 confirmed ${x?.confirmed ?? 0} \xB7 broken ${breaks} \xB7 ${r.enforce?.mode === "block" ? "block" : "remind"} \xB7 last ${day(x?.lastSurfaced)}  ${r.text}${from ? ` (${from})` : ""}${r.backedBy ? ` ${backedNote(r, x)}` : ""}${hint2}`;
   });
   const sum = (f) => rows.reduce((n, v) => n + f(v), 0);
   const blocking = rows.filter((v) => v.r.enforce?.mode === "block").length;
@@ -4680,10 +4821,11 @@ var listRules = {
       });
     }
     if (rules.length === 0) return text2(store.rules.length || path || query ? "No matching rules." : "No rules remembered for this project yet.");
+    verifyBacked(root, rules);
     const stats = readStats(root);
     const lines = rules.map((r) => {
       const n = violationCount(stats[r.id]);
-      const meta = [r.probation ? "\u{1F331} learned, unconfirmed" : "", r.enforce?.mode === "block" ? "\u26D4 block" : "", notEnforceable(r.enforce?.match?.tools).length ? `not enforceable: ${notEnforceable(r.enforce?.match?.tools).join(", ")}` : "", n ? `\u26A0 broken ${n}\xD7` : "", unsafeNote(r), `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
+      const meta = [r.backedBy ? backedNote(r, stats[r.id]) : "", r.probation ? "\u{1F331} learned, unconfirmed" : "", r.enforce?.mode === "block" ? "\u26D4 block" : "", notEnforceable(r.enforce?.match?.tools).length ? `not enforceable: ${notEnforceable(r.enforce?.match?.tools).join(", ")}` : "", n ? `\u26A0 broken ${n}\xD7` : "", unsafeNote(r), `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
       return `- [${r.id}] ${r.text}${r.why ? ` (why: ${r.why})` : ""} \u2014 ${meta.join(" \xB7 ")}`;
     });
     return text2(lines.join("\n"));
@@ -4753,6 +4895,8 @@ var proposeCheck = {
       if (p.run) lines.push(`   Then ask the user to run (do not run it yourself): ${p.run}`);
     });
     const files = usable(ps).map((p) => p.file);
+    const first = usable(ps)[0];
+    if (first?.proof !== void 0) updateStats(root, (st) => void ((st[id] ??= { surfaced: 0 }).check = { file: first.file, hash: sha(first.proof) }));
     if (files.length) lines.push(`After it is applied: update_rule id ${id} backed_by "${files[0]}". Then tell the user in one line what the check does.`);
     return text2(lines.join("\n"));
   }

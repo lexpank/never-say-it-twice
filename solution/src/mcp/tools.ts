@@ -23,6 +23,7 @@ import { mdRules } from "../enforce/mdrules.ts";
 import { isLive } from "../recall/select.ts";
 import { injectedStats, MAX_SESSION_CHARS } from "../state/session.ts";
 import { recordEvidence } from "../enforce/saves.ts";
+import { backedNote, sha, verifyBacked } from "../enforce/proof.ts";
 import { readStats, updateStats, violationCount } from "../state/stats.ts";
 import { conflictsSection, curate as curateReport, RETIRE_AFTER_DAYS } from "../curate/report.ts";
 
@@ -407,7 +408,7 @@ const updateRule: Tool = {
       text: { type: "string" },
       why: { type: "string" },
       kind: { type: "string", enum: KINDS },
-      backed_by: { type: "string", description: "A project file that now enforces this rule (after propose_check was applied), e.g. .githooks/pre-push. It must exist." },
+      backed_by: { type: "string", description: "A project file that now enforces this rule (after propose_check was applied), e.g. .githooks/pre-push. It must exist. It counts as evidence (and the rule stops being briefed) only once it is installed, still as propose_check generated it, and passes a test." },
       confirm: { type: "boolean", description: "true when the user agrees to keep a rule you learned (one on probation): it can then block." },
       merged: { type: "boolean", description: "true when the user says the until-merged branch was merged but git can't show it (branch gone or never traced): ends the rule. The user approves it." },
       status: { type: "string", enum: ["active", "retired"], description: "active = confirm or reactivate (a stale or expired rule applies again); retired = no longer applies." },
@@ -549,6 +550,11 @@ const updateRule: Tool = {
     if (args.confirm === true && cur?.probation) recordEvidence(root, "user", [{ rule: cur, kind: "confirmed" }], "update_rule confirm"); // the user's say-so (approval-gated), counted as such
     if (args.enforce !== undefined) resetViolations(root, id);
     const lines = [`updated ${ruleLine(res.rules.find((r) => r.id === id)!)}`];
+    if (backedBy) {
+      const back = res.rules.find((r) => r.id === id)!;
+      verifyBacked(root, [back]);
+      lines.push(`${backedNote(back, readStats(root)[id])}${readStats(root)[id]?.check?.proven ? "" : ". Until the check is installed and tested, the rule is still briefed and enforced by the plugin."}`);
+    }
     if (missing.length) lines.push(`Not found, so not recorded: ${missing.join(", ")}.`);
     if (wasStale && !cleared) lines.push("Still flagged stale: none of the new paths exist. Give paths that exist, or status active to keep the rule as it is.");
     const clash = textIn ? conflictsSection(root, id, textIn, res.rules.find((r) => r.id === id)?.why, res.rules.filter((r) => r.id !== id)) : "";
@@ -571,6 +577,7 @@ function checkable(root: string, stored: Rule[]): string[] {
 
 /** One line per rule that has a record: shown, saves, breaks, mode, last shown; worst first; with the next step where there is one. */
 export function scorecard(root: string, stored: Rule[]): string {
+  verifyBacked(root, stored);
   const stats = readStats(root);
   const md = mdRules(root, stored); // CLAUDE.md rules are watched from the start, so they score from the start
   const rows = [...stored.filter((r) => r.status === "active"), ...md].map((r) => ({ r, x: stats[r.id], breaks: violationCount(stats[r.id]), kept: (stats[r.id]?.alternative ?? 0) + (stats[r.id]?.confirmed ?? 0), any: ["reminded", "denied", "alternative", "confirmed"].reduce((n, k) => n + ((stats[r.id] as Record<string, number> | undefined)?.[k] ?? 0), 0), shown: stats[r.id]?.surfaced ?? 0 }));
@@ -585,7 +592,7 @@ export function scorecard(root: string, stored: Rule[]): string {
       : r.probation ? ` → confirm? learned, not confirmed: update_rule id ${r.id} confirm true`
       : "";
     const from = r.id.startsWith("md_") ? /written in (\S+:\d+)/.exec(r.why ?? "")?.[1] : undefined;
-    return `${r.id}  shown ${shown} · reminded ${x?.reminded ?? 0} · denied ${x?.denied ?? 0} · alternative ${x?.alternative ?? 0} · confirmed ${x?.confirmed ?? 0} · broken ${breaks} · ${r.enforce?.mode === "block" ? "block" : "remind"} · last ${day(x?.lastSurfaced)}  ${r.text}${from ? ` (${from})` : ""}${r.backedBy ? ` ✔ ${r.backedBy}` : ""}${hint}`;
+    return `${r.id}  shown ${shown} · reminded ${x?.reminded ?? 0} · denied ${x?.denied ?? 0} · alternative ${x?.alternative ?? 0} · confirmed ${x?.confirmed ?? 0} · broken ${breaks} · ${r.enforce?.mode === "block" ? "block" : "remind"} · last ${day(x?.lastSurfaced)}  ${r.text}${from ? ` (${from})` : ""}${r.backedBy ? ` ${backedNote(r, x)}` : ""}${hint}`;
   });
   const sum = (f: (v: (typeof rows)[number]) => number) => rows.reduce((n, v) => n + f(v), 0);
   const blocking = rows.filter((v) => v.r.enforce?.mode === "block").length;
@@ -634,10 +641,11 @@ const listRules: Tool = {
       });
     }
     if (rules.length === 0) return text(store.rules.length || path || query ? "No matching rules." : "No rules remembered for this project yet.");
+    verifyBacked(root, rules);
     const stats = readStats(root);
     const lines = rules.map((r) => {
       const n = violationCount(stats[r.id]);
-      const meta = [r.probation ? "🌱 learned, unconfirmed" : "", r.enforce?.mode === "block" ? "⛔ block" : "", notEnforceable(r.enforce?.match?.tools).length ? `not enforceable: ${notEnforceable(r.enforce?.match?.tools).join(", ")}` : "", n ? `⚠ broken ${n}×` : "", unsafeNote(r), `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
+      const meta = [r.backedBy ? backedNote(r, stats[r.id]) : "", r.probation ? "🌱 learned, unconfirmed" : "", r.enforce?.mode === "block" ? "⛔ block" : "", notEnforceable(r.enforce?.match?.tools).length ? `not enforceable: ${notEnforceable(r.enforce?.match?.tools).join(", ")}` : "", n ? `⚠ broken ${n}×` : "", unsafeNote(r), `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
       return `- [${r.id}] ${r.text}${r.why ? ` (why: ${r.why})` : ""} — ${meta.join(" · ")}`;
     });
     return text(lines.join("\n"));
@@ -709,6 +717,8 @@ const proposeCheck: Tool = {
       if (p.run) lines.push(`   Then ask the user to run (do not run it yourself): ${p.run}`);
     });
     const files = usable(ps).map((p) => p.file);
+    const first = usable(ps)[0];
+    if (first?.proof !== undefined) updateStats(root, (st) => void ((st[id] ??= { surfaced: 0 }).check = { file: first.file, hash: sha(first.proof!) })); // what a later verification compares the installed check with
     if (files.length) lines.push(`After it is applied: update_rule id ${id} backed_by "${files[0]}". Then tell the user in one line what the check does.`);
     return text(lines.join("\n"));
   },

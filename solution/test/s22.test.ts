@@ -128,3 +128,111 @@ test("S22 T3 old stats (a single saves count) are read without crashing and are 
   assert.equal(readStats(s.root).r_o!.alternative, undefined);
   assert.equal((readStats(s.root).r_o as Record<string, unknown>).saves, undefined);
 });
+
+// ---- backed_by counts only when proven ----
+import { chmodSync, existsSync, readFileSync, utimesSync } from "node:fs";
+import { git, tempRepo } from "./helpers/repo.ts";
+import { runHook } from "./helpers/run.ts";
+import { tmpDir } from "./helpers/tmp.ts";
+import { sha, verifyBacked } from "../src/enforce/proof.ts";
+import { updateStats } from "../src/state/stats.ts";
+
+const jsonLines = (t: string) => t.split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l));
+/** A repo with a stored rule that a pre-push hook can back. */
+const pushRepo = () => {
+  const root = tempRepo();
+  add(root, rule({ id: "r_push", text: "Never push directly to main", kind: "constraint", scope: {} }));
+  return root;
+};
+const rule22 = (root: string) => load(root).rules.find((r) => r.id === "r_push")!;
+/** propose_check, then apply its create/edit the way Claude would. */
+const applyCheck = (root: string, id: string) => {
+  const [p] = jsonLines(call("propose_check", { rule_id: id }, root));
+  const file = join(root, p.file);
+  if (p.content !== undefined) {
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, p.content);
+  } else writeFileSync(file, readFileSync(file, "utf8").replace(p.old_string, p.new_string));
+  return p.file as string;
+};
+const brief = (root: string) => runHook("session-start", { session_id: "b1", cwd: root, hook_event_name: "SessionStart", source: "startup" }, root, { CLAUDE_PLUGIN_DATA: tmpDir("nsit-data-") }).json.hookSpecificOutput.additionalContext as string;
+const note = (root: string) => call("list_rules", {}, root).split("\n").find((l) => l.includes("[r_push]"))!;
+
+test("S22 T4 backed_by: a hook that exists but is not installed does not count (still briefed, with the fix named); installed and passing both cases it does", () => {
+  const root = pushRepo();
+  const file = applyCheck(root, "r_push");
+  chmodSync(join(root, file), 0o755);
+  call("update_rule", { id: "r_push", backed_by: file }, root);
+  assert.match(note(root), /backed by \.githooks\/pre-push \(not installed: run git config core\.hooksPath \.githooks\)/);
+  assert.match(brief(root), /Never push directly to main/);
+  git(root, "config", "core.hooksPath", ".githooks");
+  assert.match(note(root), /✔ backed by \.githooks\/pre-push/);
+  assert.doesNotMatch(brief(root), /Never push directly to main/, "the check carries it now");
+  assert.equal(readStats(root).r_push!.check!.proven, true);
+});
+
+test("S22 T4 backed_by: a check that blocks everything, or lets everything through, does not count", () => {
+  for (const body of ["exit 1", "exit 0"]) {
+    const root = pushRepo();
+    mkdirSync(join(root, ".githooks"));
+    const src = `#!/bin/sh\n${body}\n`;
+    writeFileSync(join(root, ".githooks/pre-push"), src);
+    chmodSync(join(root, ".githooks/pre-push"), 0o755);
+    git(root, "config", "core.hooksPath", ".githooks");
+    call("update_rule", { id: "r_push", backed_by: ".githooks/pre-push" }, root);
+    updateStats(root, (st) => void (st.r_push = { surfaced: 0, check: { file: ".githooks/pre-push", hash: sha(src) } })); // as if propose_check had generated this
+    assert.match(note(root), body === "exit 1" ? /failed its test: it stopped an allowed push/ : /failed its test: it let a forbidden push/);
+    assert.match(brief(root), /Never push directly to main/);
+  }
+});
+
+test("S22 T4 backed_by: an edited or foreign file is never run; the verdict is cached by mtimes", () => {
+  const root = pushRepo();
+  const marker = join(tmpDir("nsit-marker-"), "ran");
+  const file = applyCheck(root, "r_push");
+  chmodSync(join(root, file), 0o755);
+  git(root, "config", "core.hooksPath", ".githooks");
+  call("update_rule", { id: "r_push", backed_by: file }, root);
+  writeFileSync(join(root, file), `#!/bin/sh\necho x >> ${marker}\nexit 0\n`); // edited after propose_check
+  assert.match(note(root), /the file differs from what propose_check generated: not run/);
+  assert.equal(existsSync(marker), false, "never executed");
+  // foreign: no record of propose_check at all
+  updateStats(root, (st) => void delete st.r_push!.check);
+  utimesSync(join(root, file), new Date(), new Date(Date.now() + 5000));
+  assert.match(note(root), /not run: propose_check did not generate/);
+  assert.equal(existsSync(marker), false);
+  // cached: a recorded hash that matches runs once (and fails its first case), and again only after the file changes
+  const src = `#!/bin/sh\necho x >> ${marker}\nexit 0\n`;
+  updateStats(root, (st) => void (st.r_push!.check = { file, hash: sha(src) }));
+  verifyBacked(root, [rule22(root)]);
+  verifyBacked(root, [rule22(root)]);
+  assert.equal(readFileSync(marker, "utf8").split("\n").length - 1, 1);
+  utimesSync(join(root, file), new Date(), new Date(Date.now() + 9000));
+  verifyBacked(root, [rule22(root)]);
+  assert.equal(readFileSync(marker, "utf8").split("\n").length - 1, 2);
+});
+
+test("S22 T4 backed_by: a preinstall script and a .gitignore entry count once installed and tested", () => {
+  const root = tempRepo();
+  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "x", private: true, scripts: { test: "node --test" } }, null, 2) + "\n");
+  add(root, rule({ id: "r_pm", text: "Use pnpm, never npm", scope: {}, enforce: { mode: "block", match: { commands: ["\\bnpm\\b"] } } }), rule({ id: "r_env", text: "Never commit .env files", kind: "constraint", scope: {} }));
+  const pkg = applyCheck(root, "r_pm");
+  call("update_rule", { id: "r_pm", backed_by: pkg }, root);
+  assert.match(call("list_rules", {}, root), /✔ backed by package\.json/);
+  const ign = applyCheck(root, "r_env");
+  call("update_rule", { id: "r_env", backed_by: ign }, root);
+  assert.match(call("list_rules", {}, root), /✔ backed by \.gitignore/);
+  // the script removed again: no longer installed
+  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "x", private: true, scripts: {} }));
+  assert.match(call("list_rules", {}, root), /backed by package\.json \(not installed: package\.json has no scripts\.preinstall\)/);
+});
+
+test("S22 T4 backed_by: a force-push check is tested with real commits", () => {
+  const root = tempRepo();
+  add(root, rule({ id: "r_push", text: "Don't force push", kind: "constraint", scope: {} }));
+  const file = applyCheck(root, "r_push");
+  chmodSync(join(root, file), 0o755);
+  git(root, "config", "core.hooksPath", ".githooks");
+  call("update_rule", { id: "r_push", backed_by: file }, root);
+  assert.match(note(root), /✔ backed by/);
+});

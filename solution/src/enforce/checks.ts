@@ -17,20 +17,30 @@ export type Proposal = {
   explain: string;
   /** For the user to run, never run by the plugin. */
   run?: string;
+  /** What the check consists of once applied (the whole hook, the preinstall script, the .gitignore lines): its hash is what a later verification compares (S22). */
+  proof?: string;
 };
 
-const PMS = ["npm", "yarn", "pnpm", "bun"];
+export const PMS = ["npm", "yarn", "pnpm", "bun"];
 const bash = (r: Rule, command: string) => hits(r, { tool: "Bash", command });
 
-function packageManager(root: string, r: Rule): Proposal[] {
+/** The managers a rule forbids and the one it asks for. */
+export function pmChoice(r: Rule): { banned: string[]; use?: string } {
   const banned = PMS.filter((p) => bash(r, `${p} install`));
-  const use = recommended(r.text).find((w) => PMS.includes(w) && !banned.includes(w));
+  return { banned, use: recommended(r.text).find((w) => PMS.includes(w) && !banned.includes(w)) };
+}
+
+/** The preinstall script: "node -e <code>"; the code reads npm's user agent. */
+export const preinstallScript = (use: string, id: string) => `node -e "if(!/^${use}\\//.test(process.env.npm_config_user_agent||'')){console.error('Use ${use} in this project (never-say-it-twice rule ${id})');process.exit(1)}"`;
+
+function packageManager(root: string, r: Rule): Proposal[] {
+  const { banned, use } = pmChoice(r);
   if (!banned.length || !use) return [];
   const file = "package.json";
   const manual = (explain: string): Proposal[] => [{ file, kind: "manual", explain }];
   if (!existsSync(join(root, file))) return manual(`There is no package.json, so there is nowhere to put a preinstall check for ${use}.`);
   const src = readFileSync(join(root, file), "utf8");
-  const script = `node -e "if(!/^${use}\\//.test(process.env.npm_config_user_agent||'')){console.error('Use ${use} in this project (never-say-it-twice rule ${r.id})');process.exit(1)}"`;
+  const script = preinstallScript(use, r.id);
   if (/"preinstall"\s*:/.test(src)) return manual(`package.json already has a preinstall script. Add this check to it by hand: ${script}`);
   let isPrivate = false;
   try {
@@ -44,11 +54,11 @@ function packageManager(root: string, r: Rule): Proposal[] {
   if (!at || src.split(at[0]).length !== 2) return manual(`package.json has no single "scripts" block to extend. Add scripts.preinstall by hand: ${script}`);
   const indent = /\n([ \t]+)"/.exec(src)?.[1] ?? "  ";
   const last = /^\s*\}/.test(src.slice(at.index + at[0].length));
-  return [{ file, kind: "edit", old_string: at[0], new_string: `${at[0]}\n${indent}${indent}"preinstall": ${JSON.stringify(script)}${last ? "" : ","}`, explain: `makes an install with anything but ${use} fail, for people and CI too` }];
+  return [{ file, kind: "edit", old_string: at[0], new_string: `${at[0]}\n${indent}${indent}"preinstall": ${JSON.stringify(script)}${last ? "" : ","}`, explain: `makes an install with anything but ${use} fail, for people and CI too`, proof: script }];
 }
 
 /** What a rule asks of pushes: no push to main, no force push anywhere, or none to main. */
-const pushKinds = (r: Rule) => ({
+export const pushKinds = (r: Rule) => ({
   main: bash(r, "git push origin main") && !bash(r, "git push origin feature-x"),
   forceAny: bash(r, "git push --force origin feature-x"),
   forceMain: !bash(r, "git push --force origin feature-x") && bash(r, "git push --force origin main"),
@@ -92,23 +102,26 @@ function pushHook(root: string, r: Rule, all: Rule[]): Proposal[] {
   const file = ".githooks/pre-push";
   const own = hasOwnHooks(root) ?? (existsSync(join(root, file)) ? `${file}` : undefined);
   if (own) return [{ file, kind: "manual", explain: `This project already has its own git hooks (${own}), so nothing is written over them. Add this check to your pre-push hook by hand (it reads the push list from stdin):\n${body.join("\n")}` }];
-  return [{ file, kind: "create", content, explain: `refuses the push before it leaves the machine${group.length > 1 ? `; one hook for ${group.length} rules (${ids}): set backed_by on each` : ""}`, run: "chmod +x .githooks/pre-push && git config core.hooksPath .githooks" }];
+  return [{ file, kind: "create", content, explain: `refuses the push before it leaves the machine${group.length > 1 ? `; one hook for ${group.length} rules (${ids}): set backed_by on each` : ""}`, proof: content, run: "chmod +x .githooks/pre-push && git config core.hooksPath .githooks" }];
 }
 
 /** Only a rule about committing or staging (not editing) is a job for .gitignore. */
 const commitStyle = (r: Rule) => matchOf(r)?.tools?.length === 0 || (/\b(commit|stage|git add)\b/i.test(r.text) && !/\b(edit|modify|change|touch|write|delete)\b/i.test(r.text));
 
+/** What the .gitignore entry adds. */
+export const ENV_LINES = [".env", ".env.local", ".env.*.local"];
+
 function envIgnore(root: string, r: Rule): Proposal[] {
   if (!commitStyle(r) || !matchOf(r)?.paths?.some((p) => p === ".env" || p.startsWith(".env."))) return [];
-  const add = ".env\n.env.local\n.env.*.local";
+  const add = ENV_LINES.join("\n");
   const file = ".gitignore";
   const explain = "keeps env files (with secrets) out of every commit, for everyone; .env.example stays committable";
   const src = existsSync(join(root, file)) ? readFileSync(join(root, file), "utf8") : undefined;
-  if (src === undefined || !src.trim()) return [{ file, kind: "create", content: add + "\n", explain }];
+  if (src === undefined || !src.trim()) return [{ file, kind: "create", content: add + "\n", explain, proof: add }];
   if (src.split("\n").some((l) => /^\/?\.env\*?$/.test(l.trim()))) return [{ file, kind: "manual", explain: ".gitignore already ignores .env: nothing to add." }];
   const last = src.trimEnd().split("\n").pop()!;
   if (src.split(last).length !== 2) return [{ file, kind: "manual", explain: `Add these lines to the end of .gitignore:\n${add}` }]; // the last line is not unique, so an Edit could not find it
-  return [{ file, kind: "edit", old_string: last, new_string: `${last}\n${add}`, explain }];
+  return [{ file, kind: "edit", old_string: last, new_string: `${last}\n${add}`, explain, proof: add }];
 }
 
 /** What could back this rule: zero or more proposals. */

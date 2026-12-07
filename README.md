@@ -77,7 +77,7 @@ Commands: `/remember <rule>`, `/forget <id or words>`, `/rules [score | filter]`
 | `.claude/memory/RULES.md` | Yes, for reviews | A readable copy of `rules.json`, regenerated on every change (and at session start if it is missing): active rules grouped by where they apply, plus the last 10 ended. No counters, so a diff shows only changed rules. |
 | `.claude/memory/.gitignore` | Yes | Written by the plugin; ignores `log.jsonl`, `state/`, `*.lock`, `*.tmp`. |
 | `.claude/memory/failures.json` | Only with `share_failures` | Scrubbed failed commands and error lines. Otherwise this log is `state/failures.json`, ignored. |
-| `.claude/memory/state/` | No | `stats.json` (times surfaced, violations, saves), `lifecycle.json` (stale overlay and last-seen branch tips, per checkout), `failures.json`, `curate.json` (CLAUDE.md scan cache, hint and retire-candidate clock). |
+| `.claude/memory/state/` | No | `stats.json` (times surfaced, violations, the evidence counters and what `propose_check` generated), `lifecycle.json` (stale overlay and last-seen branch tips, per checkout), `failures.json`, `curate.json` (CLAUDE.md scan cache, hint and retire-candidate clock). |
 | `.claude/memory/log.jsonl` | No | Append-only audit of captures, surfacing, expiry, blocks. Written only if `.claude/memory/` already exists. |
 | Plugin data dir (`$CLAUDE_PLUGIN_DATA/sessions/`) | No, outside the project | Per-session state: what was shown, pending violations, one-time passes. Dropped after 14 days. Falls back to `state/sessions/` if the variable is unset. Also holds the cached node path. |
 | `CLAUDE.md` | By you | Never written by the plugin. Claude edits it with its own `Edit` tool; you approve each change. |
@@ -104,19 +104,20 @@ Example rule:
 
 ## Does it work? Saves and the scorecard
 
-A **save** is a moment a rule demonstrably steered Claude, counted at most once per rule per turn:
-- Claude used the tool the rule recommends (`pnpm install` under "Use pnpm, never npm");
-- a block turned Claude away and its next call avoided the rule;
-- Claude was reminded of a folder rule while reading and then left the folder alone (recorded for the scorecard only: no 🛡 line, and it does not confirm a learned rule).
+Evidence that a rule works is kept in separate counters, never one "saves" number:
+- **reminded**: the rule was shown and Claude then used the recommended program, or left a folder alone after reading it. Not proof (Claude may have done it anyway): no 🛡 line, and it never confirms a learned rule;
+- **denied**: a block happened;
+- **alternative**: after a deny (or after a learned lesson's command failed) Claude did the same kind of task another way. Verified: same session, same agent, within 5 tool calls, same tool family and the same intent (`install`, `test`, `build`, `push`...; for edits the same file), and the new call does not hit the rule. It is linked to the deny or failure it answers; an unrelated successful call is nothing;
+- **confirmed**: you confirmed the rule, with `update_rule confirm` (asks you first) or by answering a reminder that was just shown with a short "yes, always do that" (it must be the only rule shown or the one your words refer to; hedges, "go ahead" and ambiguous replies count for nothing).
 
-You see `🛡 rule kept: use pnpm, never npm (used the recommended tool)` the first time per rule per session, and `🛡 last session: 3 saves, 1 break` when a session starts.
+Only alternative and confirmed count as "rule kept": `🛡 rule kept: use pnpm, not npm (took the allowed way after a block or failure)` the first time per rule per session, and `🛡 last session: 3 rules kept, 1 break` when a session starts.
 
-`/rules score` (counts for this project only, even though projects share the plugin's data folder) lists every rule with how often it was shown, saved and broken, worst first, and says what to do about it:
+`/rules score` (counts for this project only, even though projects share the plugin's data folder) lists every rule with how often it was shown, reminded, denied, alternative, confirmed and broken, worst first, and says what to do about it:
 
 ```
-r_ab12cd34  shown 14 · saves 6 · broken 2 · block · last 2026-12-05  Use pnpm, never npm ✔ package.json
-r_cd34ef56  shown 12 · saves 0 · broken 0 · remind · last 2026-12-03  Run lint before commit → retire? shown 12×, never saved or broken: /forget r_cd34ef56
-Totals: 26 shown, 6 saves, 2 breaks, 1 blocking
+r_ab12cd34  shown 14 · reminded 3 · denied 2 · alternative 2 · confirmed 0 · broken 2 · block · last 2026-12-05  Use pnpm, never npm ✔ backed by package.json
+r_cd34ef56  shown 12 · reminded 0 · denied 0 · alternative 0 · confirmed 0 · broken 0 · remind · last 2026-12-03  Run lint before commit → retire? shown 12×, no sign it helped, never broken: /forget r_cd34ef56
+Totals: 26 shown, 3 reminded, 2 denied, 2 alternative, 0 confirmed, 2 breaks, 1 blocking
 Context used: this session ~1.2K (9 messages added) · avg ~1.4K/session (cap 6.0K)
 ```
 
@@ -132,11 +133,11 @@ A rule only Claude follows is weak. For four kinds of rule the plugin can propos
 | no push to main, no force push | one `.githooks/pre-push` for all your push rules (you run `git config core.hooksPath .githooks` once per clone) |
 | never commit `.env` | `.env`, `.env.local`, `.env.*.local` in `.gitignore` (`.env.example` stays committable) |
 
-Existing files are never overwritten: if you already have a pre-push hook, husky or a `core.hooksPath`, the plugin only shows the lines to add by hand. Ask for a check with `propose_check`; a blocking rule offers it once per session, and `/tidy` lists the rules a check fits. Afterwards Claude records `backed_by`; the rule is then no longer repeated in the briefing, but still reminds and blocks at action time.
+Existing files are never overwritten: if you already have a pre-push hook, husky or a `core.hooksPath`, the plugin only shows the lines to add by hand. Ask for a check with `propose_check`; a blocking rule offers it once per session, and `/tidy` lists the rules a check fits. Afterwards Claude records `backed_by`. That counts only when the check is **installed** (the hooks folder is set and the hook executable; the `preinstall` script is in `package.json`; the `.gitignore` lines are there and `git check-ignore` agrees), **unchanged** (the file still hashes to what `propose_check` generated: an edited or foreign file is never run) and **tested** on a case it must refuse and one it must allow (the hook is run with a forbidden and an allowed push on stdin, no shell, in the project folder, with a 1 s timeout per step; the install script with the forbidden and the allowed package manager). Re-checked at session start (at most 2 s in total, skipped while the files involved are unchanged) and by `list_rules`. Only then is the rule left out of the briefing (it still reminds and blocks at action time either way). Until then it is briefed as before and `list_rules` says why, e.g. `backed by .githooks/pre-push (not installed: run git config core.hooksPath .githooks)`. The test of a force-push hook writes one unreferenced commit object into `.git` (git removes it with its normal cleanup).
 
 ## Learned rules
 
-A rule Claude inferred (not one you stated) starts on probation: it reminds, and breaks are counted, but it never blocks (even if it was saved as blocking, until you confirm it), and it is briefed as `(learned)`. It becomes a normal rule when you confirm it ("yes, keep that"), when you state it yourself, or after 2 saves. After 30 days with no show, save or break it is retired (`🍂 retired 1 unused learned rule`). Rules that existed before are not affected.
+A rule Claude inferred (not one you stated) starts on probation: it reminds, and breaks are counted, but it never blocks (even if it was saved as blocking, until you confirm it), and it is briefed as `(learned)`. It becomes a normal rule when you confirm it (`update_rule confirm`, or "yes, always do that" right after its reminder), when you state it yourself, or, for a lesson ("`X` fails, use `Y`"), when `Y` has worked twice after `X` failed, each time a verified alternative to a different failure. Reminders and unrelated successes never lift it. After 30 days with no show, evidence or break it is retired (`🍂 retired 1 unused learned rule`). Rules that existed before are not affected.
 
 ## Cost
 

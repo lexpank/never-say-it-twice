@@ -6,6 +6,7 @@ import { load, writeLife } from "../store/store.ts";
 import { persist } from "../store/persist.ts";
 import { memoryPaths } from "../store/paths.ts";
 import { readLife } from "../store/lifestate.ts";
+import { verifyBacked } from "../enforce/proof.ts";
 import { isBriefed, isLive, ranked } from "../recall/select.ts";
 import { readStats, violationCount } from "../state/stats.ts";
 import type { Rule } from "../store/schema.ts";
@@ -52,6 +53,11 @@ export const sessionStart: Handler = (payload, root) => {
       if (n) faded = `🍂 retired ${n} unused learned rule${n === 1 ? "" : "s"} (they never came up in ${PROBATION_DAYS} days)`;
     } catch {
       /* decays next time */
+    }
+    try {
+      verifyBacked(root, load(root).rules); // a check counts only when installed, unchanged and passing both cases (cached by mtimes, bounded)
+    } catch {
+      /* unproven: the rule stays briefed */
     }
     try {
       prune(root);
@@ -119,8 +125,9 @@ export const sessionStart: Handler = (payload, root) => {
   // a resumed session keeps what it was already told: only the rest (what did not fit before) is briefed now
   const seen = payload.source === "resume" ? surfacedIn(readSession(root, payload.session_id ?? "unknown"), agentKey(payload.agent_id), "talk") : new Set<string>();
   const stats = readStats(root);
-  const pool = ranked(live.filter((r) => isBriefed(r) && !dup.has(r.id) && !seen.has(r.id)).map((rule) => ({ rule, how: "topic" as const })), (id) => violationCount(stats[id]), (id) => stats[id]?.surfaced ?? 0).map((m) => m.rule);
-  const scoped = live.filter((r) => !isBriefed(r)).length;
+  const briefed = (r: Rule) => isBriefed(r, stats[r.id]?.check?.proven === true && stats[r.id]?.check?.file === r.backedBy);
+  const pool = ranked(live.filter((r) => briefed(r) && !dup.has(r.id) && !seen.has(r.id)).map((rule) => ({ rule, how: "topic" as const })), (id) => violationCount(stats[id]), (id) => stats[id]?.surfaced ?? 0).map((m) => m.rule);
+  const scoped = live.filter((r) => !briefed(r)).length;
   const head = `Project memory (never-say-it-twice). To keep a new lasting rule: ${tool("remember")}.`;
   const tail: string[] = [];
   if (scoped > 0) tail.push(`${scoped} more rule${scoped === 1 ? " applies" : "s apply"} to specific folders; ${scoped === 1 ? "it" : "they"} will be shown when those files are touched.`);
