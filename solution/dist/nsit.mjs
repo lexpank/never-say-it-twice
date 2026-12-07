@@ -99,55 +99,93 @@ var HARMLESS_ENV = /^(?:true|false|yes|no|on|off|null|none|development|productio
 var SECRET_ENV_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIALS?|AUTH)(?:_|$)/i;
 var NOT_SECRET_ENV_NAME = /^(?:PWD|OLDPWD|SSH_AUTH_SOCK|XAUTHORITY|GPG_AGENT_INFO|KEYTIMEOUT|.*_PATH|.*_DIR|.*_FILE)$/i;
 function usefulValue(v) {
-  return v.length >= 8 && !HARMLESS_ENV.test(v) && !/^\d+$/.test(v) && !/^[~.]?\.?\/[\w./-]*$/.test(v) && !v.includes(MARK);
+  return v.length >= 4 && !HARMLESS_ENV.test(v) && !MARK.includes(v) && !v.includes(MARK);
 }
-function envFiles(projectRoot2) {
+var ENV_FILE = /^(?:\.env(?:\..+)?|\.envrc)$/;
+var SAMPLE_ENV = /\.(?:example|sample|template|dist)$/;
+var SKIP_DIRS = /* @__PURE__ */ new Set([".git", "node_modules", "vendor", "dist", "build", ".venv", "target"]);
+var MAX_DEPTH = 6;
+var MAX_DIRS = 3e3;
+function walkEnv(projectRoot2) {
   const out = [];
-  const scan2 = (dir, depth) => {
-    let names;
-    try {
-      names = readdirSync(dir);
-    } catch {
-      return;
-    }
-    for (const name of names) {
-      if (/^\.env(?:\..+)?$/.test(name)) {
-        if (!/\.(?:example|sample|template|dist)$/.test(name)) out.push(join(dir, name));
-      } else if (depth === 0 && !name.startsWith(".") && name !== "node_modules" && name !== "vendor") {
-        try {
-          if (statSync(join(dir, name)).isDirectory()) scan2(join(dir, name), 1);
-        } catch {
-        }
-      }
-    }
-  };
-  scan2(projectRoot2, 0);
-  return out;
-}
-function readEnvValues(projectRoot2, env = process.env) {
-  const values = /* @__PURE__ */ new Set();
-  for (const [name, v] of Object.entries(env)) {
-    if (v && SECRET_ENV_NAME.test(name) && !NOT_SECRET_ENV_NAME.test(name) && usefulValue(v)) values.add(v);
-  }
-  if (projectRoot2) {
-    for (const file3 of envFiles(projectRoot2)) {
-      let body;
+  let queue = [projectRoot2];
+  let dirs = 0;
+  for (let depth = 0; depth <= MAX_DEPTH && queue.length; depth++) {
+    const next = [];
+    for (const dir of queue) {
+      if (dirs++ >= MAX_DIRS) return out;
+      let entries;
       try {
-        body = readFileSync(file3, "utf8");
+        entries = readdirSync(dir, { withFileTypes: true });
       } catch {
         continue;
       }
-      for (const line of body.split(/\r?\n/)) {
-        const m2 = /^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*=\s*(.*)$/.exec(line);
-        if (!m2) continue;
-        let v = (m2[1] ?? "").trim();
-        if (v.startsWith('"') && v.endsWith('"') || v.startsWith("'") && v.endsWith("'")) v = v.slice(1, -1);
-        else v = v.replace(/\s+#.*$/, "");
-        if (usefulValue(v)) values.add(v);
+      for (const e of entries) {
+        if (e.isDirectory()) {
+          if (!SKIP_DIRS.has(e.name)) next.push(join(dir, e.name));
+        } else if (ENV_FILE.test(e.name) && !SAMPLE_ENV.test(e.name)) out.push(join(dir, e.name));
+      }
+    }
+    queue = next;
+  }
+  return out;
+}
+var keepWalk = false;
+var walks = /* @__PURE__ */ new Map();
+function envFiles(projectRoot2) {
+  const hit = walks.get(projectRoot2);
+  if (keepWalk && hit && Date.now() - hit.at < 3e4) return hit.files;
+  const files = walkEnv(projectRoot2);
+  if (keepWalk) walks.set(projectRoot2, { at: Date.now(), files });
+  return files;
+}
+function parseDotenv(body) {
+  const out = [];
+  const lines = body.split(/\r?\n/);
+  for (let n = 0; n < lines.length; n++) {
+    const m2 = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*[=:]\s*/.exec(lines[n] ?? "");
+    if (!m2) continue;
+    const rest = (lines[n] ?? "").slice(m2[0].length);
+    const q2 = rest[0];
+    if (q2 === '"' || q2 === "'" || q2 === "`") {
+      let buf = rest.slice(1);
+      let end = closeAt(buf, q2);
+      while (end < 0 && n + 1 < lines.length) {
+        buf += "\n" + lines[++n];
+        end = closeAt(buf, q2);
+      }
+      const raw = end < 0 ? buf : buf.slice(0, end);
+      out.push({ name: m2[1], value: raw });
+      if (q2 === '"') out.push({ name: m2[1], value: raw.replace(/\\(["\\n])/g, (_, c) => c === "n" ? "\n" : c) });
+    } else {
+      out.push({ name: m2[1], value: rest.replace(/\s+#.*$/, "").trim() });
+    }
+  }
+  return out;
+}
+function closeAt(s, q2) {
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === "\\" && q2 === '"') i++;
+    else if (s[i] === q2) return i;
+  }
+  return -1;
+}
+function readEnv(projectRoot2, env) {
+  const found = /* @__PURE__ */ new Map();
+  const add = (name, v) => {
+    if (usefulValue(v) && !found.has(v)) found.set(v, name);
+    for (const line of v.split("\n")) if (line !== v && usefulValue(line.trim()) && !found.has(line.trim())) found.set(line.trim(), name);
+  };
+  for (const [name, v] of Object.entries(env)) if (v && SECRET_ENV_NAME.test(name) && !NOT_SECRET_ENV_NAME.test(name)) add(name, v);
+  if (projectRoot2) {
+    for (const file3 of envFiles(projectRoot2)) {
+      try {
+        for (const { name, value } of parseDotenv(readFileSync(file3, "utf8"))) add(name, value);
+      } catch {
       }
     }
   }
-  return [...values].sort((a, b) => b.length - a.length);
+  return found;
 }
 var cache = /* @__PURE__ */ new Map();
 function contextFor(projectRoot2) {
@@ -162,17 +200,23 @@ function contextFor(projectRoot2) {
   const key = projectRoot2 ?? "";
   const hit = cache.get(key);
   if (hit && hit.stamp === stamp) return hit.ctx;
-  const ctx = { envValues: readEnvValues(projectRoot2) };
+  const found = readEnv(projectRoot2, process.env);
+  const ctx = { envValues: [...found.keys()].sort((a, b) => b.length - a.length), envNames: Object.fromEntries(found) };
   cache.set(key, { stamp, ctx });
   return ctx;
+}
+var escapeRe = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function knownRe(v) {
+  return v.length < 8 ? new RegExp(`(?<![A-Za-z0-9])${escapeRe(v)}(?![A-Za-z0-9])`, "g") : new RegExp(escapeRe(v), "g");
 }
 function scrub(input, ctx = { envValues: [] }) {
   const redactions = [];
   let text3 = input;
   const hit = (kind) => redactions.push({ kind });
   for (const v of ctx.envValues) {
-    if (text3.includes(v)) {
-      text3 = text3.split(v).join(MARK);
+    const re = knownRe(v);
+    if (re.test(text3)) {
+      text3 = text3.replace(re, MARK);
       hit("known secret value");
     }
   }
@@ -797,7 +841,7 @@ var plugin_default = {
 };
 
 // src/curate/claudemd.ts
-var SKIP_DIRS = /* @__PURE__ */ new Set(["node_modules", "dist", "build", "out", "vendor", "coverage", "target", "venv", "__pycache__"]);
+var SKIP_DIRS2 = /* @__PURE__ */ new Set(["node_modules", "dist", "build", "out", "vendor", "coverage", "target", "venv", "__pycache__"]);
 var MAX_FILES = 40;
 var MAX_LINES = 400;
 var isInstructionFile = (rel) => /(^|\/)CLAUDE\.md$/.test(rel) || /^\.claude\/rules\/.+\.md$/.test(rel);
@@ -822,7 +866,7 @@ function findFiles(root) {
     for (const e of ents) {
       const r = rel ? `${rel}/${e.name}` : e.name;
       if (e.name === "CLAUDE.md" && (e.isFile() || e.isSymbolicLink() && isFile(join5(root, r)))) out.push(r);
-      else if (e.isDirectory() && depth < 3 && !e.name.startsWith(".") && !SKIP_DIRS.has(e.name)) walk2(r, depth + 1);
+      else if (e.isDirectory() && depth < 3 && !e.name.startsWith(".") && !SKIP_DIRS2.has(e.name)) walk2(r, depth + 1);
     }
   };
   walk2("", 0);

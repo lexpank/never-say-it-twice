@@ -11,6 +11,8 @@ export type ScrubResult = { text: string; redactions: Redaction[] };
 export type ScrubContext = {
   /** Literal values known to be secret: from the project's .env files and secret-named environment variables. */
   envValues: string[];
+  /** value -> variable name, so a refusal can name the variable. */
+  envNames?: Record<string, string>;
   /** Turn the high-entropy detector off (tests use this to check the other detectors alone). */
   noEntropy?: boolean;
 };
@@ -131,69 +133,122 @@ function secretRun(run: string, before: string): boolean {
   return entropy(run) > 4.0 || (KEY_CONTEXT.test(before) && entropy(run) > 3.5);
 }
 
-// 3. Literal values: the project's .env files (also one folder down) and secret-named environment variables.
+// 3. Literal values: every value in the project's .env files (any depth, see walkEnv) and secret-named environment variables.
 const HARMLESS_ENV =
   /^(?:true|false|yes|no|on|off|null|none|development|production|staging|test|debug|info|warn|error|localhost|127\.0\.0\.1|0\.0\.0\.0)$/i;
 const SECRET_ENV_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIALS?|AUTH)(?:_|$)/i;
 const NOT_SECRET_ENV_NAME = /^(?:PWD|OLDPWD|SSH_AUTH_SOCK|XAUTHORITY|GPG_AGENT_INFO|KEYTIMEOUT|.*_PATH|.*_DIR|.*_FILE)$/i;
 
+// 4+ chars, digits included; only config words are exempt. MARK's own words are too, or re-scrubbing would nest marks.
 function usefulValue(v: string): boolean {
-  return v.length >= 8 && !HARMLESS_ENV.test(v) && !/^\d+$/.test(v) && !/^[~.]?\.?\/[\w./-]*$/.test(v) && !v.includes(MARK);
+  return v.length >= 4 && !HARMLESS_ENV.test(v) && !MARK.includes(v) && !v.includes(MARK);
 }
 
-function envFiles(projectRoot: string): string[] {
+const ENV_FILE = /^(?:\.env(?:\..+)?|\.envrc)$/;
+const SAMPLE_ENV = /\.(?:example|sample|template|dist)$/;
+const SKIP_DIRS = new Set([".git", "node_modules", "vendor", "dist", "build", ".venv", "target"]);
+const MAX_DEPTH = 6;
+const MAX_DIRS = 3000;
+
+/** Bounded breadth-first walk for .env, .env.* and .envrc files. Follows no symlinks (Dirent says "symlink", not "directory"). */
+export function walkEnv(projectRoot: string): string[] {
   const out: string[] = [];
-  const scan = (dir: string, depth: number) => {
-    let names: string[];
-    try {
-      names = readdirSync(dir);
-    } catch {
-      return;
-    }
-    for (const name of names) {
-      if (/^\.env(?:\..+)?$/.test(name)) {
-        if (!/\.(?:example|sample|template|dist)$/.test(name)) out.push(join(dir, name));
-      } else if (depth === 0 && !name.startsWith(".") && name !== "node_modules" && name !== "vendor") {
-        try {
-          if (statSync(join(dir, name)).isDirectory()) scan(join(dir, name), 1);
-        } catch {
-          /* unreadable */
-        }
-      }
-    }
-  };
-  scan(projectRoot, 0);
-  return out;
-}
-
-export function readEnvValues(projectRoot: string | undefined, env: NodeJS.ProcessEnv = process.env): string[] {
-  const values = new Set<string>();
-  for (const [name, v] of Object.entries(env)) {
-    if (v && SECRET_ENV_NAME.test(name) && !NOT_SECRET_ENV_NAME.test(name) && usefulValue(v)) values.add(v);
-  }
-  if (projectRoot) {
-    for (const file of envFiles(projectRoot)) {
-      let body: string;
+  let queue: string[] = [projectRoot];
+  let dirs = 0;
+  for (let depth = 0; depth <= MAX_DEPTH && queue.length; depth++) {
+    const next: string[] = [];
+    for (const dir of queue) {
+      if (dirs++ >= MAX_DIRS) return out;
+      let entries;
       try {
-        body = readFileSync(file, "utf8");
+        entries = readdirSync(dir, { withFileTypes: true });
       } catch {
         continue;
       }
-      for (const line of body.split(/\r?\n/)) {
-        const m = /^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*=\s*(.*)$/.exec(line);
-        if (!m) continue;
-        let v = (m[1] ?? "").trim();
-        if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
-        else v = v.replace(/\s+#.*$/, "");
-        if (usefulValue(v)) values.add(v);
+      for (const e of entries) {
+        if (e.isDirectory()) {
+          if (!SKIP_DIRS.has(e.name)) next.push(join(dir, e.name));
+        } else if (ENV_FILE.test(e.name) && !SAMPLE_ENV.test(e.name)) out.push(join(dir, e.name));
+      }
+    }
+    queue = next;
+  }
+  return out;
+}
+
+// The MCP server lives for the whole session, so it keeps the walk for 30 s; a hook is one process per call and walks fresh.
+let keepWalk = false;
+const walks = new Map<string, { at: number; files: string[] }>();
+export function keepEnvWalk(): void {
+  keepWalk = true;
+}
+function envFiles(projectRoot: string): string[] {
+  const hit = walks.get(projectRoot);
+  if (keepWalk && hit && Date.now() - hit.at < 30_000) return hit.files;
+  const files = walkEnv(projectRoot);
+  if (keepWalk) walks.set(projectRoot, { at: Date.now(), files });
+  return files;
+}
+
+/** A dotenv reader: export, KEY=value and KEY: value, '"` quotes, multi-line quoted values, \n escapes in "", inline # after unquoted whitespace. */
+export function parseDotenv(body: string): { name: string; value: string }[] {
+  const out: { name: string; value: string }[] = [];
+  const lines = body.split(/\r?\n/);
+  for (let n = 0; n < lines.length; n++) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*[=:]\s*/.exec(lines[n] ?? "");
+    if (!m) continue;
+    const rest = (lines[n] ?? "").slice(m[0].length);
+    const q = rest[0];
+    if (q === '"' || q === "'" || q === "`") {
+      let buf = rest.slice(1);
+      let end = closeAt(buf, q);
+      while (end < 0 && n + 1 < lines.length) {
+        buf += "\n" + lines[++n];
+        end = closeAt(buf, q);
+      }
+      const raw = end < 0 ? buf : buf.slice(0, end);
+      out.push({ name: m[1]!, value: raw });
+      if (q === '"') out.push({ name: m[1]!, value: raw.replace(/\\(["\\n])/g, (_, c: string) => (c === "n" ? "\n" : c)) });
+    } else {
+      out.push({ name: m[1]!, value: rest.replace(/\s+#.*$/, "").trim() });
+    }
+  }
+  return out;
+}
+function closeAt(s: string, q: string): number {
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === "\\" && q === '"') i++;
+    else if (s[i] === q) return i;
+  }
+  return -1;
+}
+
+/** value -> name of the variable that holds it. */
+function readEnv(projectRoot: string | undefined, env: NodeJS.ProcessEnv): Map<string, string> {
+  const found = new Map<string, string>();
+  const add = (name: string, v: string) => {
+    if (usefulValue(v) && !found.has(v)) found.set(v, name);
+    for (const line of v.split("\n")) if (line !== v && usefulValue(line.trim()) && !found.has(line.trim())) found.set(line.trim(), name);
+  };
+  for (const [name, v] of Object.entries(env)) if (v && SECRET_ENV_NAME.test(name) && !NOT_SECRET_ENV_NAME.test(name)) add(name, v);
+  if (projectRoot) {
+    for (const file of envFiles(projectRoot)) {
+      try {
+        for (const { name, value } of parseDotenv(readFileSync(file, "utf8"))) add(name, value);
+      } catch {
+        /* unreadable */
       }
     }
   }
-  // Longest first, so a value that contains another is removed whole.
-  return [...values].sort((a, b) => b.length - a.length);
+  return found;
 }
 
-// Cached per project, refreshed when any .env file changes (the MCP server lives for the whole session).
+export function readEnvValues(projectRoot: string | undefined, env: NodeJS.ProcessEnv = process.env): string[] {
+  // Longest first, so a value that contains another is removed whole.
+  return [...readEnv(projectRoot, env).keys()].sort((a, b) => b.length - a.length);
+}
+
+// Cached per project, refreshed when any known .env file changes.
 const cache = new Map<string, { stamp: string; ctx: ScrubContext }>();
 export function contextFor(projectRoot: string | undefined): ScrubContext {
   const files = projectRoot ? envFiles(projectRoot) : [];
@@ -209,9 +264,22 @@ export function contextFor(projectRoot: string | undefined): ScrubContext {
   const key = projectRoot ?? "";
   const hit = cache.get(key);
   if (hit && hit.stamp === stamp) return hit.ctx;
-  const ctx = { envValues: readEnvValues(projectRoot) };
+  const found = readEnv(projectRoot, process.env);
+  const ctx: ScrubContext = { envValues: [...found.keys()].sort((a, b) => b.length - a.length), envNames: Object.fromEntries(found) };
   cache.set(key, { stamp, ctx });
   return ctx;
+}
+
+const escapeRe = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Short values match on token boundaries (so a value of 3000 leaves 30001 alone); long ones as plain substrings. */
+function knownRe(v: string): RegExp {
+  return v.length < 8 ? new RegExp(`(?<![A-Za-z0-9])${escapeRe(v)}(?![A-Za-z0-9])`, "g") : new RegExp(escapeRe(v), "g");
+}
+
+/** The name of the variable whose value occurs in the text, if any. The name is safe to say; the value never is. */
+export function containsKnown(text: string, ctx: ScrubContext): string | undefined {
+  for (const v of ctx.envValues) if (knownRe(v).test(text)) return ctx.envNames?.[v] ?? "an environment variable";
+  return undefined;
 }
 
 export function scrub(input: string, ctx: ScrubContext = { envValues: [] }): ScrubResult {
@@ -220,8 +288,9 @@ export function scrub(input: string, ctx: ScrubContext = { envValues: [] }): Scr
   const hit = (kind: string) => redactions.push({ kind });
 
   for (const v of ctx.envValues) {
-    if (text.includes(v)) {
-      text = text.split(v).join(MARK);
+    const re = knownRe(v);
+    if (re.test(text)) {
+      text = text.replace(re, MARK);
       hit("known secret value");
     }
   }

@@ -1,9 +1,9 @@
 import { tmpDir } from "./helpers/tmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { MARK, scrub, scrubDeep, mostlySecret, readEnvValues, wordy } from "../src/secrets/scrub.ts";
+import { MARK, scrub, scrubDeep, mostlySecret, readEnvValues, wordy, parseDotenv, walkEnv, containsKnown } from "../src/secrets/scrub.ts";
 import { fakeSecrets, fakePrivateKey, shapelessSecret, secretForms } from "./helpers/fake-secrets.ts";
 
 const wrappers: [string, (s: string) => string][] = [
@@ -41,7 +41,7 @@ for (const { form, value } of secretForms()) {
 
 test("secret-named environment variables are treated as secrets", () => {
   const v = shapelessSecret();
-  const values = readEnvValues(undefined, { MY_SERVICE_API_KEY: v, GITHUB_TOKEN: "short", SSH_AUTH_SOCK: "/run/user/1000/agent.sock", HOME: "/home/x" });
+  const values = readEnvValues(undefined, { MY_SERVICE_API_KEY: v, GITHUB_TOKEN: "abc", SSH_AUTH_SOCK: "/run/user/1000/agent.sock", HOME: "/home/x" });
   assert.deepEqual(values, [v]);
 });
 
@@ -103,7 +103,7 @@ test("project env values are removed wherever they appear", () => {
   );
   writeFileSync(join(dir, ".env.example"), "EXAMPLE_ONLY=example-value-not-secret\n");
   const values = readEnvValues(dir, {});
-  assert.deepEqual(values, [secret]);
+  assert.deepEqual(values, [secret, "3000"]); // short and numeric values count too (S15 D1)
   const r = scrub(`connect with ${secret} as the password`, { envValues: values });
   assert.equal(r.text, `connect with ${MARK} as the password`);
 });
@@ -154,4 +154,31 @@ test("mostlySecret flags notes that are mostly holes", () => {
 test("wordy tells identifiers from random strings", () => {
   for (const w of ["OldCheckoutV1Component", "checkout-summary-panel-container", "test_user_authentication_flow_v3"]) assert.equal(wordy(w), true, w);
   for (const r of fakeSecrets().filter((f) => f.kind === "random high-entropy")) assert.equal(wordy(r.value), false);
+});
+
+test("dotenv parser: export, colon, quotes, multi-line, escapes, inline comments", () => {
+  const body = ["export A=one1", "B: two2", "C='th ree'", "D=\"fo\\nur\"", "E=\"line1", "line2\"", "F=val # note", "G=a#b", "# H=no", "I=`bt`"].join("\n");
+  const got = parseDotenv(body).map((x) => x.value);
+  for (const v of ["one1", "two2", "th ree", "fo\nur", "line1\nline2", "val", "a#b", "bt"]) assert.ok(got.includes(v), v);
+  assert.ok(!got.includes("no"));
+});
+
+test("walkEnv: deep files and .envrc found; samples, symlinks and skipped folders ignored", () => {
+  const dir = tmpDir("nsit-walk-");
+  for (const d of ["a/b/c", "node_modules/x", "a/b/c/d/e/f/g/h"]) mkdirSync(join(dir, d), { recursive: true });
+  writeFileSync(join(dir, "a/b/c/.env"), "K=1234\n");
+  writeFileSync(join(dir, ".envrc"), "export Z=abcd\n");
+  writeFileSync(join(dir, ".env.example"), "Q=nope\n");
+  writeFileSync(join(dir, "node_modules/x/.env"), "Q=nope\n");
+  writeFileSync(join(dir, "a/b/c/d/e/f/g/h/.env"), "Q=toodeep\n");
+  const files = walkEnv(dir).map((f) => f.slice(dir.length + 1)).sort();
+  assert.deepEqual(files, [".envrc", "a/b/c/.env"]);
+});
+
+test("short known values match on token boundaries; containsKnown names the variable", () => {
+  const ctx = { envValues: ["3000", "Zq9x"], envNames: { "3000": "PORT", Zq9x: "SHORT" } };
+  assert.equal(scrub("port 30001 and 3000 and Zq9x.", ctx).text, `port 30001 and ${MARK} and ${MARK}.`);
+  assert.equal(scrub(scrub("x 3000", ctx).text, ctx).text, `x ${MARK}`);
+  assert.equal(containsKnown("use Zq9x", ctx), "SHORT");
+  assert.equal(containsKnown("use Zq9xy", ctx), undefined);
 });
