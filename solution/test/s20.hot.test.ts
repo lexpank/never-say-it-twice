@@ -150,3 +150,14 @@ test("S20.1 M3: a deny whose first write finds the session locked retries once, 
   assert.equal(r.json?.hookSpecificOutput?.permissionDecision, "deny");
   assert.ok(JSON.parse(readFileSync(sessionFile(data, "m3"), "utf8")).denials.r_pnpm, "the denial is recorded");
 });
+
+test("S20.1 L2: Glob in a folder shows its rules with one session write (shown, tally, reminded together) and no stats write", () => {
+  const { root, data, pre } = setup();
+  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_gen", text: "Generated files are never edited by hand", kind: "constraint", scope: { paths: ["src/gen/**"] } })], value: 0 }));
+  const r = pre({ tool_name: "Glob", tool_input: { pattern: "*.ts", path: join(root, "src/gen") }, tool_use_id: "u1" }, "l2");
+  assert.match(r.stdout, /Generated files/);
+  const s = JSON.parse(readFileSync(sessionFile(data, "l2"), "utf8"));
+  assert.equal(s.tally.r_gen, 1);
+  assert.ok(s.acted.main.r_gen);
+  assert.deepEqual(readStats(root), {}, "stats are written by the PostToolUse that folds the tally");
+});

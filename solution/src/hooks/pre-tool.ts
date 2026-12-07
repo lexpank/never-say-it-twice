@@ -6,8 +6,8 @@ import type { Rule } from "../store/schema.ts";
 import { load } from "../store/store.ts";
 import { words } from "../recall/topics.ts";
 import { isLive } from "../recall/select.ts";
-import { markShown, recall, ruleBlock, shownOp } from "./recall.ts";
-import { agentKey, CAP_NOTE, countOp, MAX_SESSION_CHARS, overBudget, readSession, updateSession, type Op, type SessionState } from "../state/session.ts";
+import { recall, ruleBlock, shownOp } from "./recall.ts";
+import { agentKey, CAP_NOTE, countOp, MAX_SESSION_CHARS, readSession, updateSession, type Op, type SessionState } from "../state/session.ts";
 import { readStats } from "../state/stats.ts";
 import { loadRules } from "./ctx.ts";
 import { relInside, relativeTo } from "../store/paths.ts";
@@ -39,8 +39,10 @@ export const preToolUse: Handler = (payload, root) => {
   if (isOwnTool(name)) {
     const own = name.slice(TOOL_PREFIX.length);
     const replaces = (payload.tool_input as { replaces?: unknown } | undefined)?.replaces;
-    const live = (id: unknown) => load(root).rules.some((r) => r.id === id && isLive(r));
-    if (NEEDS_APPROVAL.has(own) || (own === "remember" && Array.isArray(replaces) && replaces.some(live))) return approval(root, payload, own); // replacing a live rule is a policy change
+    let loaded: Rule[] | undefined; // one load for the whole call
+    const stored = () => (loaded ??= load(root).rules);
+    const live = (id: unknown) => stored().some((r) => r.id === id && isLive(r));
+    if (NEEDS_APPROVAL.has(own) || (own === "remember" && Array.isArray(replaces) && replaces.some(live))) return approval(root, payload, own, stored()); // replacing a live rule is a policy change
     if (approveMode(root) === "ask") return;
     return {
       hookSpecificOutput: {
@@ -151,11 +153,10 @@ export const preToolUse: Handler = (payload, root) => {
 const ask = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason } });
 
 /** An exception or a policy change: the user's own click decides, in plain words, in auto mode too. */
-function approval(root: string, payload: Parameters<Handler>[0], own: string) {
+function approval(root: string, payload: Parameters<Handler>[0], own: string, stored: Rule[]) {
   const input = (payload.tool_input ?? {}) as Record<string, unknown>;
   const id = typeof input.rule_id === "string" ? input.rule_id : typeof input.id === "string" ? input.id : "";
   // resolved like the handlers do: stored rules and CLAUDE.md lines by id, or the one rule a query names
-  const stored = load(root).rules;
   const q = typeof input.query === "string" ? words(input.query) : undefined;
   const found = id ? [...stored, ...mdRules(root, stored)].filter((r) => r.id === id) : q ? stored.filter((r) => r.status === "active" && [...q].every((w) => words(`${r.text} ${r.why ?? ""}`).has(w))) : [];
   const rule = found.length === 1 ? found[0] : undefined;
@@ -182,17 +183,22 @@ function searchRecall(root: string, payload: Parameters<Handler>[0], tool: strin
   if (!dir) return;
   const store = load(root);
   if (store.readOnly) return;
-  if (overBudget(root, payload.session_id ?? "unknown")) return;
-  const rules = recall(root, payload, [...store.rules, ...mdRules(root, store.rules)], { tool, path: dir }, "action");
+  const sid = payload.session_id ?? "unknown";
+  const snap = readSession(root, sid); // one read for the budget and the recall, one write for everything the call records
+  if (snap.injected.chars >= MAX_SESSION_CHARS) return;
+  const rules = recall(root, payload, [...store.rules, ...mdRules(root, store.rules)], { tool, path: dir }, "action", 3, snap);
   if (!rules.length) return;
   const out = context("PreToolUse", ruleBlock(`never-say-it-twice: project rules for ${dir}:`, rules));
-  markShown(root, payload, rules.map((r) => r.id), "action");
+  const ids = rules.map((r) => r.id);
   try {
-    updateSession(root, payload.session_id ?? "unknown", (s) => {
+    updateSession(root, sid, (s) => {
+      shownOp(agentKey(payload.agent_id), ids, "action")(s);
+      const t = (s.tally ??= {});
+      for (const id of ids) t[id] = (t[id] ?? 0) + 1;
       s.turn.reminded = [...new Set([...(s.turn.reminded ?? []), ...pathRuleIds(rules)])].slice(-10);
     });
   } catch {
-    /* a save just isn't counted */
+    /* a save just isn't counted, and the rules may be shown once more */
   }
   return out;
 }

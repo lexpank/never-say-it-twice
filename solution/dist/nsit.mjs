@@ -3561,8 +3561,10 @@ var preToolUse = (payload, root) => {
   if (isOwnTool(name)) {
     const own = name.slice(TOOL_PREFIX.length);
     const replaces = payload.tool_input?.replaces;
-    const live2 = (id) => load(root).rules.some((r) => r.id === id && isLive(r));
-    if (NEEDS_APPROVAL.has(own) || own === "remember" && Array.isArray(replaces) && replaces.some(live2)) return approval(root, payload, own);
+    let loaded;
+    const stored = () => loaded ??= load(root).rules;
+    const live2 = (id) => stored().some((r) => r.id === id && isLive(r));
+    if (NEEDS_APPROVAL.has(own) || own === "remember" && Array.isArray(replaces) && replaces.some(live2)) return approval(root, payload, own, stored());
     if (approveMode(root) === "ask") return;
     return {
       hookSpecificOutput: {
@@ -3665,10 +3667,9 @@ var preToolUse = (payload, root) => {
   return gate.lost ? deny(reasoned(gate.lost).reason) : out;
 };
 var ask = (reason) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason } });
-function approval(root, payload, own) {
+function approval(root, payload, own, stored) {
   const input = payload.tool_input ?? {};
   const id = typeof input.rule_id === "string" ? input.rule_id : typeof input.id === "string" ? input.id : "";
-  const stored = load(root).rules;
   const q2 = typeof input.query === "string" ? words(input.query) : void 0;
   const found2 = id ? [...stored, ...mdRules(root, stored)].filter((r) => r.id === id) : q2 ? stored.filter((r) => r.status === "active" && [...q2].every((w) => words(`${r.text} ${r.why ?? ""}`).has(w))) : [];
   const rule = found2.length === 1 ? found2[0] : void 0;
@@ -3692,13 +3693,18 @@ function searchRecall(root, payload, tool2, input) {
   if (!dir) return;
   const store = load(root);
   if (store.readOnly) return;
-  if (overBudget(root, payload.session_id ?? "unknown")) return;
-  const rules = recall(root, payload, [...store.rules, ...mdRules(root, store.rules)], { tool: tool2, path: dir }, "action");
+  const sid = payload.session_id ?? "unknown";
+  const snap = readSession(root, sid);
+  if (snap.injected.chars >= MAX_SESSION_CHARS) return;
+  const rules = recall(root, payload, [...store.rules, ...mdRules(root, store.rules)], { tool: tool2, path: dir }, "action", 3, snap);
   if (!rules.length) return;
   const out = context("PreToolUse", ruleBlock(`never-say-it-twice: project rules for ${dir}:`, rules));
-  markShown(root, payload, rules.map((r) => r.id), "action");
+  const ids = rules.map((r) => r.id);
   try {
-    updateSession(root, payload.session_id ?? "unknown", (s) => {
+    updateSession(root, sid, (s) => {
+      shownOp(agentKey(payload.agent_id), ids, "action")(s);
+      const t = s.tally ??= {};
+      for (const id of ids) t[id] = (t[id] ?? 0) + 1;
       s.turn.reminded = [.../* @__PURE__ */ new Set([...s.turn.reminded ?? [], ...pathRuleIds(rules)])].slice(-10);
     });
   } catch {
