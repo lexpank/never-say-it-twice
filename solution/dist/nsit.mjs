@@ -3373,7 +3373,9 @@ var preToolUse = (payload, root) => {
   const name = payload.tool_name;
   if (isOwnTool(name)) {
     const own = name.slice(TOOL_PREFIX.length);
-    if (NEEDS_APPROVAL.has(own)) return approval(root, payload, own);
+    const replaces = payload.tool_input?.replaces;
+    const live2 = (id) => load(root).rules.some((r) => r.id === id && isLive(r));
+    if (NEEDS_APPROVAL.has(own) || own === "remember" && Array.isArray(replaces) && replaces.some(live2)) return approval(root, payload, own);
     if (approveMode(root) === "ask") return;
     return {
       hookSpecificOutput: {
@@ -3461,7 +3463,7 @@ function approval(root, payload, own) {
   }
   const what2 = `rule ${id || (typeof input.query === "string" ? `matching "${input.query}"` : "?")}${rule ? ` "${rule.text.slice(0, 80)}"` : ""}`;
   const changes = Object.entries(input).filter(([k]) => k !== "id").map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", ").slice(0, 300);
-  const text3 = own === "forget" ? `Forget ${what2}` : own === "allow_once" ? `Allow ONCE: \`${label}\` despite ${what2} (expires in ${GRANT_MS / 6e4} min)` : `Change ${what2}: ${changes}`;
+  const text3 = own === "forget" ? `Forget ${what2}` : own === "remember" ? `Replace rules ${JSON.stringify(input.replaces)} with: ${String(input.text)}` : own === "allow_once" ? `Allow ONCE: \`${label}\` despite ${what2} (expires in ${GRANT_MS / 6e4} min)` : `Change ${what2}: ${changes}`;
   return ask(`never-say-it-twice: ${scrubClip(text3, 500, root)}`);
 }
 function searchRecall(root, payload, tool2, input) {
@@ -3956,6 +3958,9 @@ var remember = {
     const res = mutate(root, (rules) => {
       const now = (/* @__PURE__ */ new Date()).toISOString();
       const same3 = rules.find((r) => (r.status === "active" || r.status === "stale") && norm(r.text) === norm(textIn));
+      const firm = (r) => r.enforce?.mode === "block" || r.id.startsWith("md_");
+      const guarded = [same3 && enforce && stored?.mode !== "block" && firm(same3) ? same3.id : "", ...rules.filter((r) => replaces.includes(r.id) && (r.status === "active" || r.status === "stale") && firm(r)).map((r) => r.id)].filter(Boolean);
+      if (guarded.length) throw new InputError(`${guarded.join(", ")} blocks or overrides a CLAUDE.md line: remember will not lower or replace it. Use update_rule or forget (the user is asked).`);
       if (same3) {
         if (same3.status === "stale") {
           same3.status = "active";

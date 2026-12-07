@@ -261,6 +261,10 @@ const remember: Tool = {
     const res = mutate(root, (rules) => {
       const now = new Date().toISOString();
       const same = rules.find((r) => (r.status === "active" || r.status === "stale") && norm(r.text) === norm(textIn));
+      // remember is auto-approved: it may not weaken a rule that blocks or overrides a CLAUDE.md line (update_rule and forget ask the user)
+      const firm = (r: Rule) => r.enforce?.mode === "block" || r.id.startsWith("md_");
+      const guarded = [same && enforce && stored?.mode !== "block" && firm(same) ? same.id : "", ...rules.filter((r) => replaces.includes(r.id) && (r.status === "active" || r.status === "stale") && firm(r)).map((r) => r.id)].filter(Boolean);
+      if (guarded.length) throw new InputError(`${guarded.join(", ")} blocks or overrides a CLAUDE.md line: remember will not lower or replace it. Use update_rule or forget (the user is asked).`);
       if (same) {
         if (same.status === "stale") {
           same.status = "active";

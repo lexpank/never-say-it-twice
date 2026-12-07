@@ -4,6 +4,7 @@ import { isOwnTool, NEEDS_APPROVAL, TOOL_PREFIX } from "./names.ts";
 import { approveMode } from "../config.ts";
 import type { Rule } from "../store/schema.ts";
 import { load } from "../store/store.ts";
+import { isLive } from "../recall/select.ts";
 import { markShown, recall, ruleBlock } from "./recall.ts";
 import { agentKey, countCall, capNote, overBudget, updateSession } from "../state/session.ts";
 import { relativeTo } from "../store/paths.ts";
@@ -24,7 +25,9 @@ export const preToolUse: Handler = (payload, root) => {
   const name = payload.tool_name;
   if (isOwnTool(name)) {
     const own = name.slice(TOOL_PREFIX.length);
-    if (NEEDS_APPROVAL.has(own)) return approval(root, payload, own);
+    const replaces = (payload.tool_input as { replaces?: unknown } | undefined)?.replaces;
+    const live = (id: unknown) => load(root).rules.some((r) => r.id === id && isLive(r));
+    if (NEEDS_APPROVAL.has(own) || (own === "remember" && Array.isArray(replaces) && replaces.some(live))) return approval(root, payload, own); // replacing a live rule is a policy change
     if (approveMode(root) === "ask") return;
     return {
       hookSpecificOutput: {
@@ -122,7 +125,7 @@ function approval(root: string, payload: Parameters<Handler>[0], own: string) {
   }
   const what = `rule ${id || (typeof input.query === "string" ? `matching "${input.query}"` : "?")}${rule ? ` "${rule.text.slice(0, 80)}"` : ""}`;
   const changes = Object.entries(input).filter(([k]) => k !== "id").map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", ").slice(0, 300);
-  const text = own === "forget" ? `Forget ${what}` : own === "allow_once" ? `Allow ONCE: \`${label}\` despite ${what} (expires in ${GRANT_MS / 60_000} min)` : `Change ${what}: ${changes}`;
+  const text = own === "forget" ? `Forget ${what}` : own === "remember" ? `Replace rules ${JSON.stringify(input.replaces)} with: ${String(input.text)}` : own === "allow_once" ? `Allow ONCE: \`${label}\` despite ${what} (expires in ${GRANT_MS / 60_000} min)` : `Change ${what}: ${changes}`;
   return ask(`never-say-it-twice: ${scrubClip(text, 500, root)}`);
 }
 
