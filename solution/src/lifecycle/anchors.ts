@@ -1,5 +1,5 @@
 // Anchors: the files, folders and package.json scripts a rule points at. A rule is stale when one is gone.
-import { existsSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { normPath, pathsIn } from "../recall/glob.ts";
 import { relInside } from "../store/paths.ts";
@@ -14,12 +14,24 @@ export function fixedPrefix(glob: string): string {
   return g.slice(0, Math.max(0, g.lastIndexOf("/", i))).replace(/\/+$/, "");
 }
 
+/** true = gone (no such file or folder), false = there, undefined = can't tell (permissions, I/O). */
+export function pathGone(abs: string): boolean | undefined {
+  try {
+    lstatSync(abs);
+    return false;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? true : undefined;
+  }
+}
+
 /** true = gone, false = there, undefined = can't tell (unreadable package.json). */
 export function anchorMissing(root: string, anchor: string): boolean | undefined {
   const [file, frag] = [anchor.split("#")[0]!, anchor.includes("#") ? anchor.slice(anchor.indexOf("#") + 1) : undefined];
   const rel = relInside(root, fixedPrefix(file) || file);
   if (rel === undefined || !rel) return undefined; // outside the project or the root itself: not ours to judge
-  if (!existsSync(join(root, rel))) return true;
+  const gone = pathGone(join(root, rel));
+  if (gone !== false) return gone;
   if (frag === undefined) return false;
   try {
     const obj = JSON.parse(readFileSync(join(root, rel), "utf8")) as Record<string, any>;

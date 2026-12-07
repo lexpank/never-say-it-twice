@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { TOOLS, runTool } from "../src/mcp/tools.ts";
 import { sweep } from "../src/lifecycle/sweep.ts";
@@ -105,4 +105,15 @@ test("X6: a stale flag cleared while the sweep runs stays cleared; the sweep's o
   sweep(d, { beforeCommit: () => void call(d, { id: "r_s", status: "active" }) });
   assert.equal(readLife(d).stale["r_s"], undefined);
   assert.ok(readLife(d).stale["r_n"]);
+});
+
+test("X8/X9: an unreadable parent is unknown (anchor stays fresh); a path outside the project never expires", (t) => {
+  const d = tempRepo();
+  write(d, "lock/f.txt");
+  chmodSync(join(d, "lock"), 0);
+  t.after(() => chmodSync(join(d, "lock"), 0o755));
+  put(d, gone("r_ea", "lock/f.txt"), rule({ id: "r_anc", anchors: ["lock/f.txt"] }), gone("r_up", "../nonexist"), gone("r_upw", "../*/package.json"), gone("r_in", "nonexist.txt"));
+  sweep(d);
+  assert.equal(readLife(d).stale["r_anc"], undefined);
+  assert.deepEqual(["r_ea", "r_up", "r_upw", "r_in"].map((i) => get(d, i).status), process.getuid?.() === 0 ? ["expired", "active", "active", "expired"] : ["active", "active", "active", "expired"]);
 });

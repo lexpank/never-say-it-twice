@@ -1732,7 +1732,7 @@ function mdRules(root, rules) {
 }
 
 // src/hooks/session-start.ts
-import { existsSync as existsSync10 } from "node:fs";
+import { existsSync as existsSync9 } from "node:fs";
 
 // src/recall/select.ts
 var KIND_RANK = { constraint: 0, decision: 1, lesson: 2, preference: 3 };
@@ -1798,7 +1798,7 @@ function select(rules, s, opts = {}) {
 
 // src/curate/report.ts
 import { createHash as createHash3 } from "node:crypto";
-import { existsSync as existsSync8, statSync as statSync7 } from "node:fs";
+import { existsSync as existsSync7, statSync as statSync7 } from "node:fs";
 import { dirname as dirname4, join as join9 } from "node:path";
 
 // src/state/stats.ts
@@ -1841,7 +1841,7 @@ function countSurfaced(root, ids) {
 }
 
 // src/lifecycle/anchors.ts
-import { existsSync as existsSync7, readFileSync as readFileSync9 } from "node:fs";
+import { lstatSync, readFileSync as readFileSync9 } from "node:fs";
 import { join as join8 } from "node:path";
 
 // src/lifecycle/git.ts
@@ -1951,11 +1951,21 @@ function fixedPrefix(glob) {
   if (i < 0) return g.replace(/\/+$/, "");
   return g.slice(0, Math.max(0, g.lastIndexOf("/", i))).replace(/\/+$/, "");
 }
+function pathGone(abs) {
+  try {
+    lstatSync(abs);
+    return false;
+  } catch (e) {
+    const code = e.code;
+    return code === "ENOENT" || code === "ENOTDIR" ? true : void 0;
+  }
+}
 function anchorMissing(root, anchor) {
   const [file3, frag] = [anchor.split("#")[0], anchor.includes("#") ? anchor.slice(anchor.indexOf("#") + 1) : void 0];
   const rel = relInside(root, fixedPrefix(file3) || file3);
   if (rel === void 0 || !rel) return void 0;
-  if (!existsSync7(join8(root, rel))) return true;
+  const gone = pathGone(join8(root, rel));
+  if (gone !== false) return gone;
   if (frag === void 0) return false;
   try {
     const obj = JSON.parse(readFileSync9(join8(root, rel), "utf8"));
@@ -2151,7 +2161,7 @@ function analyze(root) {
   return { files: files.length, lines: lines.length, pairs, stale, scoped, temp: lines.filter((l) => TEMP.test(l.text)), retire };
 }
 function hint(root) {
-  if (!existsSync8(memoryPaths(root).dir)) return "";
+  if (!existsSync7(memoryPaths(root).dir)) return "";
   const c = readCache(root);
   if (c.hintAt && Date.now() - Date.parse(c.hintAt) < DAY) return "";
   const a = analyze(root);
@@ -2309,7 +2319,7 @@ function decayProbation(root, now = Date.now()) {
 }
 
 // src/lifecycle/sweep.ts
-import { existsSync as existsSync9, lstatSync, readdirSync as readdirSync4, statSync as statSync8 } from "node:fs";
+import { existsSync as existsSync8, readdirSync as readdirSync4, statSync as statSync8 } from "node:fs";
 import { join as join10 } from "node:path";
 var hasWild = (p) => /[*?{[]/.test(p);
 function walk(root, dir = "", depth = 0, out = { files: [], complete: true }) {
@@ -2335,17 +2345,12 @@ function filesOf(c) {
   return c.files;
 }
 function fileGone(c, path) {
-  if (!hasWild(path)) {
-    try {
-      lstatSync(join10(c.root, path));
-      return false;
-    } catch (e) {
-      return e.code === "ENOENT" ? true : "unknown";
-    }
-  }
+  const fixed = fixedPrefix(path);
+  if (fixed && relInside(c.root, fixed) === void 0) return "unknown";
+  if (!hasWild(path)) return pathGone(join10(c.root, path)) ?? "unknown";
   const l = filesOf(c);
   if (!l) return "unknown";
-  const there = (fs) => fs.some((f) => matchesGlob(f, path) && existsSync9(join10(c.root, f)));
+  const there = (fs) => fs.some((f) => matchesGlob(f, path) && existsSync8(join10(c.root, f)));
   if (there(l.files)) return false;
   if (l.skipped?.some((f) => matchesGlob(f, path))) return "unknown";
   const fp = fixedPrefix(path);
@@ -2654,7 +2659,7 @@ var sessionStart = (payload, root) => {
   }
   try {
     const md = memoryPaths(root).rulesmd;
-    if (store.rules.some((r) => r.status === "active") && !existsSync10(md)) persist(root, "rulesmd", md, store.rules);
+    if (store.rules.some((r) => r.status === "active") && !existsSync9(md)) persist(root, "rulesmd", md, store.rules);
   } catch {
   }
   const live2 = store.rules.filter((r) => isLive(r));
@@ -2784,7 +2789,7 @@ import { createHash as createHash5 } from "node:crypto";
 
 // src/learn/failure.ts
 import { createHash as createHash4 } from "node:crypto";
-import { existsSync as existsSync11, mkdirSync as mkdirSync6, readFileSync as readFileSync12 } from "node:fs";
+import { existsSync as existsSync10, mkdirSync as mkdirSync6, readFileSync as readFileSync12 } from "node:fs";
 import { join as join12 } from "node:path";
 
 // src/config.ts
@@ -2980,7 +2985,7 @@ function updateLog(root, fn) {
         persist(root, "failures", file3, part);
       };
       write(files.local, mine);
-      if (share && (Object.keys(team).length || existsSync11(files.shared))) write(files.shared, team);
+      if (share && (Object.keys(team).length || existsSync10(files.shared))) write(files.shared, team);
       return value;
     },
     800
@@ -2996,7 +3001,7 @@ function recordFailure(root, sig, command, error) {
 }
 
 // src/enforce/checks.ts
-import { existsSync as existsSync12, readFileSync as readFileSync13 } from "node:fs";
+import { existsSync as existsSync11, readFileSync as readFileSync13 } from "node:fs";
 import { join as join13 } from "node:path";
 var PMS = ["npm", "yarn", "pnpm", "bun"];
 var bash = (r, command) => hits(r, { tool: "Bash", command });
@@ -3006,7 +3011,7 @@ function packageManager(root, r) {
   if (!banned.length || !use) return [];
   const file3 = "package.json";
   const manual = (explain) => [{ file: file3, kind: "manual", explain }];
-  if (!existsSync12(join13(root, file3))) return manual(`There is no package.json, so there is nowhere to put a preinstall check for ${use}.`);
+  if (!existsSync11(join13(root, file3))) return manual(`There is no package.json, so there is nowhere to put a preinstall check for ${use}.`);
   const src = readFileSync13(join13(root, file3), "utf8");
   const script = `node -e "if(!/^${use}\\//.test(process.env.npm_config_user_agent||'')){console.error('Use ${use} in this project (never-say-it-twice rule ${r.id})');process.exit(1)}"`;
   if (/"preinstall"\s*:/.test(src)) return manual(`package.json already has a preinstall script. Add this check to it by hand: ${script}`);
@@ -3030,12 +3035,12 @@ var pushKinds = (r) => ({
   forceMain: !bash(r, "git push --force origin feature-x") && bash(r, "git push --force origin main")
 });
 function hasOwnHooks(root) {
-  if (existsSync12(join13(root, ".husky"))) return ".husky/ (husky)";
+  if (existsSync11(join13(root, ".husky"))) return ".husky/ (husky)";
   try {
     if (/hooksPath/i.test(readFileSync13(join13(root, ".git", "config"), "utf8"))) return "core.hooksPath (a hooks folder is already set)";
   } catch {
   }
-  if (existsSync12(join13(root, ".git", "hooks", "pre-push"))) return ".git/hooks/pre-push";
+  if (existsSync11(join13(root, ".git", "hooks", "pre-push"))) return ".git/hooks/pre-push";
   return void 0;
 }
 function pushHook(root, r, all) {
@@ -3059,7 +3064,7 @@ function pushHook(root, r, all) {
   ];
   const content = ["#!/bin/sh", `# never-say-it-twice rules ${ids}: ${group.map((x) => x.text.replace(/\s+/g, " ")).join(" | ")}`, ...body, "exit 0", ""].join("\n");
   const file3 = ".githooks/pre-push";
-  const own = hasOwnHooks(root) ?? (existsSync12(join13(root, file3)) ? `${file3}` : void 0);
+  const own = hasOwnHooks(root) ?? (existsSync11(join13(root, file3)) ? `${file3}` : void 0);
   if (own) return [{ file: file3, kind: "manual", explain: `This project already has its own git hooks (${own}), so nothing is written over them. Add this check to your pre-push hook by hand (it reads the push list from stdin):
 ${body.join("\n")}` }];
   return [{ file: file3, kind: "create", content, explain: `refuses the push before it leaves the machine${group.length > 1 ? `; one hook for ${group.length} rules (${ids}): set backed_by on each` : ""}`, run: "chmod +x .githooks/pre-push && git config core.hooksPath .githooks" }];
@@ -3070,7 +3075,7 @@ function envIgnore(root, r) {
   const add = ".env\n.env.local\n.env.*.local";
   const file3 = ".gitignore";
   const explain = "keeps env files (with secrets) out of every commit, for everyone; .env.example stays committable";
-  const src = existsSync12(join13(root, file3)) ? readFileSync13(join13(root, file3), "utf8") : void 0;
+  const src = existsSync11(join13(root, file3)) ? readFileSync13(join13(root, file3), "utf8") : void 0;
   if (src === void 0 || !src.trim()) return [{ file: file3, kind: "create", content: add + "\n", explain }];
   if (src.split("\n").some((l) => /^\/?\.env\*?$/.test(l.trim()))) return [{ file: file3, kind: "manual", explain: ".gitignore already ignores .env: nothing to add." }];
   const last = src.trimEnd().split("\n").pop();
@@ -3799,7 +3804,7 @@ var stop = (payload, root) => {
 import { createInterface } from "node:readline";
 
 // src/mcp/tools.ts
-import { existsSync as existsSync13 } from "node:fs";
+import { existsSync as existsSync12 } from "node:fs";
 import { isAbsolute as isAbsolute2, join as join15 } from "node:path";
 
 // src/enforce/dryrun.ts
@@ -4189,7 +4194,7 @@ var updateRule = {
     const enf = parseEnforce(args.enforce, root);
     const status = args.status;
     const backedBy = str(args.backed_by, "backed_by") && cleanPaths([str(args.backed_by, "backed_by")], root)[0];
-    if (backedBy && !existsSync13(join15(root, backedBy))) throw new InputError(`${backedBy} does not exist yet: apply the proposed check first, then call update_rule again.`);
+    if (backedBy && !existsSync12(join15(root, backedBy))) throw new InputError(`${backedBy} does not exist yet: apply the proposed check first, then call update_rule again.`);
     if (status !== void 0 && status !== "active" && status !== "retired") throw new InputError("status must be active or retired");
     const anchorsIn = cleanAnchors(strList(args.anchors, "anchors"), root);
     const wasStale = !!readLife(root).stale[id];

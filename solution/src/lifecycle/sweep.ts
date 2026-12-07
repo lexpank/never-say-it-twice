@@ -2,7 +2,7 @@
 // which stale ones are fine again. Git or file trouble means "unknown": the rule is left as it is.
 // Expiries are knowledge and go into rules.json. Stale is a verdict about this checkout's files (it flips with every
 // branch switch), so it lives in the gitignored state/lifecycle.json and is laid over the rules when they are loaded.
-import { existsSync, lstatSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { load, mutate, readStore, writeLife } from "../store/store.ts";
 import { readLife, type Life } from "../store/lifestate.ts";
@@ -14,7 +14,7 @@ import { matchOf } from "../enforce/match.ts";
 import { matchesGlob } from "../recall/glob.ts";
 import { contextFor, scrub, scrubClip } from "../secrets/scrub.ts";
 import { audit } from "../util/log.ts";
-import { anchorMissing, fixedPrefix } from "./anchors.ts";
+import { anchorMissing, fixedPrefix, pathGone } from "./anchors.ts";
 import { branchTips, defaultBranch, hasGit, holdsWork, isAncestor, lsFiles, mergedInto, newG, reflogTip, renamedTo, renames, type G, type Tip } from "./git.ts";
 
 export type Change = { id: string; text: string; from: Status; to: "active" | "expired" | "stale"; why: string };
@@ -70,14 +70,9 @@ function filesOf(c: Ctx): Ctx["files"] {
 
 /** "unknown" when it can't be told (incomplete listing, timeout). Gone = not in the working tree (an index entry of a deleted file doesn't count). */
 function fileGone(c: Ctx, path: string): boolean | "unknown" {
-  if (!hasWild(path)) {
-    try {
-      lstatSync(join(c.root, path));
-      return false;
-    } catch (e) {
-      return (e as NodeJS.ErrnoException).code === "ENOENT" ? true : "unknown";
-    }
-  }
+  const fixed = fixedPrefix(path);
+  if (fixed && relInside(c.root, fixed) === undefined) return "unknown"; // outside the project: not ours to judge
+  if (!hasWild(path)) return pathGone(join(c.root, path)) ?? "unknown";
   const l = filesOf(c);
   if (!l) return "unknown";
   const there = (fs: string[]) => fs.some((f) => matchesGlob(f, path) && existsSync(join(c.root, f)));
