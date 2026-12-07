@@ -6,7 +6,7 @@ import type { Rule } from "../store/schema.ts";
 import { load } from "../store/store.ts";
 import { words } from "../recall/topics.ts";
 import { isLive } from "../recall/select.ts";
-import { overflowLine, recall, renderRules, roomFor, ruleBlock, shownOp } from "./recall.ts";
+import { namedOp, overflow, recall, renderRules, roomFor, ruleBlock, shownOp } from "./recall.ts";
 import { agentKey, CAP_NOTE, countOp, MAX_SESSION_CHARS, readSession, updateSession, type Op, type SessionState } from "../state/session.ts";
 import { readStats } from "../state/stats.ts";
 import { loadRules } from "./ctx.ts";
@@ -122,12 +122,14 @@ export const preToolUse: Handler = (payload, root) => {
   const shownNow = renderRules(`never-say-it-twice: project rules for ${label}:`, speak, roomFor(paused.length + stickyText.length), 3);
   const rules = speak.filter((r) => shownNow.included.includes(r.id));
   const ids = [...stickyIds, ...shownNow.included];
-  const text = [paused, stickyText, shownNow.text, overflowLine([...shownNow.left, ...held])].filter(Boolean).join("\n");
+  const more = overflow(snap, [...shownNow.left, ...held]);
+  const text = [paused, stickyText, shownNow.text, more.line].filter(Boolean).join("\n");
   const out = text ? context("PreToolUse", text) : undefined;
   const injected = out ? ((c: string) => (s: SessionState) => void ((s.injected.chars += c.length), s.injected.events++))((out.hookSpecificOutput as { additionalContext: string }).additionalContext) : undefined;
   const ops: (Op | undefined)[] = [
     pendingOp(root, payload, all, action, passed, ids),
     first ? (s) => void (s.injected.capped = true) : undefined,
+    namedOp(more.fresh),
     ids.length ? (s) => { const t = (s.tally ??= {}); for (const id of ids) t[id] = (t[id] ?? 0) + 1; } : undefined,
     ids.length ? shownOp(agent, ids, "action") : undefined,
     ids.length ? (s) => {
@@ -191,11 +193,15 @@ function searchRecall(root: string, payload: Parameters<Handler>[0], tool: strin
   if (!found.length) return;
   const shownNow = renderRules(`never-say-it-twice: project rules for ${dir}:`, found, roomFor(0), 3);
   const rules = found.filter((r) => shownNow.included.includes(r.id));
-  const out = context("PreToolUse", [shownNow.text, overflowLine(shownNow.left)].filter(Boolean).join("\n"));
+  const more = overflow(snap, shownNow.left);
+  const text = [shownNow.text, more.line].filter(Boolean).join("\n");
+  if (!text) return; // everything held was named before
+  const out = context("PreToolUse", text);
   const ids = shownNow.included;
   try {
     updateSession(root, sid, (s) => {
       shownOp(agentKey(payload.agent_id), ids, "action")(s);
+      namedOp(more.fresh)(s);
       const t = (s.tally ??= {});
       for (const id of ids) t[id] = (t[id] ?? 0) + 1;
       s.turn.reminded = [...new Set([...(s.turn.reminded ?? []), ...pathRuleIds(rules)])].slice(-10);

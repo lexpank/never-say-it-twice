@@ -1910,8 +1910,8 @@ function namedPaths(root, text3) {
   return [.../* @__PURE__ */ new Set([...pathsIn(ticked.join(" ")), ...ticked.filter((t) => existsSync7(join7(root, normPath(t)))).map(normPath), ...pathsIn(prompt).filter((p) => !/[*?{[]/.test(p) && existsSync7(join7(root, p)))])];
 }
 var tier = (r, how) => r.enforce?.mode === "block" || matchOf(r) ? 0 : r.kind === "lesson" ? 1 : HOW_RANK[how];
-function ranked(ms, broken = () => 0) {
-  return ms.sort((a, b) => tier(a.rule, a.how) - tier(b.rule, b.how) || broken(b.rule.id) - broken(a.rule.id) || (a.rule.when < b.rule.when ? 1 : a.rule.when > b.rule.when ? -1 : 0));
+function ranked(ms, broken = () => 0, shown = () => 0) {
+  return ms.sort((a, b) => tier(a.rule, a.how) - tier(b.rule, b.how) || broken(b.rule.id) - broken(a.rule.id) || shown(a.rule.id) - shown(b.rule.id) || (a.rule.when < b.rule.when ? 1 : a.rule.when > b.rule.when ? -1 : 0));
 }
 function isLive(r, now = /* @__PURE__ */ new Date()) {
   if (r.status !== "active") return false;
@@ -1965,7 +1965,7 @@ function select(rules, s, opts = {}) {
     const how = s.prompt !== void 0 ? promptMatch(r, prompt, promptWords, s.named) : actionMatch(r, s);
     if (how) out.push({ rule: r, how });
   }
-  return ranked(out, opts.broken).slice(0, opts.limit ?? 3);
+  return ranked(out, opts.broken, opts.shown).slice(0, opts.limit ?? 3);
 }
 
 // src/state/stats.ts
@@ -2398,7 +2398,7 @@ function recall(root, payload, rules, situation, channel, state = readSession(ro
     for (const r of rules) if (r.kind === "lesson" && r.scope.commands?.length) seen.delete(r.id);
   }
   if (channel === "talk") for (const id of inClaudeMd(root, rules)) seen.add(id);
-  return select(rules, situation, { limit: Infinity, exclude: seen, broken: (id) => violationCount(stats[id]) }).map((m2) => m2.rule);
+  return select(rules, situation, { limit: Infinity, exclude: seen, broken: (id) => violationCount(stats[id]), shown: (id) => stats[id]?.surfaced ?? 0 }).map((m2) => m2.rule);
 }
 var shownOp = (agent, ids, channel) => (s) => {
   for (const id of ids) {
@@ -2410,11 +2410,11 @@ var shownOp = (agent, ids, channel) => (s) => {
     }
   }
 };
-function markShown(root, payload, ids, channel) {
-  if (!ids.length) return;
+function markShown(root, payload, ids, channel, named = []) {
+  if (!ids.length && !named.length) return;
   const agent = agentKey(payload.agent_id);
   try {
-    updateSession(root, payload.session_id ?? "unknown", shownOp(agent, ids, channel));
+    updateSession(root, payload.session_id ?? "unknown", (s) => (shownOp(agent, ids, channel)(s), namedOp(named)(s)));
   } catch {
   }
   try {
@@ -2422,6 +2422,13 @@ function markShown(root, payload, ids, channel) {
   } catch {
   }
 }
+function overflow(snap, ids) {
+  const fresh = ids.filter((id) => !snap.injected.named?.includes(id));
+  return { line: overflowLine(fresh), fresh };
+}
+var namedOp = (ids) => (s) => {
+  if (ids.length) s.injected.named = [.../* @__PURE__ */ new Set([...s.injected.named ?? [], ...ids])].slice(-200);
+};
 var overflowLine = (ids) => ids.length ? `+${ids.length} more rule${ids.length === 1 ? "" : "s"} ${ids.length === 1 ? "applies" : "apply"} here (${ids.slice(0, 6).join(", ")}${ids.length > 6 ? ", \u2026" : ""}): list_rules for the text.` : "";
 function renderRules(title, rules, budgetChars, max = Infinity, line = contextLine) {
   const fit = (budget) => {
@@ -2902,7 +2909,7 @@ var sessionStart = (payload, root) => {
   const dup = inClaudeMd(root, live2);
   const seen = payload.source === "resume" ? surfacedIn(readSession(root, payload.session_id ?? "unknown"), agentKey(payload.agent_id), "talk") : /* @__PURE__ */ new Set();
   const stats = readStats(root);
-  const pool = ranked(live2.filter((r) => isBriefed(r) && !dup.has(r.id) && !seen.has(r.id)).map((rule) => ({ rule, how: "topic" })), (id) => violationCount(stats[id])).map((m2) => m2.rule);
+  const pool = ranked(live2.filter((r) => isBriefed(r) && !dup.has(r.id) && !seen.has(r.id)).map((rule) => ({ rule, how: "topic" })), (id) => violationCount(stats[id]), (id) => stats[id]?.surfaced ?? 0).map((m2) => m2.rule);
   const scoped = live2.filter((r) => !isBriefed(r)).length;
   const head = `Project memory (never-say-it-twice). To keep a new lasting rule: ${tool("remember")}.`;
   const tail = [];
@@ -3566,7 +3573,8 @@ var userPromptSubmit = (payload, root) => {
   const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
   const tier2 = detect(prompt);
   const sid = payload.session_id ?? "unknown";
-  const last = readSession(root, sid).turn;
+  const snap = readSession(root, sid);
+  const last = snap.turn;
   const store = load(root);
   let broke = [];
   let broken = [];
@@ -3608,6 +3616,7 @@ var userPromptSubmit = (payload, root) => {
   if (lines.length) parts.push(lines.join("\n"));
   if (tier2 === "strong") parts.push(NUDGE);
   let shown = [];
+  let named = [];
   if (!store.readOnly && prompt) {
     const found2 = recall(root, payload, store.rules, { prompt, named: namedPaths(root, prompt), root }, "talk");
     const capped2 = found2.length > 0 && overBudget(root, sid);
@@ -3618,13 +3627,14 @@ var userPromptSubmit = (payload, root) => {
     const speak = capped2 ? found2.filter((x) => x.kind === "lesson" || matchOf(x)) : found2;
     const r = renderRules("never-say-it-twice: project rules related to this request:", speak, roomFor(parts.join("\n\n").length), 3);
     if (r.text) parts.push(r.text);
-    const more = overflowLine([...r.left, ...found2.filter((x) => !speak.includes(x)).map((x) => x.id)]);
-    if (more) parts.push(more);
+    const more = overflow(snap, [...r.left, ...found2.filter((x) => !speak.includes(x)).map((x) => x.id)]);
+    if (more.line) parts.push(more.line);
     shown = r.included;
+    named = more.fresh;
   }
   const user = [...lines, ...saved].join("\n");
   const out = parts.length ? { ...context("UserPromptSubmit", parts.join("\n\n")), ...user ? { systemMessage: user } : {} } : user ? { systemMessage: user } : void 0;
-  markShown(root, payload, shown, "talk");
+  markShown(root, payload, shown, "talk", named);
   return out;
 };
 
@@ -3718,12 +3728,14 @@ var preToolUse = (payload, root) => {
   const shownNow = renderRules(`never-say-it-twice: project rules for ${label}:`, speak, roomFor(paused.length + stickyText.length), 3);
   const rules = speak.filter((r) => shownNow.included.includes(r.id));
   const ids = [...stickyIds, ...shownNow.included];
-  const text3 = [paused, stickyText, shownNow.text, overflowLine([...shownNow.left, ...held])].filter(Boolean).join("\n");
+  const more = overflow(snap, [...shownNow.left, ...held]);
+  const text3 = [paused, stickyText, shownNow.text, more.line].filter(Boolean).join("\n");
   const out = text3 ? context("PreToolUse", text3) : void 0;
   const injected = out ? /* @__PURE__ */ ((c) => (s) => void (s.injected.chars += c.length, s.injected.events++))(out.hookSpecificOutput.additionalContext) : void 0;
   const ops = [
     pendingOp(root, payload, all, action, passed, ids),
     first ? (s) => void (s.injected.capped = true) : void 0,
+    namedOp(more.fresh),
     ids.length ? (s) => {
       const t = s.tally ??= {};
       for (const id of ids) t[id] = (t[id] ?? 0) + 1;
@@ -3782,11 +3794,15 @@ function searchRecall(root, payload, tool2, input) {
   if (!found2.length) return;
   const shownNow = renderRules(`never-say-it-twice: project rules for ${dir}:`, found2, roomFor(0), 3);
   const rules = found2.filter((r) => shownNow.included.includes(r.id));
-  const out = context("PreToolUse", [shownNow.text, overflowLine(shownNow.left)].filter(Boolean).join("\n"));
+  const more = overflow(snap, shownNow.left);
+  const text3 = [shownNow.text, more.line].filter(Boolean).join("\n");
+  if (!text3) return;
+  const out = context("PreToolUse", text3);
   const ids = shownNow.included;
   try {
     updateSession(root, sid, (s) => {
       shownOp(agentKey(payload.agent_id), ids, "action")(s);
+      namedOp(more.fresh)(s);
       const t = s.tally ??= {};
       for (const id of ids) t[id] = (t[id] ?? 0) + 1;
       s.turn.reminded = [.../* @__PURE__ */ new Set([...s.turn.reminded ?? [], ...pathRuleIds(rules)])].slice(-10);

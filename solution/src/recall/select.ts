@@ -44,9 +44,9 @@ export function namedPaths(root: string, text: string): string[] {
 /** Rank of a rule among those that apply: forbidding first, then lessons, then how it matched. */
 export const tier = (r: Rule, how: How): number => (r.enforce?.mode === "block" || matchOf(r) ? 0 : r.kind === "lesson" ? 1 : HOW_RANK[how]);
 
-/** Best first: tier, then times broken, then newest. */
-export function ranked<T extends { rule: Rule; how: How }>(ms: T[], broken: (id: string) => number = () => 0): T[] {
-  return ms.sort((a, b) => tier(a.rule, a.how) - tier(b.rule, b.how) || broken(b.rule.id) - broken(a.rule.id) || (a.rule.when < b.rule.when ? 1 : a.rule.when > b.rule.when ? -1 : 0));
+/** Best first: tier, then times broken, then fewest times shown (what was left out last time comes first), then newest. */
+export function ranked<T extends { rule: Rule; how: How }>(ms: T[], broken: (id: string) => number = () => 0, shown: (id: string) => number = () => 0): T[] {
+  return ms.sort((a, b) => tier(a.rule, a.how) - tier(b.rule, b.how) || broken(b.rule.id) - broken(a.rule.id) || shown(a.rule.id) - shown(b.rule.id) || (a.rule.when < b.rule.when ? 1 : a.rule.when > b.rule.when ? -1 : 0));
 }
 
 export function isLive(r: Rule, now: Date = new Date()): boolean {
@@ -99,7 +99,7 @@ function promptMatch(r: Rule, prompt: string, promptWords: Set<string>, named: s
   return null;
 }
 
-export function select(rules: Rule[], s: Situation, opts: { limit?: number; exclude?: Set<string>; broken?: (id: string) => number } = {}): Match[] {
+export function select(rules: Rule[], s: Situation, opts: { limit?: number; exclude?: Set<string>; broken?: (id: string) => number; shown?: (id: string) => number } = {}): Match[] {
   const now = s.now ?? new Date();
   const prompt = s.prompt === undefined ? undefined : plain(s.prompt, s.root);
   const promptWords = prompt ? words(prompt) : new Set<string>();
@@ -109,5 +109,5 @@ export function select(rules: Rule[], s: Situation, opts: { limit?: number; excl
     const how = s.prompt !== undefined ? promptMatch(r, prompt!, promptWords, s.named) : actionMatch(r, s);
     if (how) out.push({ rule: r, how });
   }
-  return ranked(out, opts.broken).slice(0, opts.limit ?? 3);
+  return ranked(out, opts.broken, opts.shown).slice(0, opts.limit ?? 3);
 }

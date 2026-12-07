@@ -209,3 +209,32 @@ test("S21.1 M4 an @mention or an absolute path inside the project names a path l
   assert.doesNotMatch(ctx(turn("fix the checkout summary in @src/other/a.ts")), /r_co/, "an @mention of another file");
   assert.match(ctx(turn("fix the checkout summary in `@src/checkout/x.ts`")), /r_co/, "an @mention inside the scope");
 });
+
+test("S21.1 M5 a new session briefs first the rules the last one left out", () => {
+  const { root, run } = session("sA");
+  add(root, ...Array.from({ length: 8 }, (_, i) => rule({ id: `r_l${i}`, text: long(i), when: `2026-12-0${i + 1}T00:00:00Z` })));
+  const ids = (t: string) => [...t.matchAll(/\[(r_l\d)\]/g)].map((m) => m[1]!);
+  const first = ids(ctx(run("session-start", { source: "startup" })));
+  const left = ["r_l7", "r_l6", "r_l5", "r_l4", "r_l3", "r_l2", "r_l1", "r_l0"].filter((id) => !first.includes(id));
+  const second = ids(ctx(run("session-start", { source: "startup", session_id: "sB" })));
+  assert.deepEqual(second.slice(0, 2), left.slice(0, 2), "the held rules come first");
+  assert.ok(!second.slice(0, 2).some((id) => first.includes(id)));
+});
+
+test("S21.1 L1 a held rule is named once per context, not on every call or prompt", () => {
+  const { root, data, turn, cmd, run } = session();
+  process.env.CLAUDE_PLUGIN_DATA = data;
+  add(root, rule({ id: "r_f", text: "Never run npm install here", kind: "constraint", scope: { commands: ["\\bnpm install\\b"] } }), rule({ id: "r_p1", text: "Prefer short commits", scope: { commands: ["\\bnpm install\\b"] } }), rule({ id: "r_t1", text: "Deploy notes in wiki", scope: { topics: ["deploy"] } }), rule({ id: "r_t2", text: "Deploy only on weekdays", scope: { topics: ["deploy"] } }));
+  turn();
+  updateSession(root, "s1", (s) => void (s.injected.chars = 6000));
+  const calls = [0, 1, 2].map(() => ctx(cmd("npm install").pre));
+  assert.match(calls[0]!, /\+1 more rule applies here \(r_p1\)/);
+  assert.doesNotMatch(calls[1]! + calls[2]!, /more rule/, "named already");
+  const prompts = [0, 1, 2].map(() => ctx(turn("deploy it")));
+  assert.match(prompts[0]!, /\+2 more rules apply here/);
+  assert.doesNotMatch(prompts[1]! + prompts[2]!, /more rule/);
+  run("session-start", { source: "clear" }); // a new context: told again
+  updateSession(root, "s1", (s) => void (s.injected.chars = 6000));
+  assert.match(ctx(cmd("npm install").pre), /\+1 more rule applies here \(r_p1\)/);
+  delete process.env.CLAUDE_PLUGIN_DATA;
+});

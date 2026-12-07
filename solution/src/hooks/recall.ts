@@ -5,7 +5,7 @@ import type { Rule } from "../store/schema.ts";
 import { select, type Situation } from "../recall/select.ts";
 import { contextLine } from "../recall/format.ts";
 import { CONTEXT_CAP } from "./io.ts";
-import { agentKey, readSession, surfacedIn, updateSession, type Channel, type Op } from "../state/session.ts";
+import { agentKey, readSession, surfacedIn, updateSession, type Channel, type Op, type SessionState } from "../state/session.ts";
 import { inClaudeMd } from "../curate/report.ts";
 import { countSurfaced, readStats, violationCount, type Stats } from "../state/stats.ts";
 
@@ -19,7 +19,7 @@ export function recall(root: string, payload: HookPayload, rules: Rule[], situat
   // A lesson about a command comes back every time that command is about to run again.
   if (channel === "action" && situation.command) for (const r of rules) if (r.kind === "lesson" && r.scope.commands?.length) seen.delete(r.id);
   if (channel === "talk") for (const id of inClaudeMd(root, rules)) seen.add(id);
-  return select(rules, situation, { limit: Infinity, exclude: seen, broken: (id) => violationCount(stats[id]) }).map((m) => m.rule);
+  return select(rules, situation, { limit: Infinity, exclude: seen, broken: (id) => violationCount(stats[id]), shown: (id) => stats[id]?.surfaced ?? 0 }).map((m) => m.rule);
 }
 
 /** The session change that notes these rules as shown. */
@@ -38,11 +38,11 @@ export const shownOp = (agent: string, ids: string[], channel: Channel): Op => (
  * Note that these rules were shown. Bookkeeping must never hide a rule: call this after the output is built.
  * Each write has its own try/catch; if one fails the rule is simply shown again next time.
  */
-export function markShown(root: string, payload: HookPayload, ids: string[], channel: Channel): void {
-  if (!ids.length) return;
+export function markShown(root: string, payload: HookPayload, ids: string[], channel: Channel, named: string[] = []): void {
+  if (!ids.length && !named.length) return;
   const agent = agentKey(payload.agent_id);
   try {
-    updateSession(root, payload.session_id ?? "unknown", shownOp(agent, ids, channel));
+    updateSession(root, payload.session_id ?? "unknown", (s) => (shownOp(agent, ids, channel)(s), namedOp(named)(s)));
   } catch {
     /* not recorded: the rule may be shown once more */
   }
@@ -52,6 +52,17 @@ export function markShown(root: string, payload: HookPayload, ids: string[], cha
     /* statistics are a nicety */
   }
 }
+
+/** The overflow line for the rules this context has not been told about yet (each held rule is named once), and those rules for namedOp. */
+export function overflow(snap: SessionState, ids: string[]): { line: string; fresh: string[] } {
+  const fresh = ids.filter((id) => !snap.injected.named?.includes(id));
+  return { line: overflowLine(fresh), fresh };
+}
+
+/** The session change that notes rules as named in the overflow line. */
+export const namedOp = (ids: string[]): Op => (s) => {
+  if (ids.length) s.injected.named = [...new Set([...(s.injected.named ?? []), ...ids])].slice(-200);
+};
 
 export type Rendered = { text: string; included: string[]; left: string[] };
 

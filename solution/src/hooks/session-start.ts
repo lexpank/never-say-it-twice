@@ -119,7 +119,7 @@ export const sessionStart: Handler = (payload, root) => {
   // a resumed session keeps what it was already told: only the rest (what did not fit before) is briefed now
   const seen = payload.source === "resume" ? surfacedIn(readSession(root, payload.session_id ?? "unknown"), agentKey(payload.agent_id), "talk") : new Set<string>();
   const stats = readStats(root);
-  const pool = ranked(live.filter((r) => isBriefed(r) && !dup.has(r.id) && !seen.has(r.id)).map((rule) => ({ rule, how: "topic" as const })), (id) => violationCount(stats[id])).map((m) => m.rule);
+  const pool = ranked(live.filter((r) => isBriefed(r) && !dup.has(r.id) && !seen.has(r.id)).map((rule) => ({ rule, how: "topic" as const })), (id) => violationCount(stats[id]), (id) => stats[id]?.surfaced ?? 0).map((m) => m.rule);
   const scoped = live.filter((r) => !isBriefed(r)).length;
   const head = `Project memory (never-say-it-twice). To keep a new lasting rule: ${tool("remember")}.`;
   const tail: string[] = [];

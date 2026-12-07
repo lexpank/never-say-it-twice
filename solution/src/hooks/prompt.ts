@@ -5,7 +5,7 @@ import { detect } from "../capture/phrases.ts";
 import { capNote, overBudget, readSession, updateSession } from "../state/session.ts";
 import type { Rule } from "../store/schema.ts";
 import { load } from "../store/store.ts";
-import { markShown, overflowLine, recall, renderRules, roomFor } from "./recall.ts";
+import { markShown, overflow, recall, renderRules, roomFor } from "./recall.ts";
 import { tool } from "./names.ts";
 import { isLive, namedPaths } from "../recall/select.ts";
 import { words } from "../recall/topics.ts";
@@ -91,7 +91,8 @@ export const userPromptSubmit: Handler = (payload, root) => {
   const tier = detect(prompt);
   const sid = payload.session_id ?? "unknown";
   // A new turn starts: record its signal (or clear the last one). Skip the write when there is nothing to change.
-  const last = readSession(root, sid).turn;
+  const snap = readSession(root, sid);
+  const last = snap.turn;
   const store = load(root);
   let broke: Rule[] = [];
   let broken: string[] = []; // the new turn's pass: the correction's rules (counted now or before) are not counted again for the revert
@@ -140,6 +141,7 @@ export const userPromptSubmit: Handler = (payload, root) => {
   if (lines.length) parts.push(lines.join("\n"));
   if (tier === "strong") parts.push(NUDGE);
   let shown: string[] = [];
+  let named: string[] = [];
   if (!store.readOnly && prompt) {
     const found = recall(root, payload, store.rules, { prompt, named: namedPaths(root, prompt), root }, "talk");
     const capped = found.length > 0 && overBudget(root, sid);
@@ -151,12 +153,13 @@ export const userPromptSubmit: Handler = (payload, root) => {
     const speak = capped ? found.filter((x) => x.kind === "lesson" || matchOf(x)) : found;
     const r = renderRules("never-say-it-twice: project rules related to this request:", speak, roomFor(parts.join("\n\n").length), 3);
     if (r.text) parts.push(r.text);
-    const more = overflowLine([...r.left, ...found.filter((x) => !speak.includes(x)).map((x) => x.id)]);
-    if (more) parts.push(more);
+    const more = overflow(snap, [...r.left, ...found.filter((x) => !speak.includes(x)).map((x) => x.id)]);
+    if (more.line) parts.push(more.line);
     shown = r.included;
+    named = more.fresh;
   }
   const user = [...lines, ...saved].join("\n");
   const out = parts.length ? { ...context("UserPromptSubmit", parts.join("\n\n")), ...(user ? { systemMessage: user } : {}) } : user ? { systemMessage: user } : undefined;
-  markShown(root, payload, shown, "talk");
+  markShown(root, payload, shown, "talk", named);
   return out;
 };

@@ -64,7 +64,7 @@ export type SessionState = {
   /** action channel: agentKey -> ruleId -> epoch in which a finished tool call brought it (a parallel call has not seen it yet) */
   delivered: Record<string, Record<string, number>>;
   /** What this plugin put into the session's context (additionalContext), for the budget. */
-  injected: { chars: number; events: number; /** Claude was told once that reminders are paused */ capped?: true };
+  injected: { chars: number; events: number; /** Claude was told once that reminders are paused */ capped?: true; /** Rules the overflow line already named in this context (it resets with the context): each is named once */ named?: string[] };
   /** The last 30 Bash commands of the session, scrubbed: for a dry run of a new rule. */
   bash: string[];
   /** Rules for which a block already offered propose_check this session (once is enough). */
