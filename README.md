@@ -100,6 +100,8 @@ Example rule:
 }
 ```
 
+**Expiry is conservative.** `until-file-gone` with a wildcard looks at the working tree (a deleted file still in git's index does not count). If the file list is incomplete (no git and a folder too deep or unreadable, or git timed out), the rule stays. A sweep never expires a rule whose `expires` was edited meanwhile. When git can't tell whether an `until-merged` branch was merged (branch gone), Claude asks you, and `update_rule` with `merged: true` ends the rule once you approve it; `expires: null` is refused there.
+
 ## Does it work? Saves and the scorecard
 
 A **save** is a moment a rule demonstrably steered Claude, counted at most once per rule per turn:
