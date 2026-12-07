@@ -208,7 +208,8 @@ A rule can only enforce these actions (one table in `src/enforce/actions.ts`; re
 - Not counted: an action the prompt itself asks for; "yes" to a question Claude asked; the undo after a user correction.
 - The 2nd break blocks the rule; an absolutely worded rule ("never ever") blocks at once.
 - `CLAUDE.md` lines count too. A line is read as a forbidden form only when that is clear: a known tool (`use pnpm, not npm` bans `npm`, and `npm run build` only that form), a backticked command, an edit or commit clause naming a path, or a template for four rules (push to main, force push, `sudo`, committing `.env`). A line never bans the tool it says to use.
-- A blocking `CLAUDE.md` rule says which line it came from.
+- A rule's `scope` only says where it is shown. What counts as a break is its `enforce.match`, or a negative clause read from the text (`never edit docs/generated/`, `not npm`); a positive rule such as "use sentence case in docs/" never counts a break. `remember` stores the form it read in `enforce.match`. A rule saved earlier that only blocked through its path scope is read once: the form is stored, or it becomes a reminder and the next briefing says so.
+- A blocking `CLAUDE.md` rule says which line it came from, and is tied to it: `rules.json` keeps `source` (`file`, `line`, `hash` of the line's words). If the line is reworded or removed the rule stops applying at once and the sweep retires it (the new line starts with no count); if the line only moves, even to another loaded file, the rule, its id and its count stay.
 - `/forget <id>` retires a rule that was read wrongly.
 
 ## Development
