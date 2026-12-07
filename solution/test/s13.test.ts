@@ -213,7 +213,7 @@ test("S13 T5 dry run: what the new rule would and would not match; the recommend
   delete process.env.CLAUDE_PLUGIN_DATA;
 });
 
-test("S13 T6 probation: learned rules start on it, never block, and leave it by confirm, a user re-remember or the lesson test", () => {
+test("S13 T6 probation: learned rules start on it, never block, and leave it by confirm or the lesson test (remember and status active never lift it)", () => {
   const { root, turn, cmd } = session();
   const learned = call("remember", { text: "Use pnpm, not npm", source: "claude", commands: ["\\bnpm\\b"] }, root).text;
   const id = /\[(r_\w+)\]/.exec(learned)![1]!;
@@ -239,8 +239,14 @@ test("S13 T6 probation: learned rules start on it, never block, and leave it by 
   assert.equal(load(root).rules.find((r) => r.id === id)!.probation, undefined);
   const again = call("remember", { text: "Never run `rm -rf dist`", source: "claude" }, root).text;
   assert.match(again, /already remembered/);
-  call("remember", { text: "never run rm -rf dist" }, root);
-  assert.equal(load(root).rules.find((r) => r.who === "failure")!.probation, undefined);
+  const saidAgain = call("remember", { text: "never run rm -rf dist" }, root).text; // auto-approved: no say-so
+  assert.equal(load(root).rules.find((r) => r.who === "failure")!.probation, true);
+  assert.match(saidAgain, /On probation: .*update_rule id r_\w+ confirm true/);
+  const failId = load(root).rules.find((r) => r.who === "failure")!.id;
+  call("update_rule", { id: failId, status: "active" }, root);
+  assert.equal(load(root).rules.find((r) => r.id === failId)!.probation, true, "status active is not a confirmation");
+  call("update_rule", { id: failId, confirm: true }, root);
+  assert.equal(load(root).rules.find((r) => r.id === failId)!.probation, undefined);
 });
 
 test("S13 T6 probation: a learned rule that never came up for 30 days is retired; user rules and busy ones stay", () => {

@@ -4522,7 +4522,6 @@ var remember = {
         if (expires) same3.expires = expires;
         if (anchors.length) same3.anchors = anchors;
         if (enforce) same3.enforce = stored;
-        if (who === "user") delete same3.probation;
         return { rules, value: { id: same3.id, updated: true, replaced: [], unknown: [] } };
       }
       const id = newId();
@@ -4715,7 +4714,7 @@ var updateRule = {
       }
       if (confirmed && (r.expires?.type !== "until-merged" || r.expires.branch !== confirmed || r.status !== "active")) return raced = true, { rules, value: r.id };
       const prevAnchors = r.anchors;
-      if (args.confirm === true || status === "active") delete r.probation;
+      if (args.confirm === true) delete r.probation;
       if (backedBy) r.backedBy = backedBy;
       if (textIn) r.text = textIn;
       if (why) r.why = why;

@@ -137,7 +137,7 @@ Existing files are never overwritten: if you already have a pre-push hook, husky
 
 ## Learned rules
 
-A rule Claude inferred (not one you stated) starts on probation: it reminds, and breaks are counted, but it never blocks (even if it was saved as blocking, until you confirm it), and it is briefed as `(learned)`. It becomes a normal rule when you confirm it (`update_rule confirm`, or "yes, always do that" right after its reminder), when you state it yourself, or, for a lesson ("`X` fails, use `Y`"), when `Y` has worked twice after `X` failed, each time a verified alternative to a different failure. Reminders and unrelated successes never lift it. After 30 days with no show, evidence or break it is retired (`🍂 retired 1 unused learned rule`). Rules that existed before are not affected.
+A rule Claude inferred (not one you stated) starts on probation: it reminds, and breaks are counted, but it never blocks (even if it was saved as blocking, until you confirm it), and it is briefed as `(learned)`. It becomes a normal rule when you confirm it (`update_rule confirm`, or "yes, always do that" right after its reminder) or, for a lesson ("`X` fails, use `Y`"), when `Y` has worked twice after `X` failed, each time a verified alternative to a different failure. Reminders, unrelated successes, saying the same text again with `remember` (it is auto-approved) and `status: "active"` never lift it. After 30 days with no show, evidence or break it is retired (`🍂 retired 1 unused learned rule`). Rules that existed before are not affected.
 
 ## Cost
 

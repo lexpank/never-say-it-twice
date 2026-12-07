@@ -280,7 +280,6 @@ const remember: Tool = {
         if (expires) same.expires = expires;
         if (anchors.length) same.anchors = anchors;
         if (enforce) same.enforce = stored;
-        if (who === "user") delete same.probation; // the user saying it again confirms it
         return { rules, value: { id: same.id, updated: true, replaced: [] as string[], unknown: [] as string[] } };
       }
       const id = newId();
@@ -487,7 +486,7 @@ const updateRule: Tool = {
       // edited since the check above: change nothing (the edits below would be saved even with a "no change" value)
       if (confirmed && (r.expires?.type !== "until-merged" || r.expires.branch !== confirmed || r.status !== "active")) return (raced = true), { rules, value: r.id };
       const prevAnchors = r.anchors;
-      if (args.confirm === true || status === "active") delete r.probation;
+      if (args.confirm === true) delete r.probation; // only confirm: status active is a reactivation, remember (auto-approved) says nothing the user approved
       if (backedBy) r.backedBy = backedBy;
       if (textIn) r.text = textIn;
       if (why) r.why = why;
