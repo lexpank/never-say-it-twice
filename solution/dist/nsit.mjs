@@ -3467,7 +3467,10 @@ var ask = (reason) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", perm
 function approval(root, payload, own) {
   const input = payload.tool_input ?? {};
   const id = typeof input.rule_id === "string" ? input.rule_id : typeof input.id === "string" ? input.id : "";
-  const rule = load(root).rules.find((r) => r.id === id);
+  const stored = load(root).rules;
+  const q2 = typeof input.query === "string" ? words(input.query) : void 0;
+  const found2 = id ? [...stored, ...mdRules(root, stored)].filter((r) => r.id === id) : q2 ? stored.filter((r) => r.status === "active" && [...q2].every((w) => words(`${r.text} ${r.why ?? ""}`).has(w))) : [];
+  const rule = found2.length === 1 ? found2[0] : void 0;
   let label = "";
   let others = [];
   if (own === "allow_once") {
@@ -3475,7 +3478,7 @@ function approval(root, payload, own) {
     if ("refuse" in held) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: held.refuse } };
     ({ label, others } = held);
   }
-  const what2 = `rule ${id || (typeof input.query === "string" ? `matching "${input.query}"` : "?")}${rule ? ` "${rule.text.slice(0, 80)}"` : ""}`;
+  const what2 = `rule ${id || (typeof input.query === "string" ? `matching "${input.query}"` : "?")}${rule ? ` "${rule.text.slice(0, 80)}"` : found2.length > 1 ? ` (${found2.length} rules match: nothing is deleted)` : ""}`;
   const first = ["status", "enforce", "paths", "tools", "commands", "text", "expires"];
   const rank = (k) => first.includes(k) ? first.indexOf(k) : 99;
   const changes = Object.entries(input).filter(([k]) => k !== "id").sort(([a], [b]) => rank(a) - rank(b)).map(([k, v]) => `${k}=${k === "why" ? JSON.stringify(v).slice(0, 100) : JSON.stringify(v)}`).join(", ");

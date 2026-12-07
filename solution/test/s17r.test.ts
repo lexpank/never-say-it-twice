@@ -5,6 +5,8 @@ import { mutate, load } from "../src/store/store.ts";
 import { TOOLS, runTool } from "../src/mcp/tools.ts";
 import { rule, tempProject } from "./helpers/project.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeFileSync } from "node:fs";
+import { mdRules } from "../src/enforce/mdrules.ts";
 import { runHook } from "./helpers/run.ts";
 
 const OWN = "mcp__plugin_never-say-it-twice_memory__";
@@ -81,4 +83,13 @@ test("S17.1 R4 allow_once names the other rules that still block the same action
   assert.equal(pre("Bash", { command: "npm install a" }).permissionDecision, "deny");
   const o = run("pre-tool-use", { tool_name: `${OWN}allow_once`, tool_input: { rule_id: "r_pnpm", reason: "r" } }).json?.hookSpecificOutput;
   assert.match(o.permissionDecisionReason, /also blocked by r_instaaaa: a separate approval is needed/);
+});
+
+test("S17.1 R5 the forget/update_rule prompt shows the text of a rule named by query or md_ id", () => {
+  const { root, pre } = setup();
+  const q = pre(`${OWN}forget`, { query: "pnpm npm" });
+  assert.match(q.permissionDecisionReason, /matching "pnpm npm" "Use pnpm, not npm"/);
+  writeFileSync(`${root}/CLAUDE.md`, "- Never run `rm -rf build`\n");
+  const md = mdRules(root, load(root).rules)[0]!;
+  assert.match(pre(`${OWN}forget`, { id: md.id }).permissionDecisionReason, /Never run/);
 });

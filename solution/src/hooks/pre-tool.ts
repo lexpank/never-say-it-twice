@@ -4,6 +4,7 @@ import { isOwnTool, NEEDS_APPROVAL, TOOL_PREFIX } from "./names.ts";
 import { approveMode } from "../config.ts";
 import type { Rule } from "../store/schema.ts";
 import { load } from "../store/store.ts";
+import { words } from "../recall/topics.ts";
 import { isLive } from "../recall/select.ts";
 import { markShown, recall, ruleBlock } from "./recall.ts";
 import { agentKey, countCall, capNote, overBudget, updateSession } from "../state/session.ts";
@@ -128,7 +129,11 @@ const ask = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreTool
 function approval(root: string, payload: Parameters<Handler>[0], own: string) {
   const input = (payload.tool_input ?? {}) as Record<string, unknown>;
   const id = typeof input.rule_id === "string" ? input.rule_id : typeof input.id === "string" ? input.id : "";
-  const rule = load(root).rules.find((r) => r.id === id);
+  // resolved like the handlers do: stored rules and CLAUDE.md lines by id, or the one rule a query names
+  const stored = load(root).rules;
+  const q = typeof input.query === "string" ? words(input.query) : undefined;
+  const found = id ? [...stored, ...mdRules(root, stored)].filter((r) => r.id === id) : q ? stored.filter((r) => r.status === "active" && [...q].every((w) => words(`${r.text} ${r.why ?? ""}`).has(w))) : [];
+  const rule = found.length === 1 ? found[0] : undefined;
   let label = "";
   let others: string[] = [];
   if (own === "allow_once") {
@@ -136,7 +141,7 @@ function approval(root: string, payload: Parameters<Handler>[0], own: string) {
     if ("refuse" in held) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: held.refuse } };
     ({ label, others } = held);
   }
-  const what = `rule ${id || (typeof input.query === "string" ? `matching "${input.query}"` : "?")}${rule ? ` "${rule.text.slice(0, 80)}"` : ""}`;
+  const what = `rule ${id || (typeof input.query === "string" ? `matching "${input.query}"` : "?")}${rule ? ` "${rule.text.slice(0, 80)}"` : found.length > 1 ? ` (${found.length} rules match: nothing is deleted)` : ""}`;
   // what changes the rule's reach comes first and whole; only the reason is clipped
   const first = ["status", "enforce", "paths", "tools", "commands", "text", "expires"];
   const rank = (k: string) => (first.includes(k) ? first.indexOf(k) : 99);
