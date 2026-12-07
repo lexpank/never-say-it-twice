@@ -170,7 +170,7 @@ test("T2-T4 count only after it was shown, remind every time, block at 2, deny, 
   assert.equal(cmd("pnpm install").pre.json, null);
   // our own tools are never denied
   assert.equal(pre(`${OWN}remember`, { text: "x" }).json.hookSpecificOutput.permissionDecision, "allow");
-  assert.equal(pre(`${OWN}allow_once`, { rule_id: "r_pnpm", reason: "the user said so" }).json.hookSpecificOutput.permissionDecision, "allow");
+  assert.equal(pre(`${OWN}allow_once`, { rule_id: "r_pnpm", reason: "the user said so" }).json.hookSpecificOutput.permissionDecision, "ask", "S17: a pass is the user's click");
   assert.equal(cmd("npm install lodash").pre.json.hookSpecificOutput.permissionDecision, "deny", "the pass is given after the tool ran, not before");
   // allow_once (after it ran) lets exactly one action through, and it is not a violation
   const give = { rule_id: "r_pnpm", reason: "the user said so" };

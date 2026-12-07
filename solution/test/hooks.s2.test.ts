@@ -204,8 +204,23 @@ test("PreToolUse: own tools are approved under auto, left to the prompt under as
   assert.equal(hook("pre-tool-use", { tool_name: `${OWN}remember` }, { NSIT_APPROVE_MEMORY_TOOLS: "ask" }).stdout, "");
   mkdirSync(memoryPaths(p).dir, { recursive: true });
   writeFileSync(join(memoryPaths(p).dir, "config.json"), JSON.stringify({ approveMemoryTools: "ask" }));
-  assert.equal(hook("pre-tool-use", { tool_name: `${OWN}forget` }).stdout, "", "project config says ask");
+  assert.equal(hook("pre-tool-use", { tool_name: `${OWN}remember` }).stdout, "", "project config says ask");
   assert.equal(hook("pre-tool-use", { tool_name: "mcp__other_server__remember" }).stdout, "", "other MCP servers untouched");
+});
+
+test("S17 T1: allow_once, forget and update_rule ask in auto mode (default and explicit), with a plain description; the rest stay approved", () => {
+  const { p, hook } = session();
+  mutate(p, (r) => ({ rules: [...r, rule({ id: "r_ab12", text: "Use pnpm, not npm" })], value: null }));
+  const dec = (t: string, input: Record<string, unknown>, env = {}) => hook("pre-tool-use", { tool_name: `${OWN}${t}`, tool_input: input }, env).json.hookSpecificOutput;
+  for (const env of [{}, { NSIT_APPROVE_MEMORY_TOOLS: "auto" }]) {
+    assert.equal(dec("forget", { id: "r_ab12" }, env).permissionDecision, "ask");
+    assert.match(dec("forget", { id: "r_ab12" }, env).permissionDecisionReason, /Forget rule r_ab12 "Use pnpm, not npm"/);
+    assert.match(dec("update_rule", { id: "r_ab12", status: "retired" }, env).permissionDecisionReason, /Change rule r_ab12.*status="retired"/);
+    assert.equal(dec("update_rule", { id: "r_ab12", why: "x" }, env).permissionDecision, "ask");
+    assert.equal(dec("allow_once", { rule_id: "r_ab12", reason: "x" }, env).permissionDecision, "ask");
+    for (const t of ["remember", "list_rules", "check_rules", "curate", "propose_check"]) assert.equal(dec(t, {}, env).permissionDecision, "allow", t);
+  }
+  assert.equal(hook("pre-tool-use", { tool_name: `${OWN}forget`, tool_input: { id: "r_ab12" } }, { NSIT_APPROVE_MEMORY_TOOLS: "ask" }).json.hookSpecificOutput.permissionDecision, "ask");
 });
 
 test("PreToolUse: rules for the file or command, nothing elsewhere, no permission decision", () => {

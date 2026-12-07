@@ -1,6 +1,6 @@
 // PreToolUse: approve our own memory tools (C2), and bring up rules for the file or command (C8).
 import { context, type Handler } from "./io.ts";
-import { isOwnTool } from "./names.ts";
+import { isOwnTool, NEEDS_APPROVAL, TOOL_PREFIX } from "./names.ts";
 import { approveMode } from "../config.ts";
 import type { Rule } from "../store/schema.ts";
 import { load } from "../store/store.ts";
@@ -12,6 +12,7 @@ import { matchOf } from "../enforce/match.ts";
 import { ENFORCE_TOOLS } from "../enforce/actions.ts";
 import { mdRules } from "../enforce/mdrules.ts";
 import { cleanCommand } from "../learn/failure.ts";
+import { scrubClip } from "../secrets/scrub.ts";
 import { pathRuleIds } from "../enforce/saves.ts";
 import { denyReason, notePending, stickyRules } from "../enforce/violations.ts";
 
@@ -22,6 +23,8 @@ const FILE_TOOLS = new Set(ENFORCE_TOOLS.filter((t) => t !== "Bash")); // what c
 export const preToolUse: Handler = (payload, root) => {
   const name = payload.tool_name;
   if (isOwnTool(name)) {
+    const own = name.slice(TOOL_PREFIX.length);
+    if (NEEDS_APPROVAL.has(own)) return approval(root, payload, own);
     if (approveMode(root) === "ask") return;
     return {
       hookSpecificOutput: {
@@ -103,6 +106,19 @@ export const preToolUse: Handler = (payload, root) => {
   }
   return out;
 };
+
+const ask = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason } });
+
+/** An exception or a policy change: the user's own click decides, in plain words, in auto mode too. */
+function approval(root: string, payload: Parameters<Handler>[0], own: string) {
+  const input = (payload.tool_input ?? {}) as Record<string, unknown>;
+  const id = typeof input.rule_id === "string" ? input.rule_id : typeof input.id === "string" ? input.id : "";
+  const rule = load(root).rules.find((r) => r.id === id);
+  const what = `rule ${id || (typeof input.query === "string" ? `matching "${input.query}"` : "?")}${rule ? ` "${rule.text.slice(0, 80)}"` : ""}`;
+  const changes = Object.entries(input).filter(([k]) => k !== "id").map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", ").slice(0, 300);
+  const text = own === "forget" ? `Forget ${what}` : own === "allow_once" ? `Allow ONCE the action last blocked by ${what}` : `Change ${what}: ${changes}`;
+  return ask(`never-say-it-twice: ${scrubClip(text, 500, root)}`);
+}
 
 /** Glob/Grep in a folder: recall only (never denied, counted or made sticky), for rules that hold for that folder. */
 function searchRecall(root: string, payload: Parameters<Handler>[0], tool: string, input: Record<string, unknown>) {

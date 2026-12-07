@@ -2244,6 +2244,7 @@ function ruleBlock(title, rules) {
 var TOOL_PREFIX = "mcp__plugin_never-say-it-twice_memory__";
 var tool = (name) => `${TOOL_PREFIX}${name}`;
 var isOwnTool = (name) => typeof name === "string" && name.startsWith(TOOL_PREFIX);
+var NEEDS_APPROVAL = /* @__PURE__ */ new Set(["allow_once", "forget", "update_rule"]);
 
 // src/enforce/saves.ts
 var esc2 = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -3333,6 +3334,8 @@ var FILE_TOOLS = new Set(ENFORCE_TOOLS.filter((t) => t !== "Bash"));
 var preToolUse = (payload, root) => {
   const name = payload.tool_name;
   if (isOwnTool(name)) {
+    const own = name.slice(TOOL_PREFIX.length);
+    if (NEEDS_APPROVAL.has(own)) return approval(root, payload, own);
     if (approveMode(root) === "ask") return;
     return {
       hookSpecificOutput: {
@@ -3407,6 +3410,16 @@ var preToolUse = (payload, root) => {
   }
   return out;
 };
+var ask = (reason) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason } });
+function approval(root, payload, own) {
+  const input = payload.tool_input ?? {};
+  const id = typeof input.rule_id === "string" ? input.rule_id : typeof input.id === "string" ? input.id : "";
+  const rule = load(root).rules.find((r) => r.id === id);
+  const what2 = `rule ${id || (typeof input.query === "string" ? `matching "${input.query}"` : "?")}${rule ? ` "${rule.text.slice(0, 80)}"` : ""}`;
+  const changes = Object.entries(input).filter(([k]) => k !== "id").map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", ").slice(0, 300);
+  const text3 = own === "forget" ? `Forget ${what2}` : own === "allow_once" ? `Allow ONCE the action last blocked by ${what2}` : `Change ${what2}: ${changes}`;
+  return ask(`never-say-it-twice: ${scrubClip(text3, 500, root)}`);
+}
 function searchRecall(root, payload, tool2, input) {
   const dir = typeof input.path === "string" ? relativeTo(root, input.path) : void 0;
   if (!dir) return;
