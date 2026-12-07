@@ -9,7 +9,7 @@ import { EDIT_TOOLS, isEnforceable } from "./actions.ts";
 export type Action = { tool: string; path?: string; command?: string; root?: string };
 type Match = NonNullable<NonNullable<Rule["enforce"]>["match"]>;
 
-export const FORBID = /\b(?:not|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
+export const FORBID = /\b(?:not(?!\s+(?:every|all|always|only|just|necessarily|each)\b)|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
 
 /** A forbid clause runs to the next , ; dash, ": ", "(" or sentence end: a "." inside a name (deploy.sh) or a backtick span does not end it. */
 export const CLAUSE = /^(?:`[^`]*`|(?! [-–—] |[—–]|: |\()[^.;,\n`]|\.(?=\S))*/;
@@ -45,11 +45,14 @@ export function forbiddenPaths(text: string): { paths: string[]; vcs: boolean } 
     const clause = CLAUSE.exec(text.slice(m.index + m[0].length))![0];
     if (inverted(clause)) continue;
     // the verb must reach the path through at most 3 filler words: "write tests in src/" is about tests, not src/
-    const verb = /\b(edit|touch|modify|change|write|delete|remove|add|commit(?: to)?)\s+(?:(?:the|any|anything|files?|code|in|inside|under|within|to|of|this|that)\s+){0,3}(?=`[^`\s]+`|[\w@.~-]+\/|[\w-]+\.[a-z0-9]{1,5}\b)/i.exec(clause);
+    const verb = /\b(edit|touch|modify|change|write|delete|remove|add|commit(?: to)?)\s+(?:(?:the|any|anything|files?|in|inside|under|within|to|of|this|that)\s+){0,3}(?=`[^`\s]+`|[\w@.~-]+\/|[\w-]+\.[a-z0-9]{1,5}\b)/i.exec(clause);
     if (!verb) continue;
     if (!/^(?:add|commit)/i.test(verb[1]!)) vcs = false;
-    for (const t of clause.slice(verb.index + verb[0].length).match(/`[^`\s]+`|[\w@.~-]+\/[\w@.~\-/*]*|[\w-]+\.[a-z0-9]{1,5}\b/g) ?? []) {
-      const p = t.replace(/`/g, "");
+    const named = clause.slice(verb.index + verb[0].length);
+    for (const tm of named.matchAll(/`[^`\s]+`|[\w@.~-]+\/[\w@.~\-/*]*|[\w-]+\.[a-z0-9]{1,5}\b/g)) {
+      const rest = named.slice(tm.index + tm[0].length);
+      if (/^\s*(?:that|which|with|using)\b/i.test(rest) || (/\b(?:manually|by hand)\b/i.test(rest) && !/^\s*(?:manually|by hand)\b/i.test(rest))) continue; // a qualified action ("src/ that uses eval", "package.json versions manually") is not the whole path
+      const p = tm[0].replace(/`/g, "");
       if (!p.includes("/") && !/\.\w{1,5}$/.test(p)) continue;
       if (/[*?{]/.test(p)) out.push(p);
       else if (p.endsWith("/")) out.push(p.slice(0, -1), p + "**");

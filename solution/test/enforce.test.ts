@@ -384,7 +384,7 @@ test("S6.2 update_rule remind on a blocked rule is a lowering: 2 more violations
   viaSessions(root, data, 2);
   assert.equal(load(root).rules[0]!.enforce?.mode, "block");
   assert.equal(call("update_rule", { id, enforce: { mode: "remind" } }, root).isError, false);
-  assert.deepEqual(load(root).rules[0]!.enforce, { mode: "remind", lowered: true, match: { commands: ["\\bnpm\\b"] } }); // S16: the derived form is stored
+  assert.deepEqual(load(root).rules[0]!.enforce, { mode: "remind", lowered: true, match: { commands: ["\\bnpm\\b"] }, derived: true }); // S16: the derived form is stored
   viaSessions(root, data, 2, 10);
   assert.equal(count(root, id), 2);
   assert.equal(load(root).rules[0]!.enforce?.mode, "remind");

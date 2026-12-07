@@ -120,18 +120,26 @@ export const lineHash = (text: string) => createHash("sha1").update(text.toLower
 
 /** Where a promoted rule's source line is now: a loaded instruction line with the same hash, or undefined when none says it any more. */
 export function sourceLine(root: string, r: Rule): Line | undefined {
-  return r.source ? scan(root).lines.find((l) => loadedAtStart(root, l.file) && lineHash(l.part ?? l.text) === r.source!.hash) : undefined;
+  return r.source ? loadedLines(root).find((l) => l.hash === r.source!.hash) : undefined;
+}
+
+/** The loaded instruction lines with their hashes: one scan, each file's `paths:` check once. */
+function loadedLines(root: string): (Line & { hash: string })[] {
+  const ok = new Map<string, boolean>();
+  return scan(root).lines.filter((l) => ok.get(l.file) ?? (ok.set(l.file, loadedAtStart(root, l.file)), ok.get(l.file))).map((l) => ({ ...l, hash: lineHash(l.part ?? l.text) }));
 }
 
 /** What a rule laid over by its source says when the source went. */
 export const sourceGoneWhy = (r: Rule) => `source line in ${r.source!.file} changed or was removed`;
 
-/** A promoted CLAUDE.md rule whose line is gone reads as retired here (rules.json is untouched until the sweep): it denies and counts nothing. */
+/** A promoted CLAUDE.md rule whose line is not in this checkout reads as retired here: it denies and counts nothing. rules.json is never changed for it (another branch may still have the line). */
 export function overlaySource(root: string, rules: Rule[]): Rule[] {
+  let hashes: Set<string> | undefined;
   for (const r of rules) {
     if (!r.source || r.status !== "active") continue;
     try {
-      if (!sourceLine(root, r)) (r.status = "retired"), (r.ended = { at: new Date().toISOString(), why: sourceGoneWhy(r) });
+      hashes ??= new Set(loadedLines(root).map((l) => l.hash));
+      if (!hashes.has(r.source.hash)) (r.status = "retired"), (r.ended = { at: new Date().toISOString(), why: sourceGoneWhy(r) });
     } catch {
       /* cannot tell: the rule stays */
     }

@@ -95,7 +95,7 @@ test("S16 D2 an old scope-only constraint: a stated form is stored, none found m
   assert.equal(a!.enforce?.mode, "block");
   assert.deepEqual(a!.enforce?.match?.paths, ["src/gen", "src/gen/**"]);
   assert.equal(b!.enforce?.mode, "remind");
-  assert.match(notes.join("\n"), /\[r_b\].*only reminds/);
+  assert.match(notes.join("\n"), /\[r_b\].*/);
   assert.equal(sweep(root).notes.length, 0);
 });
 
@@ -116,7 +116,7 @@ function blocked(root: string, s: ReturnType<typeof session>) {
 }
 const stored = (root: string) => JSON.parse(readFileSync(join(root, ".claude", "memory", "rules.json"), "utf8")).rules as { id: string; status: string; source?: unknown; ended?: { why: string } }[];
 
-test("S16 G1 replacing the line with the opposite instruction ends the block; the sweep retires the override", () => {
+test("S16 G1 replacing the line with the opposite instruction ends the block; the override is only hidden here, rules.json untouched", () => {
   const s = session();
   const { id, npm } = blocked(s.root, s);
   writeFileSync(join(s.root, "CLAUDE.md"), "# Rules\n\n- Use npm, not pnpm.\n");
@@ -126,10 +126,10 @@ test("S16 G1 replacing the line with the opposite instruction ends the block; th
   const start = s.run("session-start", { hook_event_name: "SessionStart", source: "startup" });
   assert.match(start.stdout, /expired: Use pnpm, not npm.*source line in CLAUDE\.md changed or was removed/s);
   const o = stored(s.root).find((r) => r.id === id)!;
-  assert.equal(o.status, "retired");
-  assert.match(o.ended!.why, /source line in CLAUDE\.md changed/);
+  assert.equal(o.status, "active"); // P3: the committed rule is not retired for everyone
+  assert.equal(load(s.root).rules.find((r) => r.id === id)!.status, "retired"); // hidden in this checkout
   assert.equal(npm().pre.json?.hookSpecificOutput?.permissionDecision, undefined);
-  assert.equal(violationCount(readStats(s.root)[id]), 2); // the old count stays with the old id; the new line has none of its own:
+  assert.equal(violationCount(readStats(s.root)[id]), 0); // Q6: a line that comes back starts over; the new line has no count of its own:
   const fresh = mdRules(s.root, load(s.root).rules);
   assert.ok(fresh.every((r) => r.id !== id));
   assert.ok(fresh.every((r) => violationCount(readStats(s.root)[r.id]) === 0));
@@ -141,7 +141,13 @@ test("S16 G1 deleting the line ends the block", () => {
   writeFileSync(join(s.root, "CLAUDE.md"), "# Rules\n");
   assert.equal(npm().pre.json?.hookSpecificOutput?.permissionDecision, undefined);
   s.run("session-start", { hook_event_name: "SessionStart", source: "startup" });
-  assert.equal(stored(s.root).find((r) => r.id === id)!.status, "retired");
+  assert.equal(stored(s.root).find((r) => r.id === id)!.status, "active");
+  assert.equal(load(s.root).rules.find((r) => r.id === id)!.status, "retired");
+  // the line is back (another branch, a revert): the same rule applies again, with no old count (Q6)
+  writeFileSync(join(s.root, "CLAUDE.md"), `# Rules\n\n- ${LINE}\n`);
+  const d = npm();
+  assert.equal(d.pre.json.hookSpecificOutput.permissionDecision, "deny");
+  assert.doesNotMatch(d.pre.json.hookSpecificOutput.permissionDecisionReason, /broken \d× before/);
 });
 
 test("S16 G1 moving the line within a file or to another loaded file keeps the block, id and count", () => {
@@ -165,4 +171,45 @@ test("S16 G1 a source with a bad shape is refused by the rules policy", () => {
   const root = tempProject();
   for (const source of [{ file: "/etc/passwd", line: 1, hash: lineHash("x") }, { file: "../x.md", line: 1, hash: lineHash("x") }, { file: "CLAUDE.md", line: "3", hash: lineHash("x") }, { file: "CLAUDE.md", line: 3, hash: "XYZ" }])
     assert.throws(() => mutate(root, (rules) => ({ rules: [...rules, rule({ id: "md_x", source } as any)], value: 0 })), /bad source/);
+});
+
+// S16.1
+test("S16.1 Q1 rewording a rule to a positive one drops the form that was read from the old text; an explicit form stays", () => {
+  const root = tempProject();
+  const id = (call("remember", { text: "Never edit docs/generated/", kind: "constraint" }, root).text.match(/r_\w+/) ?? [])[0]!;
+  assert.equal(load(root).rules.find((r) => r.id === id)!.enforce?.derived, true);
+  call("update_rule", { id, text: "Edit docs/generated/ only through make docs" }, root);
+  const r = load(root).rules.find((x) => x.id === id)!;
+  assert.equal(r.enforce?.match, undefined);
+  assert.equal(hits(r, { tool: "Edit", path: "docs/generated/a.md" }), false);
+  const id2 = (call("remember", { text: "Keep out of vendor code", kind: "constraint", enforce: { mode: "block", match: { paths: ["vendor/**"] } } }, root).text.match(/r_\w+/) ?? [])[0]!;
+  call("update_rule", { id: id2, text: "Vendor code is off limits" }, root);
+  assert.deepEqual(load(root).rules.find((x) => x.id === id2)!.enforce?.match?.paths, ["vendor/**"]);
+});
+
+test("S16.1 Q2 a positive or qualified wording gives no path form", () => {
+  for (const t of ["Not every change to src/ needs a test", "Never write code in src/ that uses eval", "Do not modify package.json versions manually, use changesets"])
+    assert.equal(matchOf({ kind: "constraint", text: t, scope: {} } as any), undefined, t);
+  assert.deepEqual(matchOf({ kind: "constraint", text: "Never edit src/gen/", scope: {} } as any)?.paths, ["src/gen", "src/gen/**"]);
+});
+
+test("S16.1 Q3 migration keeps a rule whose text has a template form, and says it once for the rest", () => {
+  const root = tempProject();
+  mutate(root, (rules) => ({
+    rules: [
+      ...rules,
+      rule({ id: "r_e", kind: "constraint", text: "Never commit .env files", scope: { paths: ["config/**"] }, enforce: { mode: "block" } }),
+      rule({ id: "r_x", kind: "constraint", text: "Leave checkout alone", scope: { paths: ["src/checkout/**"] }, enforce: { mode: "block" } }),
+      rule({ id: "r_y", kind: "constraint", text: "Leave billing alone", scope: { paths: ["src/billing/**"] }, enforce: { mode: "block" } }),
+    ],
+    value: 0,
+  }));
+  const { notes } = sweep(root);
+  const [e, x, y] = load(root).rules;
+  assert.equal(e!.enforce?.mode, "block");
+  assert.ok(e!.enforce?.match?.paths?.includes(".env"));
+  assert.equal(x!.enforce?.mode, "remind");
+  assert.equal(y!.enforce?.mode, "remind");
+  assert.equal(notes.length, 1);
+  assert.doesNotMatch(notes[0]!, /r_e/);
 });

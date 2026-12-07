@@ -6,11 +6,11 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { load, mutate, readStore, writeLife } from "../store/store.ts";
 import { readLife, type Life } from "../store/lifestate.ts";
+import { updateStats } from "../state/stats.ts";
 import { memoryPaths, projectRoot, relInside } from "../store/paths.ts";
 import type { Expiry, Rule, Status } from "../store/schema.ts";
 import { sourceGoneWhy, sourceLine } from "../curate/claudemd.ts";
-import { EDIT_TOOLS } from "../enforce/actions.ts";
-import { forbiddenPaths } from "../enforce/match.ts";
+import { matchOf } from "../enforce/match.ts";
 import { matchesGlob } from "../recall/glob.ts";
 import { contextFor, scrub, scrubClip } from "../secrets/scrub.ts";
 import { audit } from "../util/log.ts";
@@ -183,44 +183,52 @@ export type SweepOpts = {
 
 /** The forbidden form a constraint states, for the rules that only blocked through their path scope: stored explicitly, or (none found) a reminder. */
 const pathOnly = (r: Rule) => (r.status === "active" || r.status === "stale") && r.kind === "constraint" && !!r.scope.paths?.length && !r.enforce?.match;
-const lowered = (r: Rule) => pathOnly(r) && r.enforce?.mode === "block" && !forbiddenPaths(r.text).paths.length;
+// the scope is left out: it says where the rule is shown, and a template or command in the text is a stated form too
+const found = (r: Rule) => matchOf({ ...r, scope: { ...r.scope, paths: undefined } });
+const lowered = (r: Rule) => pathOnly(r) && r.enforce?.mode === "block" && !found(r);
 function migrateScopeOnly(root: string, rules: Rule[]): string[] {
-  if (!rules.some((r) => pathOnly(r) && (lowered(r) || forbiddenPaths(r.text).paths.length))) return [];
+  if (!rules.some((r) => pathOnly(r) && (lowered(r) || found(r)))) return [];
   return mutate(root, (all) => {
-    const notes: string[] = [];
+    const low: Rule[] = [];
     for (const r of all) {
       if (!pathOnly(r)) continue;
-      const f = forbiddenPaths(r.text);
-      if (f.paths.length) r.enforce = { ...r.enforce, mode: r.enforce?.mode ?? "remind", match: { tools: f.vcs ? [] : EDIT_TOOLS, paths: f.paths } };
-      else if (r.enforce?.mode === "block") {
-        r.enforce = { ...r.enforce, mode: "remind" };
-        notes.push(`[${r.id}] "${short(r.text)}" no longer blocks edits in its folder: it names no forbidden action, so it only reminds. Say what is forbidden (update_rule enforce.match) to block again.`);
-      }
+      const m = found(r);
+      if (m) r.enforce = { ...r.enforce, mode: r.enforce?.mode ?? "remind", match: m, derived: true };
+      else if (r.enforce?.mode === "block") (r.enforce = { ...r.enforce, mode: "remind" }), low.push(r);
     }
+    const notes = low.length ? [`${low.length} rule(s) named no forbidden action and only remind now (they blocked every edit in their folder; say what is forbidden with update_rule enforce.match to block again): ${low.map((r) => `[${r.id}] "${short(r.text)}"`).join("; ")}`] : [];
     return { rules: all, value: notes };
   }).value;
 }
 
-/** Promoted CLAUDE.md rules (S16): retired when their source line changed or went, and following the line when it moved. */
+/** Promoted CLAUDE.md rules (S16): follow the line when it moved; when it is gone from this checkout say so once and forget its count. Nothing is retired in rules.json: the overlay (claudemd.ts) hides the rule here only. */
 function checkSources(root: string): Change[] {
   const raw = readStore(memoryPaths(root)).rules.filter((r) => r.source && r.status === "active");
-  const at = new Date().toISOString();
   const place = (r: Rule) => { try { return sourceLine(root, r) ?? null; } catch { return undefined; } }; // undefined: cannot tell
-  if (!raw.some((r) => { const l = place(r); return l === null || (l && (l.file !== r.source!.file || l.line !== r.source!.line)); })) return [];
-  return mutate(root, (all) => {
-    const out: Change[] = [];
-    for (const r of all) {
-      if (!r.source || r.status !== "active") continue;
-      const l = place(r);
-      if (l === null) {
-        const why = sourceGoneWhy(r);
-        r.status = "retired";
-        r.ended = { at, why };
-        out.push({ id: r.id, text: r.text, from: "active", to: "expired", why });
-      } else if (l) r.source = { ...r.source, file: l.file, line: l.line };
-    }
-    return { rules: all, value: out };
-  }).value;
+  const life = readLife(root);
+  const was = new Set(life.srcGone);
+  const gone = new Set<string>();
+  const out: Change[] = [];
+  let moved = false;
+  for (const r of raw) {
+    const l = place(r);
+    if (l === undefined && was.has(r.id)) gone.add(r.id);
+    else if (l === null) {
+      gone.add(r.id);
+      if (!was.has(r.id)) out.push({ id: r.id, text: r.text, from: "active", to: "expired", why: sourceGoneWhy(r) });
+    } else if (l && (l.file !== r.source!.file || l.line !== r.source!.line)) moved = true;
+  }
+  if (moved)
+    mutate(root, (all) => {
+      for (const r of all) {
+        const l = r.source && r.status === "active" ? place(r) : undefined;
+        if (l) r.source = { ...r.source!, file: l.file, line: l.line };
+      }
+      return { rules: all, value: 0 };
+    });
+  if (out.length) updateStats(root, (st) => void out.forEach((c) => delete st[c.id])); // a line that comes back starts with no count
+  if (out.length || gone.size !== was.size) writeLife(root, { ...life, srcGone: [...gone] });
+  return out;
 }
 
 export function sweep(root: string, opts: SweepOpts = {}): { changes: Change[]; checked: number; notes: string[] } {

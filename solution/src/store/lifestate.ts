@@ -15,6 +15,8 @@ export type Life = {
   bases: Record<string, string>;
   /** "tip|default sha" -> does the default branch hold all of the branch's changes (squash merge)? */
   squash: Record<string, boolean>;
+  /** Promoted CLAUDE.md rules whose line is not in this checkout (told once; the rule is hidden here by an overlay). */
+  srcGone?: string[];
   /** The stale list Claude was last told about. */
   staleShown?: string;
   /** When the user was last told what the rules did (saves and breaks). */

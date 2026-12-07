@@ -251,7 +251,7 @@ const remember: Tool = {
     if (absolute) enforce = { mode: "block" };
     // The forbidden form read from the text is stored, so rules.json and the dry run show what is enforced. A lesson keeps its failing command in its scope.
     const derived = enforce?.match || kind === "lesson" ? undefined : matchOf({ kind, text: textIn, scope } as Rule);
-    const stored: Enforce | undefined = derived ? { mode: enforce?.mode ?? "remind", match: derived } : enforce;
+    const stored: Enforce | undefined = derived ? { mode: enforce?.mode ?? "remind", match: derived, derived: true } : enforce;
     const replaces = strList(args.replaces, "replaces") ?? [];
     // Only what exists now is recorded: a typo or a planned file must not make the rule "stale" later.
     const anchors = deriveAnchors(root, textIn, paths, cleanAnchors(strList(args.anchors, "anchors"), root));
@@ -481,11 +481,16 @@ const updateRule: Tool = {
       else if (textIn || paths || clear(args.paths)) r.scope.topics = deriveTopics(r.text, r.scope.paths);
       if (expires) r.expires = expires;
       else if (args.expires === null) delete r.expires;
+      if (textIn && r.enforce?.derived && !enf?.match) {
+        const m = matchOf({ ...r, enforce: undefined }); // a new text: read the form again (a positive wording has none)
+        if (m) r.enforce.match = m;
+        else (delete r.enforce.match, (r.enforce.mode = "remind"));
+      }
       if (enf) {
         const match = enf.match ?? r.enforce?.match;
         const mode = enf.mode ?? r.enforce?.mode ?? "remind";
         const lowered = enf.mode ? enf.mode === "remind" : r.enforce?.lowered; // only an explicit remind from update_rule is a lowering
-        r.enforce = { mode, ...(lowered ? { lowered } : {}), ...(match ? { match } : {}) };
+        r.enforce = { mode, ...(lowered ? { lowered } : {}), ...(match ? { match } : {}), ...(!enf.match && r.enforce?.derived ? { derived: true } : {}) };
         needMatch(r);
       } else if (args.enforce === null) delete r.enforce;
       // Anchors: as given, or re-derived from new paths (only what exists is recorded).

@@ -27,6 +27,8 @@ export type Enforce = {
   mode: "remind" | "block";
   /** Set by update_rule when the user lowered the rule to remind: it never escalates. */
   lowered?: boolean;
+  /** The match was read from the text (not given): a new text reads it again. */
+  derived?: boolean;
 };
 
 export type Rule = {
@@ -91,7 +93,7 @@ export function ruleProblem(r: unknown): string | null {
   if (!optStrArr(r.anchors) || !optStrArr(r.supersedes)) return "bad anchors/supersedes";
   if (r.enforce !== undefined) {
     const e = r.enforce;
-    if (!isObj(e) || (e.match !== undefined && !isObj(e.match)) || (e.mode !== "remind" && e.mode !== "block") || (e.lowered !== undefined && typeof e.lowered !== "boolean")) return "bad enforce";
+    if (!isObj(e) || (e.match !== undefined && !isObj(e.match)) || (e.mode !== "remind" && e.mode !== "block") || (e.lowered !== undefined && typeof e.lowered !== "boolean") || (e.derived !== undefined && typeof e.derived !== "boolean")) return "bad enforce";
   }
   return null;
 }

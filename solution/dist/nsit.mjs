@@ -39,7 +39,7 @@ function ruleProblem(r) {
   if (!optStrArr(r.anchors) || !optStrArr(r.supersedes)) return "bad anchors/supersedes";
   if (r.enforce !== void 0) {
     const e = r.enforce;
-    if (!isObj(e) || e.match !== void 0 && !isObj(e.match) || e.mode !== "remind" && e.mode !== "block" || e.lowered !== void 0 && typeof e.lowered !== "boolean") return "bad enforce";
+    if (!isObj(e) || e.match !== void 0 && !isObj(e.match) || e.mode !== "remind" && e.mode !== "block" || e.lowered !== void 0 && typeof e.lowered !== "boolean" || e.derived !== void 0 && typeof e.derived !== "boolean") return "bad enforce";
   }
   return null;
 }
@@ -331,10 +331,10 @@ function pieces(v) {
 }
 var plainSecret = (v) => v.length >= 8 && !/^[A-Za-z]+$/.test(v) && !/^\d+$/.test(v) && !/^(?:[A-Za-z]:)?[\\/.~]|^[\w.-]+(?:\/[\w.-]+)+\/?$/.test(v) && !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(v);
 function readEnv(projectRoot2, env) {
-  const found = /* @__PURE__ */ new Map();
+  const found2 = /* @__PURE__ */ new Map();
   const add = (name, v) => {
     const secretNamed = SECRET_ENV_NAME.test(name) && !NOT_SECRET_ENV_NAME.test(name);
-    for (const [x, strong] of pieces(v)) if (usefulValue(x) && (strong || secretNamed || plainSecret(x)) && !found.has(x)) found.set(x, name);
+    for (const [x, strong] of pieces(v)) if (usefulValue(x) && (strong || secretNamed || plainSecret(x)) && !found2.has(x)) found2.set(x, name);
   };
   for (const [name, v] of Object.entries(env)) {
     if (v && (SECRET_ENV_NAME.test(name) && !NOT_SECRET_ENV_NAME.test(name) || /(?:URL|URI|DSN)$/i.test(name) && /:\/\/[^/\s@]*:[^/\s@]+@/.test(v))) add(name, v);
@@ -347,7 +347,7 @@ function readEnv(projectRoot2, env) {
       }
     }
   }
-  return found;
+  return found2;
 }
 var cache = /* @__PURE__ */ new Map();
 function contextFor(projectRoot2) {
@@ -362,8 +362,8 @@ function contextFor(projectRoot2) {
   const key = projectRoot2 ?? "";
   const hit = cache.get(key);
   if (hit && hit.stamp === stamp) return hit.ctx;
-  const found = readEnv(projectRoot2, process.env);
-  const ctx = { envValues: [...found.keys()].sort((a, b) => b.length - a.length), envNames: Object.fromEntries(found) };
+  const found2 = readEnv(projectRoot2, process.env);
+  const ctx = { envValues: [...found2.keys()].sort((a, b) => b.length - a.length), envNames: Object.fromEntries(found2) };
   cache.set(key, { stamp, ctx });
   return ctx;
 }
@@ -892,14 +892,20 @@ function loadedAtStart(root, file3) {
 }
 var lineHash = (text3) => createHash("sha1").update(text3.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()).digest("hex");
 function sourceLine(root, r) {
-  return r.source ? scan(root).lines.find((l) => loadedAtStart(root, l.file) && lineHash(l.part ?? l.text) === r.source.hash) : void 0;
+  return r.source ? loadedLines(root).find((l) => l.hash === r.source.hash) : void 0;
+}
+function loadedLines(root) {
+  const ok2 = /* @__PURE__ */ new Map();
+  return scan(root).lines.filter((l) => ok2.get(l.file) ?? (ok2.set(l.file, loadedAtStart(root, l.file)), ok2.get(l.file))).map((l) => ({ ...l, hash: lineHash(l.part ?? l.text) }));
 }
 var sourceGoneWhy = (r) => `source line in ${r.source.file} changed or was removed`;
 function overlaySource(root, rules) {
+  let hashes;
   for (const r of rules) {
     if (!r.source || r.status !== "active") continue;
     try {
-      if (!sourceLine(root, r)) r.status = "retired", r.ended = { at: (/* @__PURE__ */ new Date()).toISOString(), why: sourceGoneWhy(r) };
+      hashes ??= new Set(loadedLines(root).map((l) => l.hash));
+      if (!hashes.has(r.source.hash)) r.status = "retired", r.ended = { at: (/* @__PURE__ */ new Date()).toISOString(), why: sourceGoneWhy(r) };
     } catch {
     }
   }
@@ -1419,7 +1425,7 @@ var notEnforceable = (tools) => (tools ?? []).filter((t) => !isEnforceable(t));
 var renderTable = () => ["| Action | Tools | Matched by | What counts |", "|---|---|---|---|", ...ENFORCEABLE.map((a) => `| ${a.action} | ${a.tools.map((t) => `\`${t}\``).join(", ")} | ${a.matcher} | ${a.how} |`)].join("\n");
 
 // src/enforce/match.ts
-var FORBID = /\b(?:not|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
+var FORBID = /\b(?:not(?!\s+(?:every|all|always|only|just|necessarily|each)\b)|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
 var CLAUSE = /^(?:`[^`]*`|(?! [-–—] |[—–]|: |\()[^.;,\n`]|\.(?=\S))*/;
 var regex = (p) => {
   try {
@@ -1445,11 +1451,14 @@ function forbiddenPaths(text3) {
   for (const m2 of text3.matchAll(FORBID)) {
     const clause = CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0];
     if (inverted(clause)) continue;
-    const verb = /\b(edit|touch|modify|change|write|delete|remove|add|commit(?: to)?)\s+(?:(?:the|any|anything|files?|code|in|inside|under|within|to|of|this|that)\s+){0,3}(?=`[^`\s]+`|[\w@.~-]+\/|[\w-]+\.[a-z0-9]{1,5}\b)/i.exec(clause);
+    const verb = /\b(edit|touch|modify|change|write|delete|remove|add|commit(?: to)?)\s+(?:(?:the|any|anything|files?|in|inside|under|within|to|of|this|that)\s+){0,3}(?=`[^`\s]+`|[\w@.~-]+\/|[\w-]+\.[a-z0-9]{1,5}\b)/i.exec(clause);
     if (!verb) continue;
     if (!/^(?:add|commit)/i.test(verb[1])) vcs = false;
-    for (const t of clause.slice(verb.index + verb[0].length).match(/`[^`\s]+`|[\w@.~-]+\/[\w@.~\-/*]*|[\w-]+\.[a-z0-9]{1,5}\b/g) ?? []) {
-      const p = t.replace(/`/g, "");
+    const named = clause.slice(verb.index + verb[0].length);
+    for (const tm of named.matchAll(/`[^`\s]+`|[\w@.~-]+\/[\w@.~\-/*]*|[\w-]+\.[a-z0-9]{1,5}\b/g)) {
+      const rest = named.slice(tm.index + tm[0].length);
+      if (/^\s*(?:that|which|with|using)\b/i.test(rest) || /\b(?:manually|by hand)\b/i.test(rest) && !/^\s*(?:manually|by hand)\b/i.test(rest)) continue;
+      const p = tm[0].replace(/`/g, "");
       if (!p.includes("/") && !/\.\w{1,5}$/.test(p)) continue;
       if (/[*?{]/.test(p)) out.push(p);
       else if (p.endsWith("/")) out.push(p.slice(0, -1), p + "**");
@@ -1661,8 +1670,8 @@ function forbidden(text3) {
   const ticked = [...text3.matchAll(/`([^`]+)`/g)].filter((m2) => isCommand(m2[1])).map((m2) => bound(esc(m2[1])));
   const candidates = [...programForms(text3), ...ticked];
   const { paths, vcs } = forbiddenPaths(text3);
-  const found = paths.length ? [] : forbiddenCommands(text3, candidates);
-  const commands = found.filter((c) => ticked.includes(c) || !found.some((t2) => ticked.includes(t2) && new RegExp(c).test(t2)));
+  const found2 = paths.length ? [] : forbiddenCommands(text3, candidates);
+  const commands = found2.filter((c) => ticked.includes(c) || !found2.some((t2) => ticked.includes(t2) && new RegExp(c).test(t2)));
   const use = recommended(text3);
   return { commands: commands.filter((c) => !use.some((w) => c === `(?<![\\w-])${esc(w)}(?![\\w-])` || c === bound(esc(w)))), paths, vcs };
 }
@@ -1688,7 +1697,7 @@ function derive(root) {
       kind: "constraint",
       scope: commands.length ? { commands } : { paths },
       // explicit where the generic reading of the text would not find the form again (a template) or Edit must stay free (commit/add)
-      ...commands.length && tpl ? { enforce: { mode: "remind", match: { commands } } } : !commands.length && vcs ? { enforce: { mode: "remind", match: { paths, tools: [] } } } : {},
+      ...commands.length && tpl ? { enforce: { mode: "remind", match: { commands }, derived: true } } : !commands.length && vcs ? { enforce: { mode: "remind", match: { paths, tools: [] }, derived: true } } : {},
       source: { file: l.file, line: l.line, hash: lineHash(text3) },
       status: "active"
     });
@@ -2405,26 +2414,24 @@ function evaluate(r, c) {
   return r.status === "stale" && e === "ok" && a === "ok" ? { status: "active", why: "what it points at is back" } : null;
 }
 var pathOnly = (r) => (r.status === "active" || r.status === "stale") && r.kind === "constraint" && !!r.scope.paths?.length && !r.enforce?.match;
-var lowered = (r) => pathOnly(r) && r.enforce?.mode === "block" && !forbiddenPaths(r.text).paths.length;
+var found = (r) => matchOf({ ...r, scope: { ...r.scope, paths: void 0 } });
+var lowered = (r) => pathOnly(r) && r.enforce?.mode === "block" && !found(r);
 function migrateScopeOnly(root, rules) {
-  if (!rules.some((r) => pathOnly(r) && (lowered(r) || forbiddenPaths(r.text).paths.length))) return [];
+  if (!rules.some((r) => pathOnly(r) && (lowered(r) || found(r)))) return [];
   return mutate(root, (all) => {
-    const notes = [];
+    const low = [];
     for (const r of all) {
       if (!pathOnly(r)) continue;
-      const f = forbiddenPaths(r.text);
-      if (f.paths.length) r.enforce = { ...r.enforce, mode: r.enforce?.mode ?? "remind", match: { tools: f.vcs ? [] : EDIT_TOOLS, paths: f.paths } };
-      else if (r.enforce?.mode === "block") {
-        r.enforce = { ...r.enforce, mode: "remind" };
-        notes.push(`[${r.id}] "${short(r.text)}" no longer blocks edits in its folder: it names no forbidden action, so it only reminds. Say what is forbidden (update_rule enforce.match) to block again.`);
-      }
+      const m2 = found(r);
+      if (m2) r.enforce = { ...r.enforce, mode: r.enforce?.mode ?? "remind", match: m2, derived: true };
+      else if (r.enforce?.mode === "block") r.enforce = { ...r.enforce, mode: "remind" }, low.push(r);
     }
+    const notes = low.length ? [`${low.length} rule(s) named no forbidden action and only remind now (they blocked every edit in their folder; say what is forbidden with update_rule enforce.match to block again): ${low.map((r) => `[${r.id}] "${short(r.text)}"`).join("; ")}`] : [];
     return { rules: all, value: notes };
   }).value;
 }
 function checkSources(root) {
   const raw = readStore(memoryPaths(root)).rules.filter((r) => r.source && r.status === "active");
-  const at2 = (/* @__PURE__ */ new Date()).toISOString();
   const place = (r) => {
     try {
       return sourceLine(root, r) ?? null;
@@ -2432,24 +2439,30 @@ function checkSources(root) {
       return void 0;
     }
   };
-  if (!raw.some((r) => {
+  const life = readLife(root);
+  const was = new Set(life.srcGone);
+  const gone = /* @__PURE__ */ new Set();
+  const out = [];
+  let moved = false;
+  for (const r of raw) {
     const l = place(r);
-    return l === null || l && (l.file !== r.source.file || l.line !== r.source.line);
-  })) return [];
-  return mutate(root, (all) => {
-    const out = [];
-    for (const r of all) {
-      if (!r.source || r.status !== "active") continue;
-      const l = place(r);
-      if (l === null) {
-        const why = sourceGoneWhy(r);
-        r.status = "retired";
-        r.ended = { at: at2, why };
-        out.push({ id: r.id, text: r.text, from: "active", to: "expired", why });
-      } else if (l) r.source = { ...r.source, file: l.file, line: l.line };
-    }
-    return { rules: all, value: out };
-  }).value;
+    if (l === void 0 && was.has(r.id)) gone.add(r.id);
+    else if (l === null) {
+      gone.add(r.id);
+      if (!was.has(r.id)) out.push({ id: r.id, text: r.text, from: "active", to: "expired", why: sourceGoneWhy(r) });
+    } else if (l && (l.file !== r.source.file || l.line !== r.source.line)) moved = true;
+  }
+  if (moved)
+    mutate(root, (all) => {
+      for (const r of all) {
+        const l = r.source && r.status === "active" ? place(r) : void 0;
+        if (l) r.source = { ...r.source, file: l.file, line: l.line };
+      }
+      return { rules: all, value: 0 };
+    });
+  if (out.length) updateStats(root, (st) => void out.forEach((c) => delete st[c.id]));
+  if (out.length || gone.size !== was.size) writeLife2(root, { ...life, srcGone: [...gone] });
+  return out;
 }
 function sweep(root, opts = {}) {
   const store = load(root);
@@ -2786,7 +2799,7 @@ function chain(command) {
   return out.filter((c) => c[0].length);
 }
 function parseCommand(command, error = "") {
-  const found = chain(command).flatMap((stages) => {
+  const found2 = chain(command).flatMap((stages) => {
     const t = [...stages[0]];
     const lead = [];
     for (; ; ) {
@@ -2810,8 +2823,8 @@ function parseCommand(command, error = "") {
     const last = stages.length > 1 ? basename3(stages.at(-1)[0] ?? "") : "";
     return [{ lead, words: words3, base, filtered: FILTERS.has(last) }];
   });
-  const x = found.length === 1 ? found[0] : found.find((f) => error.toLowerCase().includes(f.words.join(" ").toLowerCase()));
-  const pick = x ?? found.at(-1);
+  const x = found2.length === 1 ? found2[0] : found2.find((f) => error.toLowerCase().includes(f.words.join(" ").toLowerCase()));
+  const pick = x ?? found2.at(-1);
   if (!pick) return void 0;
   const program = pick.words.join(" ");
   const prefix = `(?:^|&&|\\|\\||[;|\\n])\\s*(?:(?:sudo|time|env|[A-Za-z_]\\w*=(?:'[^']*'|"[^"]*"|\\S*))\\s+)*(?:\\S*\\/)?`;
@@ -3119,7 +3132,7 @@ function countBreaks(root, sid, broken, action) {
       try {
         mutate(root, (rules) => {
           let x = rules.find((y) => y.id === r.id);
-          if (x?.source && x.status === "retired" && x.ended?.why === sourceGoneWhy(x)) rules.splice(rules.indexOf(x), 1), x = void 0;
+          if (x?.source && x.status === "retired" && x.ended?.why === sourceGoneWhy(x)) rules.splice(rules.indexOf(x), 1), x = void 0, updateStats(root, (st) => void delete st[r.id]);
           if (!x && r.id.startsWith("md_")) rules.push(x = { ...r });
           if (x && escalates(x)) {
             x.enforce = { ...x.enforce, mode: "block" };
@@ -3369,9 +3382,9 @@ var preToolUse = (payload, root) => {
   }
   const stickyIds = new Set(sticky.map((r) => r.id));
   const sid = payload.session_id ?? "unknown";
-  const found = recall(root, payload, all, situation, "action").filter((r) => !stickyIds.has(r.id));
-  const rules = overBudget(root, sid) ? found.filter((r) => r.kind === "lesson" || matchOf(r)) : found;
-  const paused = rules.length < found.length ? capNote(root, sid) : "";
+  const found2 = recall(root, payload, all, situation, "action").filter((r) => !stickyIds.has(r.id));
+  const rules = overBudget(root, sid) ? found2.filter((r) => r.kind === "lesson" || matchOf(r)) : found2;
+  const paused = rules.length < found2.length ? capNote(root, sid) : "";
   notePending(root, payload, all, action, passed, [...stickyIds, ...rules.map((r) => r.id)]);
   if (!rules.length && !sticky.length && !paused) return;
   const text3 = [
@@ -3875,7 +3888,7 @@ var remember = {
     const absolute = !enforce && who === "user" && ABSOLUTE.test(textIn) && !!matchOf({ kind, text: textIn, scope });
     if (absolute) enforce = { mode: "block" };
     const derived = enforce?.match || kind === "lesson" ? void 0 : matchOf({ kind, text: textIn, scope });
-    const stored = derived ? { mode: enforce?.mode ?? "remind", match: derived } : enforce;
+    const stored = derived ? { mode: enforce?.mode ?? "remind", match: derived, derived: true } : enforce;
     const replaces = strList(args.replaces, "replaces") ?? [];
     const anchors = deriveAnchors(root, textIn, paths, cleanAnchors(strList(args.anchors, "anchors"), root));
     const waits = expires?.type === "until-merged" && branchTips(newG(root))?.has(expires.branch) === false ? expires.branch : void 0;
@@ -4091,11 +4104,16 @@ var updateRule = {
       else if (textIn || paths || clear(args.paths)) r.scope.topics = deriveTopics(r.text, r.scope.paths);
       if (expires) r.expires = expires;
       else if (args.expires === null) delete r.expires;
+      if (textIn && r.enforce?.derived && !enf?.match) {
+        const m2 = matchOf({ ...r, enforce: void 0 });
+        if (m2) r.enforce.match = m2;
+        else delete r.enforce.match, r.enforce.mode = "remind";
+      }
       if (enf) {
         const match = enf.match ?? r.enforce?.match;
         const mode = enf.mode ?? r.enforce?.mode ?? "remind";
         const lowered2 = enf.mode ? enf.mode === "remind" : r.enforce?.lowered;
-        r.enforce = { mode, ...lowered2 ? { lowered: lowered2 } : {}, ...match ? { match } : {} };
+        r.enforce = { mode, ...lowered2 ? { lowered: lowered2 } : {}, ...match ? { match } : {}, ...!enf.match && r.enforce?.derived ? { derived: true } : {} };
         needMatch(r);
       } else if (args.enforce === null) delete r.enforce;
       const reanchor = anchorsIn !== void 0 || clear(args.anchors) || paths !== void 0 || clear(args.paths);

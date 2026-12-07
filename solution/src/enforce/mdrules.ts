@@ -83,7 +83,7 @@ function derive(root: string): Rule[] {
       kind: "constraint",
       scope: commands.length ? { commands } : { paths },
       // explicit where the generic reading of the text would not find the form again (a template) or Edit must stay free (commit/add)
-      ...(commands.length && tpl ? { enforce: { mode: "remind" as const, match: { commands } } } : !commands.length && vcs ? { enforce: { mode: "remind" as const, match: { paths, tools: [] } } } : {}),
+      ...(commands.length && tpl ? { enforce: { mode: "remind" as const, match: { commands }, derived: true } } : !commands.length && vcs ? { enforce: { mode: "remind" as const, match: { paths, tools: [] }, derived: true } } : {}),
       source: { file: l.file, line: l.line, hash: lineHash(text) },
       status: "active",
     });

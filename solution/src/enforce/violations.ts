@@ -141,7 +141,7 @@ export function countBreaks(root: string, sid: string, broken: Rule[], action: s
         mutate(root, (rules) => {
           let x = rules.find((y) => y.id === r.id);
           // a line that came back after its override was retired by the sweep starts over
-          if (x?.source && x.status === "retired" && x.ended?.why === sourceGoneWhy(x)) rules.splice(rules.indexOf(x), 1), (x = undefined);
+          if (x?.source && x.status === "retired" && x.ended?.why === sourceGoneWhy(x)) rules.splice(rules.indexOf(x), 1), (x = undefined), updateStats(root, (st) => void delete st[r.id]);
           if (!x && r.id.startsWith("md_")) rules.push((x = { ...r })); // a CLAUDE.md line becomes an override tied to its source line, same id
           if (x && escalates(x)) {
             x.enforce = { ...x.enforce, mode: "block" };
