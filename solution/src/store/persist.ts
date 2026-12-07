@@ -4,7 +4,7 @@ import { appendFileSync, closeSync, existsSync, fsyncSync, openSync, readFileSyn
 import { randomBytes } from "node:crypto";
 import { ruleProblem, type Rule } from "./schema.ts";
 import { render } from "./rulesmd.ts";
-import { containsKnown, contextFor, mostlySecret, scrub, scrubDeep, type Redaction } from "../secrets/scrub.ts";
+import { containsKnown, contextFor, mostlySecret, scrub, scrubDeep, type Redaction, type ScrubContext } from "../secrets/scrub.ts";
 
 export type PersistType = "rules" | "rulesmd" | "session" | "failures" | "stats" | "audit" | "curate" | "life";
 export type Persisted = { /** rules: the cleaned list as written */ rules: Rule[]; /** rules: ids refused */ rejected: string[]; /** rules: refused id -> the .env variable whose value the text held */ known: Record<string, string>; redactions: Redaction[] };
@@ -27,6 +27,65 @@ const freeText = (r: Rule): string[] => [
   ...(r.expires && "branch" in r.expires ? [r.expires.branch] : []), ...(r.expires && "path" in r.expires ? [r.expires.path] : []),
   ...Object.values(r.enforce?.match ?? {}).flat(),
 ].filter((x): x is string => typeof x === "string");
+
+const AUDIT_KEEP = new Set(["event", "at", "rule", "id", "to", "tool", "hook", "added", "changed", "removed", "redactions", "rejectedAsSecret", "invalidKept", "violations", "olderThanDays"]);
+const clip = (t: unknown, n: number) => (typeof t === "string" ? t.slice(0, n) : t);
+/** Clip every string to n chars, after scrubbing, except under the kept keys. */
+function clipText<T>(v: T, n: number, keep: Set<string>, key?: string): T {
+  if (typeof v === "string") return (key && keep.has(key) ? v : v.slice(0, n)) as T;
+  if (Array.isArray(v)) return v.map((x) => clipText(x, n, keep, key)) as T;
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clipText(x, n, keep, k)])) as T;
+  return v;
+}
+const HEX = /^[0-9a-f]{7,64}$/;
+
+/** What each state file may hold. Known .env values are checked on the raw text (a sample that holds one is dropped); redaction comes before clipping. */
+function typePolicy(type: PersistType, value: unknown, ctx: ScrubContext, out: Redaction[]): unknown {
+  const v = structuredClone(value) as Record<string, any>;
+  const known = (t: unknown) => typeof t === "string" && !!containsKnown(t, ctx);
+  const clean = <T>(x: T) => scrubDeep(x, ctx, out);
+  switch (type) {
+    case "session": {
+      // No prompt text is kept. Bash samples are dropped when they hold a .env value, else scrubbed and clipped.
+      delete v.turn?.snippet;
+      v.bash = (v.bash ?? []).filter((c: string) => !known(c)).map((c: string) => clean(c).slice(0, 300));
+      for (const a of Object.keys(v.failures ?? {})) v.failures[a] = v.failures[a].filter((f: any) => !known(f.command));
+      const s = clean(v);
+      for (const f of Object.values<any[]>(s.failures ?? {}).flat()) if (f.command) f.command = clip(f.command, 300);
+      for (const o of Object.values<any>(s.once ?? {})) o.reason = clip(o.reason, 120);
+      return s;
+    }
+    case "failures": {
+      for (const [sig, e] of Object.entries<any>(v)) if (known(e.command) || known(e.error)) delete v[sig];
+      const s = clean(v);
+      for (const e of Object.values<any>(s)) (e.command = clip(e.command, 300)), (e.error = clip(e.error, 300));
+      return s;
+    }
+    case "stats": {
+      // an action is a command family or "Tool path"; one holding a .env value is withheld
+      for (const e of Object.values<any>(v)) for (const a of [...(e.violations ?? []), ...(e.saves ?? [])]) if (known(a.action)) a.action = String(a.action).split(" ")[0] + " (withheld)";
+      const s = clean(v);
+      for (const e of Object.values<any>(s)) for (const a of [...(e.violations ?? []), ...(e.saves ?? [])]) a.action = clip(a.action, 200);
+      return s;
+    }
+    case "curate": {
+      v.lines = (v.lines ?? []).filter((l: any) => ![l.text, l.raw, l.part].some(known));
+      if (v.hintKey !== undefined && !/^(?:[0-9a-f]{12})?$/.test(v.hintKey)) delete v.hintKey;
+      return clean(v);
+    }
+    case "life": {
+      const s = clean(v);
+      for (const x of Object.values<any>(s.stale ?? {})) x.why = clip(x.why, 200);
+      const hexes = (o: Record<string, string>) => Object.fromEntries(Object.entries(o ?? {}).filter(([k, x]) => HEX.test(x) && scrub(k, ctx).text === k && !known(k)));
+      s.tips = hexes(v.tips);
+      s.bases = hexes(v.bases);
+      s.squash = Object.fromEntries(Object.entries<boolean>(v.squash ?? {}).filter(([k, x]) => /^[0-9a-f]{7,64}\|[0-9a-f]{7,64}$/.test(k) && typeof x === "boolean"));
+      return s;
+    }
+    default:
+      return clean(v);
+  }
+}
 
 const same = (file: string, text: string) => existsSync(file) && readFileSync(file, "utf8") === text;
 
@@ -71,11 +130,11 @@ export function persist(root: string, type: PersistType, file: string, value: un
       break;
     }
     case "audit":
-      appendFileSync(file, JSON.stringify(scrubDeep(value, ctx)) + "\n");
+      // ids, counts, kinds and our own problem strings pass; any other text is scrubbed and clipped to 120
+      appendFileSync(file, JSON.stringify(clipText(scrubDeep(value, ctx, redactions), 120, AUDIT_KEEP)) + "\n");
       break;
     default: {
-      const pretty = type === "failures" ? 2 : type === "stats" ? 1 : undefined;
-      const text = JSON.stringify(scrubDeep(value, ctx), null, pretty) + (type === "failures" || type === "life" ? "\n" : "");
+      const text = JSON.stringify(typePolicy(type, value, ctx, redactions), null, type === "failures" ? 2 : type === "stats" ? 1 : undefined) + (type === "failures" || type === "life" ? "\n" : "");
       if (type !== "failures" || !same(file, text)) atomicWrite(file, text);
     }
   }

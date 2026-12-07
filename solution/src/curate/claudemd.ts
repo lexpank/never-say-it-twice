@@ -6,7 +6,7 @@ import { memoryPaths } from "../store/paths.ts";
 import { withLock } from "../store/lock.ts";
 import { persist } from "../store/persist.ts";
 import type { Rule } from "../store/schema.ts";
-import { contextFor, scrub } from "../secrets/scrub.ts";
+import { containsKnown, contextFor, scrub } from "../secrets/scrub.ts";
 import plugin from "../../.claude-plugin/plugin.json" with { type: "json" };
 
 /** `raw` is the line as written in the file (scrubbed), so it works as an Edit old_string; `part` is the one sentence of a prose line that holds several. */
@@ -163,6 +163,7 @@ export function scan(root: string): { files: string[]; lines: Line[] } {
         return [];
       }
     })
+    .filter((l) => ![l.text, l.raw, l.part].some((t) => t && containsKnown(t, ctx))) // a line holding a .env value is not kept, and so never becomes a rule
     .map((l) => ({ ...l, text: scrub(l.text, ctx).text, raw: scrub(l.raw, ctx).text, ...(l.part ? { part: scrub(l.part, ctx).text } : {}) }));
   updateCache(root, (x) => {
     x.key = key;

@@ -87,9 +87,3 @@ export function detect(prompt: string): Tier {
   if (tier && QUESTION.test(text.trim())) tier = tier === "strong" ? "weak" : null;
   return tier;
 }
-
-/** A short excerpt to quote back to Claude at the end of the turn. */
-export function snippet(prompt: string, max = 200): string {
-  const one = prompt.replace(/\s+/g, " ").trim();
-  return one.length > max ? one.slice(0, max - 1) + "…" : one;
-}

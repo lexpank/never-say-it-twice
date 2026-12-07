@@ -8,8 +8,8 @@ import { withLock } from "../store/lock.ts";
 import { ensureMemoryDir } from "../store/store.ts";
 import { persist } from "../store/persist.ts";
 import { memoryPaths } from "../store/paths.ts";
-import { contextFor, scrub } from "../secrets/scrub.ts";
-import { squash } from "./command.ts";
+import { containsKnown, contextFor, scrub } from "../secrets/scrub.ts";
+import { commandFamily, squash } from "./command.ts";
 
 const BEST = /\S*Error\b|error[:\[]|npm ERR!|fatal:/;
 const KEY = /error|fail|not found|cannot|can't|unknown|missing|denied|refused|invalid|no such|unrecognized|requires?|must|not set|undefined/i;
@@ -27,6 +27,12 @@ export function cleanText(root: string, text: string): string {
   let t = text;
   for (const [dir, to] of [[root, "."], [process.env.HOME, "~"]] as const) if (dir && dir.length > 1) t = t.split(dir).join(to);
   return scrub(t, contextFor(root)).text;
+}
+/** What stats keep of an action: a command's family, or "Tool path" (the path withheld when it holds a .env value). Scrubbed, then clipped. */
+export function actionLabel(root: string, a: { command?: string; tool: string; path?: string }): string {
+  if (a.command) return commandFamily(cleanCommand(root, a.command));
+  const raw = `${a.tool} ${a.path ?? ""}`.trim();
+  return containsKnown(raw, contextFor(root)) ? `${a.tool} (path withheld)` : cleanText(root, raw).slice(0, 200);
 }
 export const cleanCommand = (root: string, command: string) => squash(cleanText(root, command)).slice(0, 300);
 

@@ -1,0 +1,100 @@
+// One test per row of the persistence policy table (spec/15-secrets.md §3.3), with a short .env value planted deep.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { persist } from "../src/store/persist.ts";
+import { memoryPaths } from "../src/store/paths.ts";
+import { MARK } from "../src/secrets/scrub.ts";
+import { actionLabel } from "../src/learn/failure.ts";
+import { tempProject } from "./helpers/project.ts";
+
+const SECRET = "Zq9x";
+function project() {
+  const root = tempProject();
+  mkdirSync(join(root, "a/b/c"), { recursive: true });
+  writeFileSync(join(root, "a/b/c/.env"), `PIN=${SECRET}\n`);
+  mkdirSync(memoryPaths(root).state, { recursive: true });
+  return root;
+}
+const written = (f: string) => readFileSync(f, "utf8");
+
+test("session: no prompt text, bash samples with a .env value dropped, clipped after scrubbing, reason clipped", () => {
+  const root = project();
+  const f = join(root, "s.json");
+  persist(root, "session", f, {
+    turn: { signal: "weak", snippet: `the pin is ${SECRET}`, captured: false, broken: [] },
+    bash: [`login ${SECRET}`, "ls " + "x".repeat(400)],
+    failures: { main: [{ command: `curl ${SECRET}`, sig: "f_1" }, { command: "make", sig: "f_2" }] },
+    once: { r_abcdefgh: { at: "2026-01-01T00:00:00.000Z", reason: `${SECRET} ${"y".repeat(300)}` } },
+  });
+  const s = JSON.parse(written(f));
+  assert.equal(s.turn.snippet, undefined);
+  assert.equal(s.bash.length, 1);
+  assert.equal(s.bash[0].length, 300);
+  assert.deepEqual(s.failures.main.map((x: any) => x.sig), ["f_2"]);
+  assert.ok(s.once.r_abcdefgh.reason.length <= 120 && s.once.r_abcdefgh.reason.startsWith(MARK));
+  assert.ok(!written(f).includes(SECRET));
+});
+
+test("failures: an entry with a .env value is dropped; others are scrubbed then clipped", () => {
+  const root = project();
+  const f = join(root, "f.json");
+  persist(root, "failures", f, {
+    f_1: { count: 1, firstAt: "", lastAt: "", command: `x ${SECRET}`, error: "boom" },
+    f_2: { count: 1, firstAt: "", lastAt: "", command: "make", error: `${"z".repeat(290)} password: hunter22x` },
+  });
+  const s = JSON.parse(written(f));
+  assert.deepEqual(Object.keys(s), ["f_2"]);
+  assert.ok(s.f_2.error.length <= 300 && !s.f_2.error.includes("hunter22x"));
+});
+
+test("stats: action is a command family; a path with a .env value is withheld", () => {
+  const root = project();
+  assert.equal(actionLabel(root, { tool: "Bash", command: `npm install --token ${SECRET} left-pad` }), "npm install");
+  assert.equal(actionLabel(root, { tool: "Edit", path: `src/${SECRET}/x.ts` }), "Edit (path withheld)");
+  const f = join(root, "st.json");
+  persist(root, "stats", f, { r_abcdefgh: { surfaced: 1, violations: [{ at: "2026-01-01T00:00:00.000Z", session: "s", action: `Edit ${SECRET}` }] } });
+  assert.ok(!written(f).includes(SECRET));
+});
+
+test("audit: free strings are scrubbed and clipped to 120; ids and events stay whole", () => {
+  const root = project();
+  const f = join(root, "log.jsonl");
+  persist(root, "audit", f, { event: "tool-error", rule: "r_abcdefgh", error: `${SECRET} ${"e".repeat(300)}` });
+  const e = JSON.parse(written(f));
+  assert.equal(e.event, "tool-error");
+  assert.equal(e.rule, "r_abcdefgh");
+  assert.ok(e.error.length <= 120 && !e.error.includes(SECRET));
+});
+
+test("curate: a line with a .env value is not cached; a bad hintKey is dropped", () => {
+  const root = project();
+  const f = join(root, "c.json");
+  persist(root, "curate", f, { lines: [{ file: "CLAUDE.md", line: 1, text: `pin ${SECRET}`, raw: `pin ${SECRET}` }, { file: "CLAUDE.md", line: 2, text: "Use pnpm always", raw: "Use pnpm always" }], hintKey: SECRET + "zzzzzzzz" });
+  const c = JSON.parse(written(f));
+  assert.equal(c.lines.length, 1);
+  assert.equal(c.hintKey, undefined);
+});
+
+test("life: why scrubbed and clipped; tips and bases keep only shas under clean branch names", () => {
+  const root = project();
+  const f = join(root, "l.json");
+  persist(root, "life", f, {
+    stale: { r_abcdefgh: { why: `${SECRET} ${"w".repeat(300)}`, at: "2026-01-01T00:00:00.000Z" } },
+    tips: { main: "abcdef1234567", [`feat/${SECRET}`]: "abcdef1234567", other: "not a sha" },
+    bases: {}, squash: { "abcdef1|1234567": true, junk: true },
+  });
+  const l = JSON.parse(written(f));
+  assert.ok(l.stale.r_abcdefgh.why.length <= 200);
+  assert.deepEqual(Object.keys(l.tips), ["main"]);
+  assert.deepEqual(Object.keys(l.squash), ["abcdef1|1234567"]);
+  assert.ok(!written(f).includes(SECRET));
+});
+
+test("rulesmd: rendered from clean rules and scrubbed as a whole", () => {
+  const root = project();
+  const f = join(root, "RULES.md");
+  persist(root, "rulesmd", f, [{ id: "r_abcdefgh", text: `old rule mentions ${SECRET}`, who: "user", when: "2026-01-01T00:00:00.000Z", kind: "decision", scope: {}, status: "active" }]);
+  assert.ok(!written(f).includes(SECRET));
+});

@@ -437,6 +437,59 @@ var freeText = (r) => [
   ...r.expires && "path" in r.expires ? [r.expires.path] : [],
   ...Object.values(r.enforce?.match ?? {}).flat()
 ].filter((x) => typeof x === "string");
+var AUDIT_KEEP = /* @__PURE__ */ new Set(["event", "at", "rule", "id", "to", "tool", "hook", "added", "changed", "removed", "redactions", "rejectedAsSecret", "invalidKept", "violations", "olderThanDays"]);
+var clip = (t, n) => typeof t === "string" ? t.slice(0, n) : t;
+function clipText(v, n, keep, key) {
+  if (typeof v === "string") return key && keep.has(key) ? v : v.slice(0, n);
+  if (Array.isArray(v)) return v.map((x) => clipText(x, n, keep, key));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clipText(x, n, keep, k)]));
+  return v;
+}
+var HEX = /^[0-9a-f]{7,64}$/;
+function typePolicy(type, value, ctx, out) {
+  const v = structuredClone(value);
+  const known = (t) => typeof t === "string" && !!containsKnown(t, ctx);
+  const clean2 = (x) => scrubDeep(x, ctx, out);
+  switch (type) {
+    case "session": {
+      delete v.turn?.snippet;
+      v.bash = (v.bash ?? []).filter((c) => !known(c)).map((c) => clean2(c).slice(0, 300));
+      for (const a of Object.keys(v.failures ?? {})) v.failures[a] = v.failures[a].filter((f) => !known(f.command));
+      const s = clean2(v);
+      for (const f of Object.values(s.failures ?? {}).flat()) if (f.command) f.command = clip(f.command, 300);
+      for (const o of Object.values(s.once ?? {})) o.reason = clip(o.reason, 120);
+      return s;
+    }
+    case "failures": {
+      for (const [sig, e] of Object.entries(v)) if (known(e.command) || known(e.error)) delete v[sig];
+      const s = clean2(v);
+      for (const e of Object.values(s)) e.command = clip(e.command, 300), e.error = clip(e.error, 300);
+      return s;
+    }
+    case "stats": {
+      for (const e of Object.values(v)) for (const a of [...e.violations ?? [], ...e.saves ?? []]) if (known(a.action)) a.action = String(a.action).split(" ")[0] + " (withheld)";
+      const s = clean2(v);
+      for (const e of Object.values(s)) for (const a of [...e.violations ?? [], ...e.saves ?? []]) a.action = clip(a.action, 200);
+      return s;
+    }
+    case "curate": {
+      v.lines = (v.lines ?? []).filter((l) => ![l.text, l.raw, l.part].some(known));
+      if (v.hintKey !== void 0 && !/^(?:[0-9a-f]{12})?$/.test(v.hintKey)) delete v.hintKey;
+      return clean2(v);
+    }
+    case "life": {
+      const s = clean2(v);
+      for (const x of Object.values(s.stale ?? {})) x.why = clip(x.why, 200);
+      const hexes = (o) => Object.fromEntries(Object.entries(o ?? {}).filter(([k, x]) => HEX.test(x) && scrub(k, ctx).text === k && !known(k)));
+      s.tips = hexes(v.tips);
+      s.bases = hexes(v.bases);
+      s.squash = Object.fromEntries(Object.entries(v.squash ?? {}).filter(([k, x]) => /^[0-9a-f]{7,64}\|[0-9a-f]{7,64}$/.test(k) && typeof x === "boolean"));
+      return s;
+    }
+    default:
+      return clean2(v);
+  }
+}
 var same = (file3, text3) => existsSync(file3) && readFileSync2(file3, "utf8") === text3;
 function persist(root, type, file3, value) {
   const ctx = contextFor(root);
@@ -474,11 +527,10 @@ function persist(root, type, file3, value) {
       break;
     }
     case "audit":
-      appendFileSync(file3, JSON.stringify(scrubDeep(value, ctx)) + "\n");
+      appendFileSync(file3, JSON.stringify(clipText(scrubDeep(value, ctx, redactions), 120, AUDIT_KEEP)) + "\n");
       break;
     default: {
-      const pretty = type === "failures" ? 2 : type === "stats" ? 1 : void 0;
-      const text3 = JSON.stringify(scrubDeep(value, ctx), null, pretty) + (type === "failures" || type === "life" ? "\n" : "");
+      const text3 = JSON.stringify(typePolicy(type, value, ctx, redactions), null, type === "failures" ? 2 : type === "stats" ? 1 : void 0) + (type === "failures" || type === "life" ? "\n" : "");
       if (type !== "failures" || !same(file3, text3)) atomicWrite(file3, text3);
     }
   }
@@ -1027,7 +1079,7 @@ function scan(root) {
     } catch {
       return [];
     }
-  }).map((l) => ({ ...l, text: scrub(l.text, ctx).text, raw: scrub(l.raw, ctx).text, ...l.part ? { part: scrub(l.part, ctx).text } : {} }));
+  }).filter((l) => ![l.text, l.raw, l.part].some((t) => t && containsKnown(t, ctx))).map((l) => ({ ...l, text: scrub(l.text, ctx).text, raw: scrub(l.raw, ctx).text, ...l.part ? { part: scrub(l.part, ctx).text } : {} }));
   updateCache(root, (x) => {
     x.key = key;
     x.lines = lines;
@@ -2493,10 +2545,6 @@ function detect(prompt) {
   if (tier && QUESTION.test(text3.trim())) tier = tier === "strong" ? "weak" : null;
   return tier;
 }
-function snippet(prompt, max = 200) {
-  const one2 = prompt.replace(/\s+/g, " ").trim();
-  return one2.length > max ? one2.slice(0, max - 1) + "\u2026" : one2;
-}
 
 // src/learn/failure.ts
 import { createHash as createHash5 } from "node:crypto";
@@ -2549,6 +2597,10 @@ var FAMILIES = {
 var FAMILY = new Map(Object.entries(FAMILIES).flatMap(([f, ps]) => ps.map((p) => [p, f])));
 var PACKAGE_MANAGERS = /* @__PURE__ */ new Set(["npm", "pnpm", "yarn", "bun"]);
 var INSPECTION = /* @__PURE__ */ new Set(["ls", "cat", "which", "test", "[", "grep"]);
+function commandFamily(command) {
+  const [prog2 = "", sub = ""] = squash(command).split(" ");
+  return [prog2.split("/").pop(), /^[a-z][a-z0-9:-]*$/i.test(sub) ? sub : ""].filter(Boolean).join(" ").slice(0, 60);
+}
 var squash = (command) => command.trim().replace(/\s+/g, " ");
 var TOKEN = /&&|\|\||[;|\n]|(?:[^\s'"&|;]|&(?!&)|'[^']*'|"[^"]*")+/g;
 var FILTERS = /* @__PURE__ */ new Set(["tail", "head", "grep", "less", "more", "wc", "sort", "uniq", "cut", "tee", "awk", "sed", "cat"]);
@@ -2630,6 +2682,11 @@ function cleanText(root, text3) {
   let t = text3;
   for (const [dir, to] of [[root, "."], [process.env.HOME, "~"]]) if (dir && dir.length > 1) t = t.split(dir).join(to);
   return scrub(t, contextFor(root)).text;
+}
+function actionLabel(root, a) {
+  if (a.command) return commandFamily(cleanCommand(root, a.command));
+  const raw = `${a.tool} ${a.path ?? ""}`.trim();
+  return containsKnown(raw, contextFor(root)) ? `${a.tool} (path withheld)` : cleanText(root, raw).slice(0, 200);
 }
 var cleanCommand = (root, command) => squash(cleanText(root, command)).slice(0, 300);
 var normalise = (s) => s.replace(/"[^"]*"|'[^']*'|`[^`]*`/g, "Q").replace(/\S*\/\S*/g, "P").replace(/\b0x[0-9a-f]+\b|\b[0-9a-f]{7,}\b/gi, "H").replace(/\d+/g, "N").toLowerCase();
@@ -2943,7 +3000,7 @@ function recordViolations(root, payload, failed2 = false) {
       return mine;
     });
     if (!a) return;
-    const action = (a.command ? cleanCommand(root, a.command) : `${a.tool} ${a.path}`).slice(0, 200);
+    const action = actionLabel(root, a);
     const lines = broken.length ? countBreaks(root, sid, broken, action) : [];
     if (saves.length) {
       const store2 = load(root);
@@ -3044,7 +3101,7 @@ var userPromptSubmit = (payload, root) => {
   if (tier || last.signal || last.broken.length || last.ran?.length || last.asked?.length || last.shown?.length || last.denied?.length || last.reminded?.length || last.saved?.length || broken.length || askedIds.length) {
     try {
       updateSession(root, sid, (s) => {
-        s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false, broken, asked: askedIds } : { signal: null, captured: false, broken, asked: askedIds };
+        s.turn = tier ? { signal: tier, captured: false, broken, asked: askedIds } : { signal: null, captured: false, broken, asked: askedIds };
       });
     } catch {
     }
@@ -3424,10 +3481,9 @@ var stop = (payload, root) => {
     });
   } catch {
   }
-  const quoted = turn.snippet ? ` ("${turn.snippet}")` : "";
   return context(
     "Stop",
-    `never-say-it-twice: if the user's last message${quoted} set a lasting rule, a correction or a reason worth keeping, save it with ${tool("remember")} (update_rule adds a reason to an existing rule). Otherwise end your turn without writing more: your previous message stays the answer.`
+    `never-say-it-twice: if the user's last message set a lasting rule, a correction or a reason worth keeping, save it with ${tool("remember")} (update_rule adds a reason to an existing rule). Otherwise end your turn without writing more: your previous message stays the answer.`
   );
 };
 

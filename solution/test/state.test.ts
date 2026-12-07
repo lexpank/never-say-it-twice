@@ -33,7 +33,7 @@ test("session state goes to the plugin data folder, never into the project", () 
   withEnv({ CLAUDE_PLUGIN_DATA: data }, () => {
     updateSession(root, "sess-1", (s) => {
       s.surfaced.main = { r_a: 0 };
-      s.turn = { signal: "strong", snippet: "from now on", captured: false, broken: [] };
+      s.turn = { signal: "strong", captured: false, broken: [] };
     });
     assert.ok(existsSync(join(data, "sessions", "sess-1.json")));
     assert.equal(existsSync(join(root, ".claude")), false);

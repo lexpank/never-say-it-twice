@@ -250,7 +250,7 @@ test("Stop: checks once after a signal without a capture; never loops; silent ot
   assert.equal(hook("stop", {}).stdout, "", "plain turn");
   hook("user-prompt-submit", { prompt: "no, the worker calls that endpoint too" });
   const r = hook("stop", { stop_hook_active: false });
-  assert.match(ctx(r)!, /if the user's last message \("no, the worker calls that endpoint too"\)/);
+  assert.match(ctx(r)!, /if the user's last message set a lasting rule/);
   assert.equal(hook("stop", { stop_hook_active: false }).stdout, "", "only once per turn");
   hook("user-prompt-submit", { prompt: "actually it's the other service" });
   assert.equal(hook("stop", { stop_hook_active: true }).stdout, "", "loop guard");

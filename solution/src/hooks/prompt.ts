@@ -1,7 +1,7 @@
 // UserPromptSubmit: notice decision-like messages (C4) and bring up rules the prompt talks about (C7).
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { context, type Handler } from "./io.ts";
-import { detect, snippet } from "../capture/phrases.ts";
+import { detect } from "../capture/phrases.ts";
 import { capNote, overBudget, readSession, updateSession } from "../state/session.ts";
 import type { Rule } from "../store/schema.ts";
 import { load } from "../store/store.ts";
@@ -111,7 +111,7 @@ export const userPromptSubmit: Handler = (payload, root) => {
   if (tier || last.signal || last.broken.length || last.ran?.length || last.asked?.length || last.shown?.length || last.denied?.length || last.reminded?.length || last.saved?.length || broken.length || askedIds.length) {
     try {
       updateSession(root, sid, (s) => {
-        s.turn = tier ? { signal: tier, snippet: snippet(prompt), captured: false, broken, asked: askedIds } : { signal: null, captured: false, broken, asked: askedIds };
+        s.turn = tier ? { signal: tier, captured: false, broken, asked: askedIds } : { signal: null, captured: false, broken, asked: askedIds };
       });
     } catch {
       /* a failed write must not swallow the rest of the answer */

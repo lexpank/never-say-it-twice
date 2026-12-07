@@ -34,6 +34,12 @@ export type Parsed = {
   filtered: boolean;
 };
 
+/** "npm install", "git push": the program and its subcommand word, nothing that can hold a value. */
+export function commandFamily(command: string): string {
+  const [prog = "", sub = ""] = squash(command).split(" ");
+  return [prog.split("/").pop(), /^[a-z][a-z0-9:-]*$/i.test(sub) ? sub : ""].filter(Boolean).join(" ").slice(0, 60);
+}
+
 export const squash = (command: string) => command.trim().replace(/\s+/g, " ");
 
 // Words with their quotes kept together, and the operators between commands.

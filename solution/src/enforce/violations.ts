@@ -6,7 +6,7 @@ import { load, mutate } from "../store/store.ts";
 import { relativeTo } from "../store/paths.ts";
 import { agentKey, readSession, updateSession, type Pending, type SessionState } from "../state/session.ts";
 import { readStats, updateStats, violationCount } from "../state/stats.ts";
-import { cleanCommand } from "../learn/failure.ts";
+import { actionLabel } from "../learn/failure.ts";
 import { inClaudeMd } from "../curate/report.ts";
 import { audit } from "../util/log.ts";
 import { mdRules } from "./mdrules.ts";
@@ -199,7 +199,7 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
       return mine;
     });
     if (!a) return;
-    const action = (a.command ? cleanCommand(root, a.command) : `${a.tool} ${a.path}`).slice(0, 200);
+    const action = actionLabel(root, a);
     const lines = broken.length ? countBreaks(root, sid, broken, action) : [];
     if (saves.length) {
       const store = load(root);
