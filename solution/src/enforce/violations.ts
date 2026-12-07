@@ -8,6 +8,7 @@ import { agentKey, readSession, updateSession, type Pending, type SessionState }
 import { readStats, updateStats, violationCount } from "../state/stats.ts";
 import { actionLabel } from "../learn/failure.ts";
 import { inClaudeMd } from "../curate/report.ts";
+import { sourceGoneWhy } from "../curate/claudemd.ts";
 import { audit } from "../util/log.ts";
 import { mdRules } from "./mdrules.ts";
 import { hits, type Action } from "./match.ts";
@@ -47,7 +48,7 @@ export function allowOnce(root: string, payload: HookPayload): void {
 }
 
 /** Where a CLAUDE.md line was read from ("CLAUDE.md:3"), for the user to check a rule they never made. */
-const origin = (r: Rule) => (r.id.startsWith("md_") ? /written in (\S+:\d+)/.exec(r.why ?? "")?.[1] : undefined);
+const origin = (r: Rule) => (r.id.startsWith("md_") ? (r.source ? `${r.source.file}:${r.source.line}` : /written in (\S+:\d+)/.exec(r.why ?? "")?.[1]) : undefined);
 
 /** The working form of a lesson: a backticked command in its text that is not the forbidden one. */
 const worksAs = (r: Rule): string | undefined => [...r.text.matchAll(/`([^`]+)`/g)].map((m) => m[1]!).find((f) => !hits(r, { tool: "Bash", command: f }));
@@ -139,7 +140,9 @@ export function countBreaks(root: string, sid: string, broken: Rule[], action: s
       try {
         mutate(root, (rules) => {
           let x = rules.find((y) => y.id === r.id);
-          if (!x && r.id.startsWith("md_")) rules.push((x = { ...r })); // a CLAUDE.md line becomes a stored rule, same id
+          // a line that came back after its override was retired by the sweep starts over
+          if (x?.source && x.status === "retired" && x.ended?.why === sourceGoneWhy(x)) rules.splice(rules.indexOf(x), 1), (x = undefined);
+          if (!x && r.id.startsWith("md_")) rules.push((x = { ...r })); // a CLAUDE.md line becomes an override tied to its source line, same id
           if (x && escalates(x)) {
             x.enforce = { ...x.enforce, mode: "block" };
             changed = true;

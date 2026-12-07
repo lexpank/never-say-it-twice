@@ -7,6 +7,7 @@ import { withLock } from "./lock.ts";
 import { persist } from "./persist.ts";
 import { overlayStale, writeLife as writeLifeFile, type Life } from "./lifestate.ts";
 import type { Redaction } from "../secrets/scrub.ts";
+import { overlaySource } from "../curate/claudemd.ts";
 import { audit } from "../util/log.ts";
 
 export type Loaded = {
@@ -48,6 +49,7 @@ export function readStore(paths: MemoryPaths): Loaded {
 export function load(root: string): Loaded {
   const l = readStore(memoryPaths(root));
   overlayStale(root, l.rules);
+  if (l.rules.some((r) => r.source)) overlaySource(root, l.rules);
   return l;
 }
 
@@ -106,7 +108,7 @@ export function mutate<T>(root: string, fn: (rules: Rule[]) => { rules: Rule[]; 
 }
 
 // Fields in reading order, so rules.json reads well in a diff; unknown fields keep their place at the end.
-const ORDER = ["id", "text", "why", "who", "when", "kind", "scope", "expires", "anchors", "enforce", "status", "ended", "supersedes", "supersededBy", "probation", "backedBy", "session"];
+const ORDER = ["id", "text", "why", "who", "when", "kind", "scope", "expires", "anchors", "enforce", "status", "ended", "supersedes", "supersededBy", "probation", "backedBy", "source", "session"];
 function ordered(r: Rule): Rule {
   const out: Record<string, unknown> = {};
   for (const k of ORDER) if ((r as Record<string, unknown>)[k] !== undefined) out[k] = (r as Record<string, unknown>)[k];

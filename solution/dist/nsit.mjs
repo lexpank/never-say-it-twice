@@ -31,6 +31,10 @@ function ruleProblem(r) {
     return "bad expires";
   if (r.ended !== void 0 && (!isObj(r.ended) || !isStr(r.ended.at) || !isStr(r.ended.why))) return "bad ended";
   if (r.backedBy !== void 0 && (!isStr(r.backedBy) || !r.backedBy)) return "bad backedBy";
+  if (r.source !== void 0) {
+    const o = r.source;
+    if (!isObj(o) || !isStr(o.file) || !o.file || o.file.length > 300 || /^(?:\/|[A-Za-z]:)/.test(o.file) || o.file.split(/[\\/]/).includes("..") || typeof o.line !== "number" || !Number.isInteger(o.line) || o.line < 1 || !isStr(o.hash) || !/^[0-9a-f]{40}$/.test(o.hash)) return "bad source";
+  }
   if (r.probation !== void 0 && typeof r.probation !== "boolean") return "bad probation";
   if (!optStrArr(r.anchors) || !optStrArr(r.supersedes)) return "bad anchors/supersedes";
   if (r.enforce !== void 0) {
@@ -478,6 +482,7 @@ var freeText = (r) => [
   ...r.anchors ?? [],
   r.backedBy ?? "",
   r.ended?.why ?? "",
+  r.source?.file ?? "",
   ...r.expires && "branch" in r.expires ? [r.expires.branch] : [],
   ...r.expires && "path" in r.expires ? [r.expires.path] : [],
   ...Object.values(r.enforce?.match ?? {}).flat()
@@ -495,9 +500,11 @@ function scrubRule(r, ctx, out, before) {
   const had = /* @__PURE__ */ new Set([...before?.scope.commands ?? [], ...before?.enforce?.match?.commands ?? []]);
   if ([...sc ?? [], ...mc ?? []].some((c) => !had.has(c) && bad(c))) return void 0;
   const x = structuredClone(r);
+  delete x.source;
   delete x.scope.commands;
   if (x.enforce?.match) delete x.enforce.match.commands;
   const s = scrubDeep(x, ctx, out);
+  if (r.source) s.source = r.source;
   const keep = sc?.filter((c) => !bad(c));
   if (keep?.length) s.scope.commands = keep;
   if (mc) {
@@ -676,9 +683,9 @@ function audit(root, entry) {
 }
 
 // src/state/session.ts
-import { existsSync as existsSync5, mkdirSync as mkdirSync3, readdirSync as readdirSync2, readFileSync as readFileSync6, statSync as statSync4, unlinkSync as unlinkSync2 } from "node:fs";
-import { createHash } from "node:crypto";
-import { join as join4 } from "node:path";
+import { existsSync as existsSync6, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync7, statSync as statSync5, unlinkSync as unlinkSync2 } from "node:fs";
+import { createHash as createHash2 } from "node:crypto";
+import { join as join5 } from "node:path";
 
 // src/store/lock.ts
 import { closeSync as closeSync2, linkSync, openSync as openSync2, readFileSync as readFileSync3, renameSync as renameSync2, statSync as statSync2, unlinkSync, writeSync as writeSync2 } from "node:fs";
@@ -735,7 +742,7 @@ function withLock(path, fn, timeoutMs = 2e3) {
 }
 
 // src/store/store.ts
-import { existsSync as existsSync4, mkdirSync as mkdirSync2, readFileSync as readFileSync5, statSync as statSync3, writeFileSync } from "node:fs";
+import { existsSync as existsSync5, mkdirSync as mkdirSync3, readFileSync as readFileSync6, statSync as statSync4, writeFileSync } from "node:fs";
 import { randomBytes as randomBytes3 } from "node:crypto";
 
 // src/store/lifestate.ts
@@ -766,14 +773,202 @@ function overlayStale(root, rules) {
   return rules;
 }
 
+// src/curate/claudemd.ts
+import { existsSync as existsSync4, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync5, statSync as statSync3 } from "node:fs";
+import { createHash } from "node:crypto";
+import { dirname as dirname3, join as join4 } from "node:path";
+
+// .claude-plugin/plugin.json
+var plugin_default = {
+  name: "never-say-it-twice",
+  version: "0.1.0",
+  description: "A project memory for Claude Code: keeps decisions with who, when and why, brings each rule back only where it applies, expires rules when their condition is met, learns from failures, keeps CLAUDE.md clean, and blocks rules that keep getting broken.",
+  author: {
+    name: "Alexander"
+  },
+  license: "MIT",
+  userConfig: {
+    auto_approve_memory_tools: {
+      type: "boolean",
+      title: "Auto-approve memory tools",
+      description: "Let Claude save, update and forget project rules without a permission prompt each time. The tools only touch .claude/memory/ in the project, and every write is checked for secrets.",
+      default: true
+    },
+    share_failures: {
+      type: "boolean",
+      title: "Share the failure log with the team",
+      description: "Keep the log of failed commands in .claude/memory/failures.json, which you can commit, instead of a per-machine ignored file. Only scrubbed commands and error lines are stored.",
+      default: false
+    }
+  }
+};
+
+// src/curate/claudemd.ts
+var SKIP_DIRS2 = /* @__PURE__ */ new Set(["node_modules", "dist", "build", "out", "vendor", "coverage", "target", "venv", "__pycache__"]);
+var MAX_FILES = 40;
+var MAX_LINES = 400;
+var isInstructionFile = (rel) => /(^|\/)CLAUDE\.md$/.test(rel) || /^\.claude\/rules\/.+\.md$/.test(rel);
+var isFile = (p) => {
+  try {
+    return statSync3(p).isFile();
+  } catch {
+    return false;
+  }
+};
+function findFiles(root) {
+  const out = [];
+  let visited = 0;
+  const walk2 = (rel, depth) => {
+    if (visited++ > 1500) return;
+    let ents;
+    try {
+      ents = readdirSync2(join4(root, rel), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.name === "CLAUDE.md" && (e.isFile() || e.isSymbolicLink() && isFile(join4(root, r)))) out.push(r);
+      else if (e.isDirectory() && depth < 3 && !e.name.startsWith(".") && !SKIP_DIRS2.has(e.name)) walk2(r, depth + 1);
+    }
+  };
+  walk2("", 0);
+  if (existsSync4(join4(root, ".claude", "CLAUDE.md"))) out.push(".claude/CLAUDE.md");
+  try {
+    for (const n of readdirSync2(join4(root, ".claude", "rules"))) if (n.endsWith(".md")) out.push(`.claude/rules/${n}`);
+  } catch {
+  }
+  return out.sort().slice(0, MAX_FILES);
+}
+var clean = (s) => s.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/(\*\*|__)(.+?)\1/g, "$2").replace(/\s+/g, " ").trim();
+var nWords = (s) => s.split(/\s+/).filter(Boolean).length;
+function parseLines(md, file3 = "") {
+  const out = [];
+  let fence = "";
+  let log = false;
+  let logLevel = 0;
+  let comment = false;
+  let front = false;
+  md.split(/\r?\n/).forEach((raw, i) => {
+    const t = raw.trim();
+    if (i === 0 && t === "---") return void (front = true);
+    if (front) return void (front = t !== "---");
+    const f = /^(```|~~~)/.exec(t);
+    if (fence) return void (f && t.startsWith(fence) && (fence = ""));
+    if (f) return void (fence = f[1]);
+    if (/<work-log>/.test(t)) return void (log = !/<\/work-log>/.test(t));
+    if (log) return void (log = !/<\/work-log>/.test(t));
+    if (comment) return void (comment = !t.includes("-->"));
+    if (t.startsWith("<!--")) return void (comment = !t.includes("-->"));
+    const h = /^(#{1,6})\s+(.*)$/.exec(t);
+    if (h) {
+      if (/work.?log/i.test(h[2])) logLevel = h[1].length;
+      else if (logLevel && h[1].length <= logLevel) logLevel = 0;
+      return;
+    }
+    if (logLevel || !t || t.startsWith("|") || t.startsWith(">") || /^([-*_]\s*){3,}$/.test(t)) return;
+    const li = /^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/.exec(t);
+    if (li) {
+      const text3 = clean(li[1]);
+      if (nWords(text3) >= 2) out.push({ file: file3, line: i + 1, text: text3, raw: t });
+      return;
+    }
+    const parts = t.split(/(?<=[.!?])\s+/);
+    for (const s of parts) {
+      const text3 = clean(s);
+      if (nWords(text3) >= 3) out.push({ file: file3, line: i + 1, text: text3, raw: t, ...parts.length > 1 ? { part: s } : {} });
+    }
+  });
+  return out;
+}
+function loadedAtStart(root, file3) {
+  if (file3 === "CLAUDE.md" || file3 === ".claude/CLAUDE.md") return true;
+  if (!file3.startsWith(".claude/rules/")) return false;
+  try {
+    return !/^---\r?\n(?:(?!---)[\s\S])*?\bpaths\s*:/.test(readFileSync5(join4(root, file3), "utf8"));
+  } catch {
+    return false;
+  }
+}
+var lineHash = (text3) => createHash("sha1").update(text3.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()).digest("hex");
+function sourceLine(root, r) {
+  return r.source ? scan(root).lines.find((l) => loadedAtStart(root, l.file) && lineHash(l.part ?? l.text) === r.source.hash) : void 0;
+}
+var sourceGoneWhy = (r) => `source line in ${r.source.file} changed or was removed`;
+function overlaySource(root, rules) {
+  for (const r of rules) {
+    if (!r.source || r.status !== "active") continue;
+    try {
+      if (!sourceLine(root, r)) r.status = "retired", r.ended = { at: (/* @__PURE__ */ new Date()).toISOString(), why: sourceGoneWhy(r) };
+    } catch {
+    }
+  }
+  return rules;
+}
+var cacheFile = (root) => {
+  const data = process.env.CLAUDE_PLUGIN_DATA;
+  return !data || existsSync4(memoryPaths(root).dir) ? join4(memoryPaths(root).state, "curate.json") : join4(data, `curate-${createHash("sha1").update(root).digest("hex").slice(0, 16)}.json`);
+};
+function readCache(root) {
+  try {
+    return JSON.parse(readFileSync5(cacheFile(root), "utf8"));
+  } catch {
+    return {};
+  }
+}
+function updateCache(root, fn) {
+  const file3 = cacheFile(root);
+  if (!process.env.CLAUDE_PLUGIN_DATA && !existsSync4(memoryPaths(root).dir)) return;
+  try {
+    mkdirSync2(dirname3(file3), { recursive: true });
+    withLock(
+      `${file3}.lock`,
+      () => {
+        const c = readCache(root);
+        fn(c);
+        persist(root, "curate", file3, c);
+      },
+      800
+    );
+  } catch {
+  }
+}
+function scan(root) {
+  const files = findFiles(root);
+  const key = [`v3@${plugin_default.version}`, ...files.map((f) => {
+    try {
+      const st = statSync3(join4(root, f));
+      return `${f}:${st.mtimeMs}:${st.size}`;
+    } catch {
+      return `${f}:?`;
+    }
+  })].join("|");
+  const c = readCache(root);
+  if (c.key === key && c.lines) return { files, lines: c.lines };
+  const ctx = contextFor(root);
+  const lines = files.flatMap((f) => {
+    try {
+      return parseLines(readFileSync5(join4(root, f), "utf8"), f);
+    } catch {
+      return [];
+    }
+  }).filter((l) => ![l.text, l.raw, l.part].some((t) => t && containsKnown(t, ctx))).map((l) => ({ ...l, text: scrub(l.text, ctx).text, raw: scrub(l.raw, ctx).text, ...l.part ? { part: scrub(l.part, ctx).text } : {} }));
+  updateCache(root, (x) => {
+    x.key = key;
+    x.lines = lines;
+    delete x.md;
+  });
+  return { files, lines };
+}
+
 // src/store/store.ts
 function readStore(paths) {
-  if (!existsSync4(paths.rules)) return { rules: [], invalid: [], readOnly: false };
+  if (!existsSync5(paths.rules)) return { rules: [], invalid: [], readOnly: false };
   let raw;
   let mtime;
   try {
-    raw = JSON.parse(readFileSync5(paths.rules, "utf8"));
-    mtime = statSync3(paths.rules).mtime.toISOString();
+    raw = JSON.parse(readFileSync6(paths.rules, "utf8"));
+    mtime = statSync4(paths.rules).mtime.toISOString();
   } catch {
     return { rules: [], invalid: [], readOnly: "rules.json is not valid JSON (a merge conflict?)" };
   }
@@ -795,12 +990,13 @@ function readStore(paths) {
 function load(root) {
   const l = readStore(memoryPaths(root));
   overlayStale(root, l.rules);
+  if (l.rules.some((r) => r.source)) overlaySource(root, l.rules);
   return l;
 }
 var writeLife2 = writeLife;
 function ensureMemoryDir(paths) {
-  mkdirSync2(paths.dir, { recursive: true });
-  if (!existsSync4(paths.gitignore)) writeFileSync(paths.gitignore, MEMORY_GITIGNORE);
+  mkdirSync3(paths.dir, { recursive: true });
+  if (!existsSync5(paths.gitignore)) writeFileSync(paths.gitignore, MEMORY_GITIGNORE);
 }
 function mutate(root, fn) {
   const paths = memoryPaths(root);
@@ -832,7 +1028,7 @@ function mutate(root, fn) {
     return { value, rules: clean3, rejected, known, redactions };
   });
 }
-var ORDER = ["id", "text", "why", "who", "when", "kind", "scope", "expires", "anchors", "enforce", "status", "ended", "supersedes", "supersededBy", "probation", "backedBy", "session"];
+var ORDER = ["id", "text", "why", "who", "when", "kind", "scope", "expires", "anchors", "enforce", "status", "ended", "supersedes", "supersededBy", "probation", "backedBy", "source", "session"];
 function ordered(r) {
   const out = {};
   for (const k of ORDER) if (r[k] !== void 0) out[k] = r[k];
@@ -851,16 +1047,16 @@ var LOCK_WAIT_MS = 800;
 var MAX_AGE_MS = 14 * 24 * 3600 * 1e3;
 function sessionsDir(root) {
   const data = process.env.CLAUDE_PLUGIN_DATA;
-  return data ? join4(data, "sessions") : join4(memoryPaths(root).state, "sessions");
+  return data ? join5(data, "sessions") : join5(memoryPaths(root).state, "sessions");
 }
-var projectId = (root) => createHash("sha1").update(root).digest("hex").slice(0, 12);
+var projectId = (root) => createHash2("sha1").update(root).digest("hex").slice(0, 12);
 function fileFor(root, sessionId) {
-  return join4(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
+  return join5(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
 }
 var empty = () => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], once: {}, pending: {}, delivered: {}, injected: { chars: 0, events: 0 }, bash: [], turn: { signal: null, captured: false, broken: [] } });
 function readSession(root, sessionId) {
   try {
-    const s = JSON.parse(readFileSync6(fileFor(root, sessionId), "utf8"));
+    const s = JSON.parse(readFileSync7(fileFor(root, sessionId), "utf8"));
     return { ...empty(), ...s, turn: { ...empty().turn, ...s.turn } };
   } catch {
     return empty();
@@ -869,7 +1065,7 @@ function readSession(root, sessionId) {
 function updateSession(root, sessionId, fn) {
   const file3 = fileFor(root, sessionId);
   if (!process.env.CLAUDE_PLUGIN_DATA) ensureMemoryDir(memoryPaths(root));
-  mkdirSync3(sessionsDir(root), { recursive: true });
+  mkdirSync4(sessionsDir(root), { recursive: true });
   return withLock(
     `${file3}.lock`,
     () => {
@@ -895,7 +1091,7 @@ function capNote(root, sessionId) {
 function projectSessions(root, max = Infinity) {
   const dir = sessionsDir(root);
   const id = projectId(root);
-  return readdirSync2(dir).filter((n) => n.endsWith(".json")).map((n) => ({ n, t: statSync4(join4(dir, n)).mtimeMs })).sort((a, b) => b.t - a.t).map((f) => JSON.parse(readFileSync6(join4(dir, f.n), "utf8"))).filter((s) => s.project === id).slice(0, max);
+  return readdirSync3(dir).filter((n) => n.endsWith(".json")).map((n) => ({ n, t: statSync5(join5(dir, n)).mtimeMs })).sort((a, b) => b.t - a.t).map((f) => JSON.parse(readFileSync7(join5(dir, f.n), "utf8"))).filter((s) => s.project === id).slice(0, max);
 }
 function injectedStats(root) {
   try {
@@ -935,12 +1131,12 @@ function countCall(root, sessionId, agent, bash2 = false, command) {
 }
 function cleanupSessions(root) {
   const dir = sessionsDir(root);
-  if (!existsSync5(dir)) return;
+  if (!existsSync6(dir)) return;
   const now = Date.now();
-  for (const name of readdirSync2(dir)) {
+  for (const name of readdirSync3(dir)) {
     try {
-      const p = join4(dir, name);
-      if (now - statSync4(p).mtimeMs > MAX_AGE_MS) unlinkSync2(p);
+      const p = join5(dir, name);
+      if (now - statSync5(p).mtimeMs > MAX_AGE_MS) unlinkSync2(p);
     } catch {
     }
   }
@@ -999,178 +1195,8 @@ async function runHook(handler, budgetMs = 1500) {
 }
 
 // src/enforce/mdrules.ts
-import { createHash as createHash4 } from "node:crypto";
-import { statSync as statSync7 } from "node:fs";
-import { join as join9 } from "node:path";
-
-// src/curate/claudemd.ts
-import { existsSync as existsSync6, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync7, statSync as statSync5 } from "node:fs";
-import { createHash as createHash2 } from "node:crypto";
-import { dirname as dirname3, join as join5 } from "node:path";
-
-// .claude-plugin/plugin.json
-var plugin_default = {
-  name: "never-say-it-twice",
-  version: "0.1.0",
-  description: "A project memory for Claude Code: keeps decisions with who, when and why, brings each rule back only where it applies, expires rules when their condition is met, learns from failures, keeps CLAUDE.md clean, and blocks rules that keep getting broken.",
-  author: {
-    name: "Alexander"
-  },
-  license: "MIT",
-  userConfig: {
-    auto_approve_memory_tools: {
-      type: "boolean",
-      title: "Auto-approve memory tools",
-      description: "Let Claude save, update and forget project rules without a permission prompt each time. The tools only touch .claude/memory/ in the project, and every write is checked for secrets.",
-      default: true
-    },
-    share_failures: {
-      type: "boolean",
-      title: "Share the failure log with the team",
-      description: "Keep the log of failed commands in .claude/memory/failures.json, which you can commit, instead of a per-machine ignored file. Only scrubbed commands and error lines are stored.",
-      default: false
-    }
-  }
-};
-
-// src/curate/claudemd.ts
-var SKIP_DIRS2 = /* @__PURE__ */ new Set(["node_modules", "dist", "build", "out", "vendor", "coverage", "target", "venv", "__pycache__"]);
-var MAX_FILES = 40;
-var MAX_LINES = 400;
-var isInstructionFile = (rel) => /(^|\/)CLAUDE\.md$/.test(rel) || /^\.claude\/rules\/.+\.md$/.test(rel);
-var isFile = (p) => {
-  try {
-    return statSync5(p).isFile();
-  } catch {
-    return false;
-  }
-};
-function findFiles(root) {
-  const out = [];
-  let visited = 0;
-  const walk2 = (rel, depth) => {
-    if (visited++ > 1500) return;
-    let ents;
-    try {
-      ents = readdirSync3(join5(root, rel), { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of ents) {
-      const r = rel ? `${rel}/${e.name}` : e.name;
-      if (e.name === "CLAUDE.md" && (e.isFile() || e.isSymbolicLink() && isFile(join5(root, r)))) out.push(r);
-      else if (e.isDirectory() && depth < 3 && !e.name.startsWith(".") && !SKIP_DIRS2.has(e.name)) walk2(r, depth + 1);
-    }
-  };
-  walk2("", 0);
-  if (existsSync6(join5(root, ".claude", "CLAUDE.md"))) out.push(".claude/CLAUDE.md");
-  try {
-    for (const n of readdirSync3(join5(root, ".claude", "rules"))) if (n.endsWith(".md")) out.push(`.claude/rules/${n}`);
-  } catch {
-  }
-  return out.sort().slice(0, MAX_FILES);
-}
-var clean = (s) => s.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/(\*\*|__)(.+?)\1/g, "$2").replace(/\s+/g, " ").trim();
-var nWords = (s) => s.split(/\s+/).filter(Boolean).length;
-function parseLines(md, file3 = "") {
-  const out = [];
-  let fence = "";
-  let log = false;
-  let logLevel = 0;
-  let comment = false;
-  let front = false;
-  md.split(/\r?\n/).forEach((raw, i) => {
-    const t = raw.trim();
-    if (i === 0 && t === "---") return void (front = true);
-    if (front) return void (front = t !== "---");
-    const f = /^(```|~~~)/.exec(t);
-    if (fence) return void (f && t.startsWith(fence) && (fence = ""));
-    if (f) return void (fence = f[1]);
-    if (/<work-log>/.test(t)) return void (log = !/<\/work-log>/.test(t));
-    if (log) return void (log = !/<\/work-log>/.test(t));
-    if (comment) return void (comment = !t.includes("-->"));
-    if (t.startsWith("<!--")) return void (comment = !t.includes("-->"));
-    const h = /^(#{1,6})\s+(.*)$/.exec(t);
-    if (h) {
-      if (/work.?log/i.test(h[2])) logLevel = h[1].length;
-      else if (logLevel && h[1].length <= logLevel) logLevel = 0;
-      return;
-    }
-    if (logLevel || !t || t.startsWith("|") || t.startsWith(">") || /^([-*_]\s*){3,}$/.test(t)) return;
-    const li = /^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/.exec(t);
-    if (li) {
-      const text3 = clean(li[1]);
-      if (nWords(text3) >= 2) out.push({ file: file3, line: i + 1, text: text3, raw: t });
-      return;
-    }
-    const parts = t.split(/(?<=[.!?])\s+/);
-    for (const s of parts) {
-      const text3 = clean(s);
-      if (nWords(text3) >= 3) out.push({ file: file3, line: i + 1, text: text3, raw: t, ...parts.length > 1 ? { part: s } : {} });
-    }
-  });
-  return out;
-}
-var cacheFile = (root) => {
-  const data = process.env.CLAUDE_PLUGIN_DATA;
-  return !data || existsSync6(memoryPaths(root).dir) ? join5(memoryPaths(root).state, "curate.json") : join5(data, `curate-${createHash2("sha1").update(root).digest("hex").slice(0, 16)}.json`);
-};
-function readCache(root) {
-  try {
-    return JSON.parse(readFileSync7(cacheFile(root), "utf8"));
-  } catch {
-    return {};
-  }
-}
-function updateCache(root, fn) {
-  const file3 = cacheFile(root);
-  if (!process.env.CLAUDE_PLUGIN_DATA && !existsSync6(memoryPaths(root).dir)) return;
-  try {
-    mkdirSync4(dirname3(file3), { recursive: true });
-    withLock(
-      `${file3}.lock`,
-      () => {
-        const c = readCache(root);
-        fn(c);
-        persist(root, "curate", file3, c);
-      },
-      800
-    );
-  } catch {
-  }
-}
-function scan(root) {
-  const files = findFiles(root);
-  const key = [`v2@${plugin_default.version}`, ...files.map((f) => {
-    try {
-      const st = statSync5(join5(root, f));
-      return `${f}:${st.mtimeMs}:${st.size}`;
-    } catch {
-      return `${f}:?`;
-    }
-  })].join("|");
-  const c = readCache(root);
-  if (c.key === key && c.lines) return { files, lines: c.lines };
-  const ctx = contextFor(root);
-  const lines = files.flatMap((f) => {
-    try {
-      return parseLines(readFileSync7(join5(root, f), "utf8"), f);
-    } catch {
-      return [];
-    }
-  }).filter((l) => ![l.text, l.raw, l.part].some((t) => t && containsKnown(t, ctx))).map((l) => ({ ...l, text: scrub(l.text, ctx).text, raw: scrub(l.raw, ctx).text, ...l.part ? { part: scrub(l.part, ctx).text } : {} }));
-  updateCache(root, (x) => {
-    x.key = key;
-    x.lines = lines;
-    delete x.md;
-  });
-  return { files, lines };
-}
-
-// src/curate/report.ts
-import { createHash as createHash3 } from "node:crypto";
-import { existsSync as existsSync8, readFileSync as readFileSync10, statSync as statSync6 } from "node:fs";
-import { dirname as dirname4, join as join8 } from "node:path";
+import { statSync as statSync6 } from "node:fs";
+import { join as join6 } from "node:path";
 
 // src/recall/topics.ts
 var STOP = new Set(
@@ -1297,45 +1323,6 @@ function compare(a, b) {
   return void 0;
 }
 
-// src/state/stats.ts
-import { mkdirSync as mkdirSync5, readFileSync as readFileSync8 } from "node:fs";
-import { join as join6 } from "node:path";
-var violationCount = (s) => s?.violations?.length ?? 0;
-var file2 = (root) => join6(memoryPaths(root).state, "stats.json");
-function readStats(root) {
-  try {
-    return JSON.parse(readFileSync8(file2(root), "utf8"));
-  } catch {
-    return {};
-  }
-}
-function updateStats(root, fn) {
-  const f = file2(root);
-  ensureMemoryDir(memoryPaths(root));
-  mkdirSync5(memoryPaths(root).state, { recursive: true });
-  withLock(
-    `${f}.lock`,
-    () => {
-      const s = readStats(root);
-      fn(s);
-      persist(root, "stats", f, s);
-    },
-    800
-    // under the hook budget
-  );
-}
-function countSurfaced(root, ids) {
-  if (!ids.length) return;
-  const at2 = (/* @__PURE__ */ new Date()).toISOString();
-  updateStats(root, (s) => {
-    for (const id of ids) {
-      const r = s[id] ??= { surfaced: 0 };
-      r.surfaced++;
-      r.lastSurfaced = at2;
-    }
-  });
-}
-
 // src/recall/glob.ts
 var cache2 = /* @__PURE__ */ new Map();
 function normPath(p) {
@@ -1417,10 +1404,6 @@ function pathsIn(text3) {
   }
   return [...out];
 }
-
-// src/lifecycle/anchors.ts
-import { existsSync as existsSync7, readFileSync as readFileSync9 } from "node:fs";
-import { join as join7 } from "node:path";
 
 // src/enforce/actions.ts
 var ENFORCEABLE = [
@@ -1640,6 +1623,211 @@ function hits(r, a) {
   return m2.paths ? !!a.path && tokenMatchesAny(normPath(a.path), m2.paths) : true;
 }
 
+// src/enforce/mdrules.ts
+var PROGRAMS = "npm yarn pnpm bun npx pip pip3 pipenv poetry uv conda jest vitest mocha pytest docker podman docker-compose make cargo go gradle mvn".split(" ").filter((w) => w !== "go" && w !== "make");
+var KNOWN = /* @__PURE__ */ new Set([...PROGRAMS, ..."git make go rm sudo kubectl terraform helm node python python3 ruby deno bash sh".split(" ")]);
+var isCommand = (t) => KNOWN.has(t.split(/\s/)[0]) || /^\.{0,2}\//.test(t) || /\s/.test(t) || /^[\w-]+\.(?:sh|bash)$/.test(t);
+var esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+var bound = (e) => e.endsWith("/") ? e + "(?=[\\s`]|$)" : /\w$/.test(e) ? e + "(?![\\w-])" : e;
+var STOP2 = new Set("with for in on to when unless because and or but use we it this that the a an".split(" "));
+function programForms(text3) {
+  const out = /* @__PURE__ */ new Set();
+  for (const m2 of text3.matchAll(FORBID)) {
+    const clause = CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0];
+    for (const w of PROGRAMS) {
+      const at2 = new RegExp(`(?<![\\w-])${esc(w)}(?![\\w-])((?:\\s+[a-z][\\w:-]*)*)`).exec(clause);
+      if (!at2) continue;
+      const rest = [];
+      const plain = at2[1].trim().split(/\s+/).filter(Boolean);
+      for (const x of plain) if (!STOP2.has(x) && rest.length < 3) rest.push(x);
+      else break;
+      if (rest.length === plain.length && /^\s+-/.test(clause.slice(at2.index + at2[0].length))) continue;
+      out.add(`(?<![\\w-])${[w, ...rest].map(esc).join("\\s+")}(?![\\w-])`);
+    }
+  }
+  return [...out];
+}
+function recommended(text3) {
+  let rest = text3;
+  for (const m2 of [...text3.matchAll(FORBID)].reverse()) rest = rest.slice(0, m2.index + m2[0].length) + rest.slice(m2.index + m2[0].length + CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0].length);
+  return [...rest.matchAll(/\b(?:use|run|prefer|with|via)\s+`?([\w.-]+)/gi)].map((m2) => m2[1]);
+}
+function forbidden(text3) {
+  const t = templates(text3);
+  if (t.length) {
+    const paths2 = t.flatMap((x) => x.paths ?? []);
+    return { commands: t.flatMap((x) => x.commands ?? []), paths: paths2, vcs: paths2.length > 0, tpl: true };
+  }
+  const ticked = [...text3.matchAll(/`([^`]+)`/g)].filter((m2) => isCommand(m2[1])).map((m2) => bound(esc(m2[1])));
+  const candidates = [...programForms(text3), ...ticked];
+  const { paths, vcs } = forbiddenPaths(text3);
+  const found = paths.length ? [] : forbiddenCommands(text3, candidates);
+  const commands = found.filter((c) => ticked.includes(c) || !found.some((t2) => ticked.includes(t2) && new RegExp(c).test(t2)));
+  const use = recommended(text3);
+  return { commands: commands.filter((c) => !use.some((w) => c === `(?<![\\w-])${esc(w)}(?![\\w-])` || c === bound(esc(w)))), paths, vcs };
+}
+function derive(root) {
+  const rules = [];
+  for (const l of scan(root).lines) {
+    if (!loadedAtStart(root, l.file)) continue;
+    const text3 = l.part ?? l.text;
+    const { commands, paths, vcs, tpl } = forbidden(text3);
+    if (!commands.length && !paths.length) continue;
+    let when = (/* @__PURE__ */ new Date(0)).toISOString();
+    try {
+      when = statSync6(join6(root, l.file)).mtime.toISOString();
+    } catch {
+    }
+    rules.push({
+      id: "md_" + lineHash(text3).slice(0, 8),
+      // from the words only: a move keeps the id and its count
+      text: text3,
+      why: `written in ${l.file}:${l.line}`,
+      who: "user",
+      when,
+      kind: "constraint",
+      scope: commands.length ? { commands } : { paths },
+      // explicit where the generic reading of the text would not find the form again (a template) or Edit must stay free (commit/add)
+      ...commands.length && tpl ? { enforce: { mode: "remind", match: { commands } } } : !commands.length && vcs ? { enforce: { mode: "remind", match: { paths, tools: [] } } } : {},
+      source: { file: l.file, line: l.line, hash: lineHash(text3) },
+      status: "active"
+    });
+  }
+  return rules;
+}
+function mdRules(root, rules) {
+  try {
+    scan(root);
+    let md = readCache(root).md;
+    if (!md) {
+      md = derive(root);
+      updateCache(root, (c) => {
+        c.md = md;
+      });
+    }
+    const stored = rules.filter((r) => !(r.source && r.ended?.why === sourceGoneWhy(r))).map((r) => ({ id: r.id, status: r.status, p: prep(r.text) }));
+    return md.filter((v) => {
+      const p = prep(v.text);
+      return !stored.some((r) => r.id === v.id || r.status === "active" && compare(p, r.p) === "duplicate");
+    });
+  } catch {
+    return [];
+  }
+}
+
+// src/hooks/session-start.ts
+import { existsSync as existsSync10 } from "node:fs";
+
+// src/recall/select.ts
+var KIND_RANK = { constraint: 0, decision: 1, lesson: 2, preference: 3 };
+var HOW_RANK = { path: 0, command: 0, tool: 1, topic: 2 };
+function isLive(r, now = /* @__PURE__ */ new Date()) {
+  if (r.status !== "active") return false;
+  if (r.expires?.type === "date" && Date.parse(r.expires.at) < now.getTime()) return false;
+  return true;
+}
+function isProjectWide(r) {
+  const s = r.scope;
+  return !s.paths?.length && !s.tools?.length && !s.commands?.length;
+}
+var isBriefed = (r) => !r.scope.paths?.length && !r.backedBy;
+function commandMatches(command, patterns) {
+  return !!patterns?.some((p) => {
+    try {
+      return new RegExp(p).test(command);
+    } catch {
+      return false;
+    }
+  });
+}
+function actionMatch(r, s) {
+  const sc = r.scope;
+  if (isProjectWide(r)) return null;
+  let how = null;
+  if (sc.paths?.length) {
+    const targets = s.path ? [normPath(s.path)] : s.command ? pathsIn(s.command) : [];
+    if (!targets.some((t) => tokenMatchesAny(t, sc.paths))) return null;
+    how = "path";
+  }
+  if (sc.commands?.length) {
+    if (!s.command || !commandMatches(s.command, sc.commands)) return null;
+    how = how ?? "command";
+  }
+  if (sc.tools?.length && !sc.paths?.length && !sc.commands?.length) {
+    const t = s.tool?.toLowerCase();
+    if (!t || !sc.tools.some((x) => x.toLowerCase() === t)) return null;
+    how = "tool";
+  }
+  return how;
+}
+function promptMatch(r, prompt, promptWords) {
+  if (r.scope.paths?.length && pathsIn(prompt).some((p) => tokenMatchesAny(p, r.scope.paths))) return "path";
+  if (r.scope.topics?.some((t) => promptWords.has(stem(t.toLowerCase())))) return "topic";
+  return null;
+}
+function select(rules, s, opts = {}) {
+  const now = s.now ?? /* @__PURE__ */ new Date();
+  const promptWords = s.prompt ? words(s.prompt) : /* @__PURE__ */ new Set();
+  const out = [];
+  for (const r of rules) {
+    if (!isLive(r, now) || opts.exclude?.has(r.id)) continue;
+    const how = s.prompt !== void 0 ? promptMatch(r, s.prompt, promptWords) : actionMatch(r, s);
+    if (how) out.push({ rule: r, how });
+  }
+  out.sort(
+    (a, b) => HOW_RANK[a.how] - HOW_RANK[b.how] || KIND_RANK[a.rule.kind] - KIND_RANK[b.rule.kind] || (a.rule.when < b.rule.when ? 1 : a.rule.when > b.rule.when ? -1 : 0)
+  );
+  return out.slice(0, opts.limit ?? 3);
+}
+
+// src/curate/report.ts
+import { createHash as createHash3 } from "node:crypto";
+import { existsSync as existsSync8, statSync as statSync7 } from "node:fs";
+import { dirname as dirname4, join as join9 } from "node:path";
+
+// src/state/stats.ts
+import { mkdirSync as mkdirSync5, readFileSync as readFileSync8 } from "node:fs";
+import { join as join7 } from "node:path";
+var violationCount = (s) => s?.violations?.length ?? 0;
+var file2 = (root) => join7(memoryPaths(root).state, "stats.json");
+function readStats(root) {
+  try {
+    return JSON.parse(readFileSync8(file2(root), "utf8"));
+  } catch {
+    return {};
+  }
+}
+function updateStats(root, fn) {
+  const f = file2(root);
+  ensureMemoryDir(memoryPaths(root));
+  mkdirSync5(memoryPaths(root).state, { recursive: true });
+  withLock(
+    `${f}.lock`,
+    () => {
+      const s = readStats(root);
+      fn(s);
+      persist(root, "stats", f, s);
+    },
+    800
+    // under the hook budget
+  );
+}
+function countSurfaced(root, ids) {
+  if (!ids.length) return;
+  const at2 = (/* @__PURE__ */ new Date()).toISOString();
+  updateStats(root, (s) => {
+    for (const id of ids) {
+      const r = s[id] ??= { surfaced: 0 };
+      r.surfaced++;
+      r.lastSurfaced = at2;
+    }
+  });
+}
+
+// src/lifecycle/anchors.ts
+import { existsSync as existsSync7, readFileSync as readFileSync9 } from "node:fs";
+import { join as join8 } from "node:path";
+
 // src/lifecycle/git.ts
 import { spawnSync } from "node:child_process";
 var newG = (root, budgetMs = 1e3) => ({ root, deadline: Date.now() + budgetMs });
@@ -1751,10 +1939,10 @@ function anchorMissing(root, anchor) {
   const [file3, frag] = [anchor.split("#")[0], anchor.includes("#") ? anchor.slice(anchor.indexOf("#") + 1) : void 0];
   const rel = relInside(root, fixedPrefix(file3) || file3);
   if (rel === void 0 || !rel) return void 0;
-  if (!existsSync7(join7(root, rel))) return true;
+  if (!existsSync7(join8(root, rel))) return true;
   if (frag === void 0) return false;
   try {
-    const obj = JSON.parse(readFileSync9(join7(root, rel), "utf8"));
+    const obj = JSON.parse(readFileSync9(join8(root, rel), "utf8"));
     const [key, ...rest] = frag.split(".");
     return obj?.[key]?.[rest.join(".")] === void 0;
   } catch {
@@ -1832,15 +2020,6 @@ function conflictsSection(root, id, text3, why, others) {
     }
   }
   return lines.join("\n");
-}
-function loadedAtStart(root, file3) {
-  if (file3 === "CLAUDE.md" || file3 === ".claude/CLAUDE.md") return true;
-  if (!file3.startsWith(".claude/rules/")) return false;
-  try {
-    return !/^---\r?\n(?:(?!---)[\s\S])*?\bpaths\s*:/.test(readFileSync10(join8(root, file3), "utf8"));
-  } catch {
-    return false;
-  }
 }
 function inClaudeMd(root, rules) {
   try {
@@ -1933,14 +2112,14 @@ function analyze(root) {
       if (!p.includes("/") && !wasTracked(p)) continue;
       const firm = /\.\w{1,5}$/.test(p) || p.endsWith("/");
       const rel = fixedPrefix(p);
-      const near = join8(dirname4(l.file), rel).replace(/^\.\//, "");
+      const near = join9(dirname4(l.file), rel).replace(/^\.\//, "");
       if (firm && anchorMissing(root, rel) && anchorMissing(root, near)) {
         if (NEG_LINE.test(l.text)) continue;
         ren ??= hasGit(g) ? renames(g) : [];
         stale.push({ l, path: p, to: renamedTo(ren, rel) });
       } else if (rel.includes("/") && (!l.file.includes("/") || l.file === ".claude/CLAUDE.md")) {
         try {
-          if (anchorMissing(root, rel) === false && statSync6(join8(root, rel)).isDirectory()) dirs.push(rel);
+          if (anchorMissing(root, rel) === false && statSync7(join9(root, rel)).isDirectory()) dirs.push(rel);
         } catch {
         }
       }
@@ -2011,161 +2190,6 @@ function prune(root) {
   const res = mutate(root, (rules) => ({ rules: rules.filter((r) => !old(r)), value: rules.filter(old).map((r) => r.id) }));
   audit(root, { event: "prune", removed: res.value, olderThanDays: PRUNE_AFTER_DAYS });
   return res.value;
-}
-
-// src/enforce/mdrules.ts
-var PROGRAMS = "npm yarn pnpm bun npx pip pip3 pipenv poetry uv conda jest vitest mocha pytest docker podman docker-compose make cargo go gradle mvn".split(" ").filter((w) => w !== "go" && w !== "make");
-var KNOWN = /* @__PURE__ */ new Set([...PROGRAMS, ..."git make go rm sudo kubectl terraform helm node python python3 ruby deno bash sh".split(" ")]);
-var isCommand = (t) => KNOWN.has(t.split(/\s/)[0]) || /^\.{0,2}\//.test(t) || /\s/.test(t) || /^[\w-]+\.(?:sh|bash)$/.test(t);
-var esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-var bound = (e) => e.endsWith("/") ? e + "(?=[\\s`]|$)" : /\w$/.test(e) ? e + "(?![\\w-])" : e;
-var STOP2 = new Set("with for in on to when unless because and or but use we it this that the a an".split(" "));
-function programForms(text3) {
-  const out = /* @__PURE__ */ new Set();
-  for (const m2 of text3.matchAll(FORBID)) {
-    const clause = CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0];
-    for (const w of PROGRAMS) {
-      const at2 = new RegExp(`(?<![\\w-])${esc(w)}(?![\\w-])((?:\\s+[a-z][\\w:-]*)*)`).exec(clause);
-      if (!at2) continue;
-      const rest = [];
-      const plain = at2[1].trim().split(/\s+/).filter(Boolean);
-      for (const x of plain) if (!STOP2.has(x) && rest.length < 3) rest.push(x);
-      else break;
-      if (rest.length === plain.length && /^\s+-/.test(clause.slice(at2.index + at2[0].length))) continue;
-      out.add(`(?<![\\w-])${[w, ...rest].map(esc).join("\\s+")}(?![\\w-])`);
-    }
-  }
-  return [...out];
-}
-function recommended(text3) {
-  let rest = text3;
-  for (const m2 of [...text3.matchAll(FORBID)].reverse()) rest = rest.slice(0, m2.index + m2[0].length) + rest.slice(m2.index + m2[0].length + CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0].length);
-  return [...rest.matchAll(/\b(?:use|run|prefer|with|via)\s+`?([\w.-]+)/gi)].map((m2) => m2[1]);
-}
-function forbidden(text3) {
-  const t = templates(text3);
-  if (t.length) {
-    const paths2 = t.flatMap((x) => x.paths ?? []);
-    return { commands: t.flatMap((x) => x.commands ?? []), paths: paths2, vcs: paths2.length > 0, tpl: true };
-  }
-  const ticked = [...text3.matchAll(/`([^`]+)`/g)].filter((m2) => isCommand(m2[1])).map((m2) => bound(esc(m2[1])));
-  const candidates = [...programForms(text3), ...ticked];
-  const { paths, vcs } = forbiddenPaths(text3);
-  const found = paths.length ? [] : forbiddenCommands(text3, candidates);
-  const commands = found.filter((c) => ticked.includes(c) || !found.some((t2) => ticked.includes(t2) && new RegExp(c).test(t2)));
-  const use = recommended(text3);
-  return { commands: commands.filter((c) => !use.some((w) => c === `(?<![\\w-])${esc(w)}(?![\\w-])` || c === bound(esc(w)))), paths, vcs };
-}
-function derive(root) {
-  const rules = [];
-  for (const l of scan(root).lines) {
-    if (!loadedAtStart(root, l.file)) continue;
-    const text3 = l.part ?? l.text;
-    const { commands, paths, vcs, tpl } = forbidden(text3);
-    if (!commands.length && !paths.length) continue;
-    let when = (/* @__PURE__ */ new Date(0)).toISOString();
-    try {
-      when = statSync7(join9(root, l.file)).mtime.toISOString();
-    } catch {
-    }
-    rules.push({
-      id: "md_" + createHash4("sha1").update(l.file + text3).digest("hex").slice(0, 8),
-      text: text3,
-      why: `written in ${l.file}:${l.line}`,
-      who: "user",
-      when,
-      kind: "constraint",
-      scope: commands.length ? { commands } : { paths },
-      // explicit where the generic reading of the text would not find the form again (a template) or Edit must stay free (commit/add)
-      ...commands.length && tpl ? { enforce: { mode: "remind", match: { commands } } } : !commands.length && vcs ? { enforce: { mode: "remind", match: { paths, tools: [] } } } : {},
-      status: "active"
-    });
-  }
-  return rules;
-}
-function mdRules(root, rules) {
-  try {
-    scan(root);
-    let md = readCache(root).md;
-    if (!md) {
-      md = derive(root);
-      updateCache(root, (c) => {
-        c.md = md;
-      });
-    }
-    const stored = rules.map((r) => ({ id: r.id, status: r.status, p: prep(r.text) }));
-    return md.filter((v) => {
-      const p = prep(v.text);
-      return !stored.some((r) => r.id === v.id || r.status === "active" && compare(p, r.p) === "duplicate");
-    });
-  } catch {
-    return [];
-  }
-}
-
-// src/hooks/session-start.ts
-import { existsSync as existsSync10 } from "node:fs";
-
-// src/recall/select.ts
-var KIND_RANK = { constraint: 0, decision: 1, lesson: 2, preference: 3 };
-var HOW_RANK = { path: 0, command: 0, tool: 1, topic: 2 };
-function isLive(r, now = /* @__PURE__ */ new Date()) {
-  if (r.status !== "active") return false;
-  if (r.expires?.type === "date" && Date.parse(r.expires.at) < now.getTime()) return false;
-  return true;
-}
-function isProjectWide(r) {
-  const s = r.scope;
-  return !s.paths?.length && !s.tools?.length && !s.commands?.length;
-}
-var isBriefed = (r) => !r.scope.paths?.length && !r.backedBy;
-function commandMatches(command, patterns) {
-  return !!patterns?.some((p) => {
-    try {
-      return new RegExp(p).test(command);
-    } catch {
-      return false;
-    }
-  });
-}
-function actionMatch(r, s) {
-  const sc = r.scope;
-  if (isProjectWide(r)) return null;
-  let how = null;
-  if (sc.paths?.length) {
-    const targets = s.path ? [normPath(s.path)] : s.command ? pathsIn(s.command) : [];
-    if (!targets.some((t) => tokenMatchesAny(t, sc.paths))) return null;
-    how = "path";
-  }
-  if (sc.commands?.length) {
-    if (!s.command || !commandMatches(s.command, sc.commands)) return null;
-    how = how ?? "command";
-  }
-  if (sc.tools?.length && !sc.paths?.length && !sc.commands?.length) {
-    const t = s.tool?.toLowerCase();
-    if (!t || !sc.tools.some((x) => x.toLowerCase() === t)) return null;
-    how = "tool";
-  }
-  return how;
-}
-function promptMatch(r, prompt, promptWords) {
-  if (r.scope.paths?.length && pathsIn(prompt).some((p) => tokenMatchesAny(p, r.scope.paths))) return "path";
-  if (r.scope.topics?.some((t) => promptWords.has(stem(t.toLowerCase())))) return "topic";
-  return null;
-}
-function select(rules, s, opts = {}) {
-  const now = s.now ?? /* @__PURE__ */ new Date();
-  const promptWords = s.prompt ? words(s.prompt) : /* @__PURE__ */ new Set();
-  const out = [];
-  for (const r of rules) {
-    if (!isLive(r, now) || opts.exclude?.has(r.id)) continue;
-    const how = s.prompt !== void 0 ? promptMatch(r, s.prompt, promptWords) : actionMatch(r, s);
-    if (how) out.push({ rule: r, how });
-  }
-  out.sort(
-    (a, b) => HOW_RANK[a.how] - HOW_RANK[b.how] || KIND_RANK[a.rule.kind] - KIND_RANK[b.rule.kind] || (a.rule.when < b.rule.when ? 1 : a.rule.when > b.rule.when ? -1 : 0)
-  );
-  return out.slice(0, opts.limit ?? 3);
 }
 
 // src/hooks/recall.ts
@@ -2398,18 +2422,48 @@ function migrateScopeOnly(root, rules) {
     return { rules: all, value: notes };
   }).value;
 }
+function checkSources(root) {
+  const raw = readStore(memoryPaths(root)).rules.filter((r) => r.source && r.status === "active");
+  const at2 = (/* @__PURE__ */ new Date()).toISOString();
+  const place = (r) => {
+    try {
+      return sourceLine(root, r) ?? null;
+    } catch {
+      return void 0;
+    }
+  };
+  if (!raw.some((r) => {
+    const l = place(r);
+    return l === null || l && (l.file !== r.source.file || l.line !== r.source.line);
+  })) return [];
+  return mutate(root, (all) => {
+    const out = [];
+    for (const r of all) {
+      if (!r.source || r.status !== "active") continue;
+      const l = place(r);
+      if (l === null) {
+        const why = sourceGoneWhy(r);
+        r.status = "retired";
+        r.ended = { at: at2, why };
+        out.push({ id: r.id, text: r.text, from: "active", to: "expired", why });
+      } else if (l) r.source = { ...r.source, file: l.file, line: l.line };
+    }
+    return { rules: all, value: out };
+  }).value;
+}
 function sweep(root, opts = {}) {
   const store = load(root);
+  const retired = store.readOnly || opts.only ? [] : checkSources(root);
   const migrated = store.readOnly || opts.only ? [] : migrateScopeOnly(root, store.rules);
   const rules = store.readOnly ? [] : store.rules.filter((r) => (r.status === "active" || r.status === "stale") && (opts.only?.(r) ?? true));
-  if (!rules.length) return { changes: [], checked: 0, notes: migrated };
+  if (!rules.length) return { changes: retired, checked: 0, notes: migrated };
   const g = newG(root, opts.budgetMs);
   const life = readLife(root);
   const before = JSON.stringify(life);
   const c = { root, g, git: hasGit(g), now: /* @__PURE__ */ new Date(), life, moves: opts.moves ?? [], notes: [], sets: /* @__PURE__ */ new Map(), squash: {} };
   const clean3 = (t) => scrub(t, contextFor(root)).text;
   const at2 = c.now.toISOString();
-  const changes = [];
+  const changes = [...retired];
   const expired = /* @__PURE__ */ new Map();
   for (const r of rules) {
     const v = evaluate(r, c);
@@ -2664,7 +2718,7 @@ function detect(prompt) {
 }
 
 // src/learn/failure.ts
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 import { existsSync as existsSync11, mkdirSync as mkdirSync6, readFileSync as readFileSync12 } from "node:fs";
 import { join as join12 } from "node:path";
 
@@ -2807,7 +2861,7 @@ function actionLabel(root, a) {
 }
 var cleanCommand = (root, command) => squash(cleanText(root, command)).slice(0, 300);
 var normalise = (s) => s.replace(/"[^"]*"|'[^']*'|`[^`]*`/g, "Q").replace(/\S*\/\S*/g, "P").replace(/\b0x[0-9a-f]+\b|\b[0-9a-f]{7,}\b/gi, "H").replace(/\d+/g, "N").toLowerCase();
-var signature = (program, error) => "f_" + createHash5("sha1").update(`${program}
+var signature = (program, error) => "f_" + createHash4("sha1").update(`${program}
 ${normalise(error)}`).digest("hex").slice(0, 12);
 var MAX_SIGS = 200;
 var MAX_AGE_MS2 = 30 * 24 * 3600 * 1e3;
@@ -2991,7 +3045,7 @@ function allowOnce(root, payload) {
   });
   audit(root, { event: "allow-once", rule: id, who: "user via claude", reason });
 }
-var origin = (r) => r.id.startsWith("md_") ? /written in (\S+:\d+)/.exec(r.why ?? "")?.[1] : void 0;
+var origin = (r) => r.id.startsWith("md_") ? r.source ? `${r.source.file}:${r.source.line}` : /written in (\S+:\d+)/.exec(r.why ?? "")?.[1] : void 0;
 var worksAs = (r) => [...r.text.matchAll(/`([^`]+)`/g)].map((m2) => m2[1]).find((f) => !hits(r, { tool: "Bash", command: f }));
 function denyReason(root, payload, rules, a) {
   const blocked = rules.filter((r) => r.enforce?.mode === "block" && !r.probation && isLive(r) && hits(r, a));
@@ -3065,6 +3119,7 @@ function countBreaks(root, sid, broken, action) {
       try {
         mutate(root, (rules) => {
           let x = rules.find((y) => y.id === r.id);
+          if (x?.source && x.status === "retired" && x.ended?.why === sourceGoneWhy(x)) rules.splice(rules.indexOf(x), 1), x = void 0;
           if (!x && r.id.startsWith("md_")) rules.push(x = { ...r });
           if (x && escalates(x)) {
             x.enforce = { ...x.enforce, mode: "block" };

@@ -4,10 +4,11 @@
 // branch switch), so it lives in the gitignored state/lifecycle.json and is laid over the rules when they are loaded.
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { load, mutate, writeLife } from "../store/store.ts";
+import { load, mutate, readStore, writeLife } from "../store/store.ts";
 import { readLife, type Life } from "../store/lifestate.ts";
-import { projectRoot, relInside } from "../store/paths.ts";
+import { memoryPaths, projectRoot, relInside } from "../store/paths.ts";
 import type { Expiry, Rule, Status } from "../store/schema.ts";
+import { sourceGoneWhy, sourceLine } from "../curate/claudemd.ts";
 import { EDIT_TOOLS } from "../enforce/actions.ts";
 import { forbiddenPaths } from "../enforce/match.ts";
 import { matchesGlob } from "../recall/glob.ts";
@@ -200,18 +201,41 @@ function migrateScopeOnly(root: string, rules: Rule[]): string[] {
   }).value;
 }
 
+/** Promoted CLAUDE.md rules (S16): retired when their source line changed or went, and following the line when it moved. */
+function checkSources(root: string): Change[] {
+  const raw = readStore(memoryPaths(root)).rules.filter((r) => r.source && r.status === "active");
+  const at = new Date().toISOString();
+  const place = (r: Rule) => { try { return sourceLine(root, r) ?? null; } catch { return undefined; } }; // undefined: cannot tell
+  if (!raw.some((r) => { const l = place(r); return l === null || (l && (l.file !== r.source!.file || l.line !== r.source!.line)); })) return [];
+  return mutate(root, (all) => {
+    const out: Change[] = [];
+    for (const r of all) {
+      if (!r.source || r.status !== "active") continue;
+      const l = place(r);
+      if (l === null) {
+        const why = sourceGoneWhy(r);
+        r.status = "retired";
+        r.ended = { at, why };
+        out.push({ id: r.id, text: r.text, from: "active", to: "expired", why });
+      } else if (l) r.source = { ...r.source, file: l.file, line: l.line };
+    }
+    return { rules: all, value: out };
+  }).value;
+}
+
 export function sweep(root: string, opts: SweepOpts = {}): { changes: Change[]; checked: number; notes: string[] } {
   const store = load(root);
+  const retired = store.readOnly || opts.only ? [] : checkSources(root);
   const migrated = store.readOnly || opts.only ? [] : migrateScopeOnly(root, store.rules);
   const rules = store.readOnly ? [] : store.rules.filter((r) => (r.status === "active" || r.status === "stale") && (opts.only?.(r) ?? true));
-  if (!rules.length) return { changes: [], checked: 0, notes: migrated };
+  if (!rules.length) return { changes: retired, checked: 0, notes: migrated };
   const g = newG(root, opts.budgetMs);
   const life = readLife(root);
   const before = JSON.stringify(life);
   const c: Ctx = { root, g, git: hasGit(g), now: new Date(), life, moves: opts.moves ?? [], notes: [], sets: new Map(), squash: {} };
   const clean = (t: string) => scrub(t, contextFor(root)).text;
   const at = c.now.toISOString();
-  const changes: Change[] = [];
+  const changes: Change[] = [...retired];
   const expired = new Map<string, string>();
   for (const r of rules) {
     const v = evaluate(r, c);

@@ -104,6 +104,41 @@ export function parseLines(md: string, file = ""): Line[] {
   return out;
 }
 
+/** Claude Code loads these at the start: the root CLAUDE.md, .claude/CLAUDE.md and rules files without a `paths:` condition. A nested CLAUDE.md or a scoped rules file may never have been read. */
+export function loadedAtStart(root: string, file: string): boolean {
+  if (file === "CLAUDE.md" || file === ".claude/CLAUDE.md") return true;
+  if (!file.startsWith(".claude/rules/")) return false;
+  try {
+    return !/^---\r?\n(?:(?!---)[\s\S])*?\bpaths\s*:/.test(readFileSync(join(root, file), "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+/** Identity of an instruction line: the sha1 of its words (case, spacing, punctuation and bullets ignored), so a move keeps it and any rewording ends it. */
+export const lineHash = (text: string) => createHash("sha1").update(text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()).digest("hex");
+
+/** Where a promoted rule's source line is now: a loaded instruction line with the same hash, or undefined when none says it any more. */
+export function sourceLine(root: string, r: Rule): Line | undefined {
+  return r.source ? scan(root).lines.find((l) => loadedAtStart(root, l.file) && lineHash(l.part ?? l.text) === r.source!.hash) : undefined;
+}
+
+/** What a rule laid over by its source says when the source went. */
+export const sourceGoneWhy = (r: Rule) => `source line in ${r.source!.file} changed or was removed`;
+
+/** A promoted CLAUDE.md rule whose line is gone reads as retired here (rules.json is untouched until the sweep): it denies and counts nothing. */
+export function overlaySource(root: string, rules: Rule[]): Rule[] {
+  for (const r of rules) {
+    if (!r.source || r.status !== "active") continue;
+    try {
+      if (!sourceLine(root, r)) (r.status = "retired"), (r.ended = { at: new Date().toISOString(), why: sourceGoneWhy(r) });
+    } catch {
+      /* cannot tell: the rule stays */
+    }
+  }
+  return rules;
+}
+
 type Cache = { key?: string; lines?: Line[]; /** virtual rules derived from the lines (enforce/mdrules.ts) */ md?: Rule[]; hintAt?: string; hintKey?: string; /** when this machine first scanned: retire candidates count from here */ since?: string };
 /** In the project's memory folder; a project without one keeps it in the plugin data folder (when set), so the scan is not redone on every hook. */
 const cacheFile = (root: string) => {
@@ -142,7 +177,7 @@ export function updateCache(root: string, fn: (c: Cache) => void): void {
 /** All instruction lines (secrets scrubbed), cached by the files' mtimes in state/curate.json. */
 export function scan(root: string): { files: string[]; lines: Line[] } {
   const files = findFiles(root);
-  const key = [`v2@${plugin.version}`, ...files
+  const key = [`v3@${plugin.version}`, ...files
     .map((f) => {
       try {
         const st = statSync(join(root, f));

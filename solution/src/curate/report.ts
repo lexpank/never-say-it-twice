@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { compare, NEG_LINE, prep, type Kind, type Prep } from "./compare.ts";
-import { isInstructionFile, MAX_LINES, parseLines, readCache, scan, updateCache, type Line } from "./claudemd.ts";
+import { isInstructionFile, loadedAtStart, MAX_LINES, parseLines, readCache, scan, updateCache, type Line } from "./claudemd.ts";
 import { load, mutate } from "../store/store.ts";
 import type { Rule } from "../store/schema.ts";
 import { readStats, violationCount } from "../state/stats.ts";
@@ -86,16 +86,7 @@ export function conflictsSection(root: string, id: string, text: string, why: st
   return lines.join("\n");
 }
 
-/** Claude Code loads these at the start: the root CLAUDE.md, .claude/CLAUDE.md and rules files without a `paths:` condition. A nested CLAUDE.md or a scoped rules file may never have been read. */
-export function loadedAtStart(root: string, file: string): boolean {
-  if (file === "CLAUDE.md" || file === ".claude/CLAUDE.md") return true;
-  if (!file.startsWith(".claude/rules/")) return false;
-  try {
-    return !/^---\r?\n(?:(?!---)[\s\S])*?\bpaths\s*:/.test(readFileSync(join(root, file), "utf8"));
-  } catch {
-    return false;
-  }
-}
+export { loadedAtStart };
 
 /** Ids of rules whose text repeats a CLAUDE.md line that Claude Code loads at the start: it already has that line, so briefing and prompt recall skip them. Uses the cached scan. */
 export function inClaudeMd(root: string, rules: Rule[]): Set<string> {

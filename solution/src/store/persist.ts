@@ -23,7 +23,7 @@ export function atomicWrite(path: string, body: string): void {
 
 /** The prose fields of a rule: where a pasted credential would sit. */
 const freeText = (r: Rule): string[] => [
-  r.text, r.why ?? "", ...Object.values(r.scope).flat(), ...(r.anchors ?? []), r.backedBy ?? "", r.ended?.why ?? "",
+  r.text, r.why ?? "", ...Object.values(r.scope).flat(), ...(r.anchors ?? []), r.backedBy ?? "", r.ended?.why ?? "", r.source?.file ?? "",
   ...(r.expires && "branch" in r.expires ? [r.expires.branch] : []), ...(r.expires && "path" in r.expires ? [r.expires.path] : []),
   ...Object.values(r.enforce?.match ?? {}).flat(),
 ].filter((x): x is string => typeof x === "string");
@@ -41,9 +41,11 @@ function scrubRule(r: Rule, ctx: ScrubContext, out: Redaction[], before: Rule | 
   const had = new Set([...(before?.scope.commands ?? []), ...(before?.enforce?.match?.commands ?? [])]);
   if ([...(sc ?? []), ...(mc ?? [])].some((c) => !had.has(c) && bad(c))) return undefined; // a regex that was not there before
   const x = structuredClone(r);
+  delete x.source; // a hash is not text to scrub; ruleProblem checks its shape
   delete x.scope.commands;
   if (x.enforce?.match) delete x.enforce.match.commands;
   const s = scrubDeep(x, ctx, out);
+  if (r.source) s.source = r.source;
   const keep = sc?.filter((c) => !bad(c));
   if (keep?.length) s.scope.commands = keep;
   if (mc) {

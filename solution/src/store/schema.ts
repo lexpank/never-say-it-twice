@@ -50,6 +50,8 @@ export type Rule = {
   probation?: boolean;
   /** A project file that enforces this rule outside Claude (a hook, a script, .gitignore): the rule is then not briefed. */
   backedBy?: string;
+  /** A CLAUDE.md line that was promoted to this rule: it applies only while a loaded instruction line still has this hash (curate/claudemd.ts). */
+  source?: { file: string; line: number; hash: string };
 };
 
 export type StoreFile = { version: number; rules: Rule[] };
@@ -81,6 +83,10 @@ export function ruleProblem(r: unknown): string | null {
     return "bad expires";
   if (r.ended !== undefined && (!isObj(r.ended) || !isStr(r.ended.at) || !isStr(r.ended.why))) return "bad ended";
   if (r.backedBy !== undefined && (!isStr(r.backedBy) || !r.backedBy)) return "bad backedBy";
+  if (r.source !== undefined) {
+    const o = r.source;
+    if (!isObj(o) || !isStr(o.file) || !o.file || o.file.length > 300 || /^(?:\/|[A-Za-z]:)/.test(o.file) || o.file.split(/[\\/]/).includes("..") || typeof o.line !== "number" || !Number.isInteger(o.line) || o.line < 1 || !isStr(o.hash) || !/^[0-9a-f]{40}$/.test(o.hash)) return "bad source";
+  }
   if (r.probation !== undefined && typeof r.probation !== "boolean") return "bad probation";
   if (!optStrArr(r.anchors) || !optStrArr(r.supersedes)) return "bad anchors/supersedes";
   if (r.enforce !== undefined) {

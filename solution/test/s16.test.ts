@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lineHash } from "../src/curate/claudemd.ts";
+import { mdRules } from "../src/enforce/mdrules.ts";
 import { join } from "node:path";
 import { hits, matchOf } from "../src/enforce/match.ts";
 import { renderTable } from "../src/enforce/actions.ts";
@@ -95,4 +97,72 @@ test("S16 D2 an old scope-only constraint: a stated form is stored, none found m
   assert.equal(b!.enforce?.mode, "remind");
   assert.match(notes.join("\n"), /\[r_b\].*only reminds/);
   assert.equal(sweep(root).notes.length, 0);
+});
+
+// G1: a CLAUDE.md line escalated to block is an override tied to its line.
+const LINE = "Use pnpm, not npm.";
+function blocked(root: string, s: ReturnType<typeof session>) {
+  writeFileSync(join(root, "CLAUDE.md"), `# Rules\n\n- ${LINE}\n`);
+  const npm = () => {
+    s.turn();
+    return s.cmd("npm install lodash");
+  };
+  assert.match(npm().post!.json.systemMessage, /⚠ broke a rule/); // CLAUDE.md is in context from the start
+  assert.match(npm().post!.json.systemMessage, /⛔ now blocking/);
+  assert.equal(npm().pre.json.hookSpecificOutput.permissionDecision, "deny");
+  const o = load(root).rules.find((r) => r.id.startsWith("md_"))!;
+  assert.deepEqual(o.source, { file: "CLAUDE.md", line: 3, hash: lineHash(LINE) });
+  return { id: o.id, npm };
+}
+const stored = (root: string) => JSON.parse(readFileSync(join(root, ".claude", "memory", "rules.json"), "utf8")).rules as { id: string; status: string; source?: unknown; ended?: { why: string } }[];
+
+test("S16 G1 replacing the line with the opposite instruction ends the block; the sweep retires the override", () => {
+  const s = session();
+  const { id, npm } = blocked(s.root, s);
+  writeFileSync(join(s.root, "CLAUDE.md"), "# Rules\n\n- Use npm, not pnpm.\n");
+  const a = npm();
+  assert.equal(a.pre.json?.hookSpecificOutput?.permissionDecision, undefined);
+  assert.doesNotMatch(a.post!.json?.systemMessage ?? "", /broke a rule|blocking/); // the new line is only kept (🛡), not broken
+  const start = s.run("session-start", { hook_event_name: "SessionStart", source: "startup" });
+  assert.match(start.stdout, /expired: Use pnpm, not npm.*source line in CLAUDE\.md changed or was removed/s);
+  const o = stored(s.root).find((r) => r.id === id)!;
+  assert.equal(o.status, "retired");
+  assert.match(o.ended!.why, /source line in CLAUDE\.md changed/);
+  assert.equal(npm().pre.json?.hookSpecificOutput?.permissionDecision, undefined);
+  assert.equal(violationCount(readStats(s.root)[id]), 2); // the old count stays with the old id; the new line has none of its own:
+  const fresh = mdRules(s.root, load(s.root).rules);
+  assert.ok(fresh.every((r) => r.id !== id));
+  assert.ok(fresh.every((r) => violationCount(readStats(s.root)[r.id]) === 0));
+});
+
+test("S16 G1 deleting the line ends the block", () => {
+  const s = session();
+  const { id, npm } = blocked(s.root, s);
+  writeFileSync(join(s.root, "CLAUDE.md"), "# Rules\n");
+  assert.equal(npm().pre.json?.hookSpecificOutput?.permissionDecision, undefined);
+  s.run("session-start", { hook_event_name: "SessionStart", source: "startup" });
+  assert.equal(stored(s.root).find((r) => r.id === id)!.status, "retired");
+});
+
+test("S16 G1 moving the line within a file or to another loaded file keeps the block, id and count", () => {
+  const s = session();
+  const { id, npm } = blocked(s.root, s);
+  writeFileSync(join(s.root, "CLAUDE.md"), `# Rules\n\n- Be kind.\n- Write tests.\n- ${LINE}\n`);
+  assert.equal(npm().pre.json.hookSpecificOutput.permissionDecision, "deny");
+  mkdirSync(join(s.root, ".claude", "rules"), { recursive: true });
+  writeFileSync(join(s.root, "CLAUDE.md"), "# Rules\n");
+  writeFileSync(join(s.root, ".claude", "rules", "pkg.md"), `- ${LINE.toUpperCase()}\n`);
+  const d = npm();
+  assert.equal(d.pre.json.hookSpecificOutput.permissionDecision, "deny");
+  assert.match(d.pre.json.hookSpecificOutput.permissionDecisionReason, /broken 2× before/);
+  s.run("session-start", { hook_event_name: "SessionStart", source: "startup" });
+  const o = stored(s.root).find((r) => r.id === id)!;
+  assert.equal(o.status, "active");
+  assert.deepEqual(o.source, { file: ".claude/rules/pkg.md", line: 1, hash: lineHash(LINE) });
+});
+
+test("S16 G1 a source with a bad shape is refused by the rules policy", () => {
+  const root = tempProject();
+  for (const source of [{ file: "/etc/passwd", line: 1, hash: lineHash("x") }, { file: "../x.md", line: 1, hash: lineHash("x") }, { file: "CLAUDE.md", line: "3", hash: lineHash("x") }, { file: "CLAUDE.md", line: 3, hash: "XYZ" }])
+    assert.throws(() => mutate(root, (rules) => ({ rules: [...rules, rule({ id: "md_x", source } as any)], value: 0 })), /bad source/);
 });

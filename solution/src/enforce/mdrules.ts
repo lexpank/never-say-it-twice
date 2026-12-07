@@ -1,10 +1,8 @@
 // CLAUDE.md lines as virtual rules: they remind and enforce at action time, but are written to rules.json only when they escalate.
-import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import type { Rule } from "../store/schema.ts";
-import { readCache, scan, updateCache } from "../curate/claudemd.ts";
-import { loadedAtStart } from "../curate/report.ts";
+import { lineHash, loadedAtStart, readCache, scan, sourceGoneWhy, updateCache } from "../curate/claudemd.ts";
 import { compare, prep } from "../curate/compare.ts";
 import { CLAUSE, FORBID, forbiddenCommands, forbiddenPaths, inverted, templates } from "./match.ts";
 
@@ -77,7 +75,7 @@ function derive(root: string): Rule[] {
       /* the file went away: the rule dies with the next scan */
     }
     rules.push({
-      id: "md_" + createHash("sha1").update(l.file + text).digest("hex").slice(0, 8),
+      id: "md_" + lineHash(text).slice(0, 8), // from the words only: a move keeps the id and its count
       text,
       why: `written in ${l.file}:${l.line}`,
       who: "user",
@@ -86,6 +84,7 @@ function derive(root: string): Rule[] {
       scope: commands.length ? { commands } : { paths },
       // explicit where the generic reading of the text would not find the form again (a template) or Edit must stay free (commit/add)
       ...(commands.length && tpl ? { enforce: { mode: "remind" as const, match: { commands } } } : !commands.length && vcs ? { enforce: { mode: "remind" as const, match: { paths, tools: [] } } } : {}),
+      source: { file: l.file, line: l.line, hash: lineHash(text) },
       status: "active",
     });
   }
@@ -103,7 +102,8 @@ export function mdRules(root: string, rules: Rule[]): Rule[] {
         c.md = md;
       });
     }
-    const stored = rules.map((r) => ({ id: r.id, status: r.status, p: prep(r.text) }));
+    // an override whose line is gone (load() reads it as retired) hides nothing: the line that replaced it is read fresh
+    const stored = rules.filter((r) => !(r.source && r.ended?.why === sourceGoneWhy(r))).map((r) => ({ id: r.id, status: r.status, p: prep(r.text) }));
     return md.filter((v) => {
       const p = prep(v.text);
       return !stored.some((r) => r.id === v.id || (r.status === "active" && compare(p, r.p) === "duplicate"));
