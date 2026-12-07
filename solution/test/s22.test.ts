@@ -37,6 +37,8 @@ test("S22 T1 a same-intent alternative counts, linked to the deny; not from anot
   add(s.root, block("r_p"));
   s.turn();
   s.cmd("npm install");
+  s.cmd("echo 1", { agent_id: "sub1" });
+  s.cmd("echo 2", { agent_id: "sub1" });
   assert.equal(s.cmd("pnpm install", { agent_id: "sub1" }).post!.json, null, "another agent");
   assert.equal(alt(s.root, "r_p").length, 0);
   const ok = s.cmd("pnpm add left-pad"); // same task (install), same agent
@@ -49,15 +51,6 @@ test("S22 T1 a same-intent alternative counts, linked to the deny; not from anot
   for (let i = 0; i < 5; i++) s.cmd(`echo ${i}`);
   s.cmd("pnpm install");
   assert.equal(alt(s.root, "r_p").length, 1);
-});
-
-test("S22 T1 an alternative that still hits the rule is none", () => {
-  const s = session();
-  add(s.root, rule({ id: "r_p", text: "Use pnpm, not npm", scope: { commands: ["\\bnpm\\b"] }, enforce: { mode: "block" } }));
-  s.turn();
-  s.cmd("npm install");
-  s.act("Bash", { command: "npm install" }, { tool_use_id: "x" }); // denied again: no PostToolUse
-  assert.equal(alt(s.root, "r_p").length, 0);
 });
 
 test("S22 T2 two reminders do not lift probation", () => {
@@ -75,6 +68,8 @@ test("S22 T2 the lesson outcome test: Y worked twice after X failed twice (disti
   add(s.root, rule({ id: "r_l", kind: "lesson", text: "Run `npm run test:unit`; `npm test` fails here", who: "failure", probation: true, scope: { commands: ["\\bnpm test\\b"] } }));
   s.turn();
   fail(s, "npm test", 1);
+  s.cmd("npm test --silent"); // same task, but it still hits the lesson: not the way round
+  assert.equal(alt(s.root, "r_l").length, 0);
   s.cmd("npm run test:unit");
   assert.equal(alt(s.root, "r_l").length, 1);
   assert.equal(load(s.root).rules[0]!.probation, true, "one is not enough");
@@ -100,6 +95,7 @@ test("S22 T2 user confirmation lifts probation: update_rule confirm, or a reply 
   s.cmd("yarn --version && npm --version");
   s.turn("yes, always do that");
   assert.equal(readStats(s.root).r_b?.confirmed, undefined);
+  assert.equal(readStats(s.root).r_a!.confirmed, 1, "none of the two");
   assert.equal(load(s.root).rules.find((r) => r.id === "r_b")!.probation, true);
   s.run("session-start", { source: "clear" });
   s.turn();
