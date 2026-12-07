@@ -100,7 +100,7 @@ test("until-merged: a branch deleted without being merged stays active, with one
   const { changes, notes } = sweep(d);
   assert.deepEqual(changes, []);
   assert.equal(notes.length, 1);
-  assert.match(notes[0]!, /feature\/x is gone.*\[r_x\].*whether it was merged/);
+  assert.match(notes[0]!, /feature\/x is gone.*\[r_x\].*whether feature\/x was merged.*merged: true/);
   assert.equal(get(d, "r_x").status, "active");
   const out = JSON.parse(await handle(JSON.stringify({ session_id: "s", cwd: d, source: "startup" }), sessionStart));
   assert.equal((out.hookSpecificOutput.additionalContext.match(/feature\/x is gone/g) ?? []).length, 1);

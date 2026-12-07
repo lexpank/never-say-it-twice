@@ -146,7 +146,8 @@ function approval(root: string, payload: Parameters<Handler>[0], own: string) {
   const first = ["status", "enforce", "paths", "tools", "commands", "text", "expires"];
   const rank = (k: string) => (first.includes(k) ? first.indexOf(k) : 99);
   const changes = Object.entries(input).filter(([k]) => k !== "id").sort(([a], [b]) => rank(a) - rank(b)).map(([k, v]) => `${k}=${k === "why" ? JSON.stringify(v).slice(0, 100) : JSON.stringify(v)}`).join(", ");
-  const text = own === "forget" ? `Forget ${what}` : own === "remember" ? `Replace rules ${JSON.stringify(input.replaces)} with: ${String(input.text)}` : own === "allow_once" ? `Allow ONCE: \`${label}\` despite ${what} (expires in ${GRANT_MS / 60_000} min)${others.length ? `; also blocked by ${others.join(", ")}: a separate approval is needed` : ""}` : `Change ${what}: ${changes}`;
+  const branch = rule?.expires?.type === "until-merged" ? rule.expires.branch : undefined;
+  const text = own === "update_rule" && input.merged === true && branch ? `Confirm ${branch} was merged: ${what} ends` : own === "forget" ? `Forget ${what}` : own === "remember" ? `Replace rules ${JSON.stringify(input.replaces)} with: ${String(input.text)}` : own === "allow_once" ? `Allow ONCE: \`${label}\` despite ${what} (expires in ${GRANT_MS / 60_000} min)${others.length ? `; also blocked by ${others.join(", ")}: a separate approval is needed` : ""}` : `Change ${what}: ${changes}`;
   return ask(`never-say-it-twice: ${scrubClip(text, 4000, root)}`);
 }
 

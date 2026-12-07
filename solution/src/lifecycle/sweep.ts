@@ -151,10 +151,17 @@ function checkExpiry(r: Rule, c: Ctx): Verdict | "ok" | "unknown" {
   const s = branchState(c, e);
   if (s === "merged") return { status: "expired", why: `${e.branch} merged into ${c.def!.name}` };
   if (s === "lost")
-    c.notes.push(`Branch ${e.branch} is gone and git can't show it merged, so "${short(r.text)}" [${r.id}] still applies. Ask the user whether it was merged; if so, retire it (update_rule status "retired").`);
+    c.notes.push(`Branch ${e.branch} is gone and git can't show it merged, so "${short(r.text)}" [${r.id}] still applies. Ask the user whether ${e.branch} was merged; if so, update_rule id ${r.id} merged: true (the user approves it).`);
   if (s === "unresolved")
-    c.notes.push(`Can't find branch ${e.branch} and ${c.def!.name} has new commits since the rule was saved, so "${short(r.text)}" [${r.id}] still applies. Ask the user whether it was merged; if so, update_rule expires: null or forget it.`);
+    c.notes.push(`Can't find branch ${e.branch} and ${c.def!.name} has new commits since the rule was saved, so "${short(r.text)}" [${r.id}] still applies. Ask the user whether ${e.branch} was merged; if so, update_rule id ${r.id} merged: true (the user approves it).`);
   return s === undefined ? "unknown" : "ok";
+}
+
+/** Where a branch rule stands right now, for update_rule merged: true. */
+export function mergeState(root: string, e: Extract<Expiry, { type: "until-merged" }>) {
+  const g = newG(root);
+  const c: Ctx = { root, g, git: hasGit(g), now: new Date(), life: readLife(root), moves: [], notes: [], sets: new Map(), squash: {} };
+  return { state: c.git ? branchState(c, e) : undefined, def: c.def?.name };
 }
 
 function checkAnchors(r: Rule, c: Ctx): Verdict | "ok" | "unknown" {

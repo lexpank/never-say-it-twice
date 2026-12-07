@@ -1,5 +1,6 @@
 // MCP tools: the structured way to write and read project memory. Each returns short plain text.
 import { load, mutate, newId, writeLife } from "../store/store.ts";
+import { audit } from "../util/log.ts";
 import { readLife } from "../store/lifestate.ts";
 import type { Enforce, Expiry, Kind, Rule, Scope, Who } from "../store/schema.ts";
 import { existsSync } from "node:fs";
@@ -12,7 +13,7 @@ import { cleanCommand, updateLog, type FailureEntry } from "../learn/failure.ts"
 import { describeExpiry, describeScope } from "../recall/format.ts";
 import { anchorMissing, deriveAnchors, existingAnchors, fixedPrefix } from "../lifecycle/anchors.ts";
 import { branchTips, defaultBranch, hasGit, newG } from "../lifecycle/git.ts";
-import { staleBlock, sweep } from "../lifecycle/sweep.ts";
+import { mergeState, staleBlock, sweep } from "../lifecycle/sweep.ts";
 import { matchOf } from "../enforce/match.ts";
 import { notEnforceable, renderTable } from "../enforce/actions.ts";
 import { proposals, usable } from "../enforce/checks.ts";
@@ -415,6 +416,7 @@ const updateRule: Tool = {
       kind: { type: "string", enum: KINDS },
       backed_by: { type: "string", description: "A project file that now enforces this rule (after propose_check was applied), e.g. .githooks/pre-push. It must exist." },
       confirm: { type: "boolean", description: "true when the user agrees to keep a rule you learned (one on probation): it can then block." },
+      merged: { type: "boolean", description: "true when the user says the until-merged branch was merged but git can't show it (branch gone or never traced): ends the rule. The user approves it." },
       status: { type: "string", enum: ["active", "retired"], description: "active = confirm or reactivate (a stale or expired rule applies again); retired = no longer applies." },
       anchors: { type: "array", items: { type: "string" }, description: "Replace the things whose disappearance makes the rule stale. An empty list removes them." },
       ...SCOPE_PROPS,
@@ -445,6 +447,21 @@ const updateRule: Tool = {
     if (status !== undefined && status !== "active" && status !== "retired") throw new InputError("status must be active or retired");
     const anchorsIn = cleanAnchors(strList(args.anchors, "anchors"), root);
     const wasStale = !!readLife(root).stale[id];
+    // An ambiguous merge is ended only by merged: true (the user approves it); expires: null would make the freeze permanent.
+    const cur = load(root).rules.find((x) => x.id === id);
+    const ue = cur?.expires?.type === "until-merged" ? cur.expires : undefined;
+    let confirmed = "";
+    if (args.merged === true || (args.expires === null && ue)) {
+      const m = ue ? mergeState(root, ue) : undefined;
+      const ambiguous = m?.state === "lost" || m?.state === "unresolved";
+      if (args.merged === true) {
+        if (!cur) return text(`No rule with id ${id}.`, true);
+        if (!ue || cur.status !== "active") return text(`Rule ${id} is not an active until-merged rule: nothing to confirm.`, true);
+        if (!ambiguous)
+          return text(m!.state === "merged" ? `Git shows ${ue.branch} already merged into ${m!.def}: the rule ends by itself.` : m!.state === undefined ? `Git can't tell about ${ue.branch} right now: try again.` : `Git shows ${ue.branch} still open: nothing to confirm.`, true);
+        confirmed = ue.branch;
+      } else if (ambiguous) return text(`Not changed: ${ue!.branch} is gone and git can't show it merged. Use merged: true if it was merged, or keep the rule.`, true);
+    }
     // What was named and does not exist: reported, never recorded.
     const named = [...(anchorsIn ?? []), ...(paths ?? []).map(fixedPrefix).filter(Boolean)];
     const missing = named.filter((x) => !existingAnchors(root, [x]).length);
@@ -506,7 +523,12 @@ const updateRule: Tool = {
       if (r.anchors && !r.anchors.length) delete r.anchors;
       // Nothing new that exists: a stale rule keeps what it was waiting for, so the next sweep does not clear it by accident.
       if (wasStale && !r.anchors && prevAnchors && status !== "active" && !clear(args.anchors) && !clear(args.paths)) r.anchors = prevAnchors;
-      if (status === "retired") {
+      if (confirmed) {
+        if (r.expires?.type !== "until-merged" || r.expires.branch !== confirmed || r.status !== "active") return { rules, value: null }; // edited meanwhile
+        r.status = "expired";
+        r.ended = { at: new Date().toISOString(), why: `user confirmed ${confirmed} was merged (git could not tell)` };
+        cleared = true;
+      } else if (status === "retired") {
         r.status = "retired";
         r.ended = { at: new Date().toISOString(), why: "retired with update_rule" };
       } else if (status === "active") {
@@ -524,6 +546,7 @@ const updateRule: Tool = {
     if (blocked) return text(`Rule ${id} was replaced by another; update that one.`, true);
     if (res.known[id]) return text(knownRefusal(res.known[id]!, "update_rule"), true);
     if (res.rejected.includes(id)) return text("Not stored: the new text looked like a secret, so the rule is kept as it was. Store where the secret lives instead.", true);
+    if (confirmed) audit(root, { event: "merge-confirmed", id, branch: confirmed });
     if (cleared) unstale(root, id);
     if (args.enforce !== undefined) resetViolations(root, id);
     const lines = [`updated ${ruleLine(res.rules.find((r) => r.id === id)!)}`];

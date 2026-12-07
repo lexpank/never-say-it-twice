@@ -2404,10 +2404,15 @@ function checkExpiry(r, c) {
   const s = branchState(c, e);
   if (s === "merged") return { status: "expired", why: `${e.branch} merged into ${c.def.name}` };
   if (s === "lost")
-    c.notes.push(`Branch ${e.branch} is gone and git can't show it merged, so "${short(r.text)}" [${r.id}] still applies. Ask the user whether it was merged; if so, retire it (update_rule status "retired").`);
+    c.notes.push(`Branch ${e.branch} is gone and git can't show it merged, so "${short(r.text)}" [${r.id}] still applies. Ask the user whether ${e.branch} was merged; if so, update_rule id ${r.id} merged: true (the user approves it).`);
   if (s === "unresolved")
-    c.notes.push(`Can't find branch ${e.branch} and ${c.def.name} has new commits since the rule was saved, so "${short(r.text)}" [${r.id}] still applies. Ask the user whether it was merged; if so, update_rule expires: null or forget it.`);
+    c.notes.push(`Can't find branch ${e.branch} and ${c.def.name} has new commits since the rule was saved, so "${short(r.text)}" [${r.id}] still applies. Ask the user whether ${e.branch} was merged; if so, update_rule id ${r.id} merged: true (the user approves it).`);
   return s === void 0 ? "unknown" : "ok";
+}
+function mergeState(root, e) {
+  const g = newG(root);
+  const c = { root, g, git: hasGit(g), now: /* @__PURE__ */ new Date(), life: readLife(root), moves: [], notes: [], sets: /* @__PURE__ */ new Map(), squash: {} };
+  return { state: c.git ? branchState(c, e) : void 0, def: c.def?.name };
 }
 function checkAnchors(r, c) {
   const gone = [];
@@ -3500,7 +3505,8 @@ function approval(root, payload, own) {
   const first = ["status", "enforce", "paths", "tools", "commands", "text", "expires"];
   const rank = (k) => first.includes(k) ? first.indexOf(k) : 99;
   const changes = Object.entries(input).filter(([k]) => k !== "id").sort(([a], [b]) => rank(a) - rank(b)).map(([k, v]) => `${k}=${k === "why" ? JSON.stringify(v).slice(0, 100) : JSON.stringify(v)}`).join(", ");
-  const text3 = own === "forget" ? `Forget ${what2}` : own === "remember" ? `Replace rules ${JSON.stringify(input.replaces)} with: ${String(input.text)}` : own === "allow_once" ? `Allow ONCE: \`${label}\` despite ${what2} (expires in ${GRANT_MS / 6e4} min)${others.length ? `; also blocked by ${others.join(", ")}: a separate approval is needed` : ""}` : `Change ${what2}: ${changes}`;
+  const branch = rule?.expires?.type === "until-merged" ? rule.expires.branch : void 0;
+  const text3 = own === "update_rule" && input.merged === true && branch ? `Confirm ${branch} was merged: ${what2} ends` : own === "forget" ? `Forget ${what2}` : own === "remember" ? `Replace rules ${JSON.stringify(input.replaces)} with: ${String(input.text)}` : own === "allow_once" ? `Allow ONCE: \`${label}\` despite ${what2} (expires in ${GRANT_MS / 6e4} min)${others.length ? `; also blocked by ${others.join(", ")}: a separate approval is needed` : ""}` : `Change ${what2}: ${changes}`;
   return ask(`never-say-it-twice: ${scrubClip(text3, 4e3, root)}`);
 }
 function searchRecall(root, payload, tool2, input) {
@@ -4139,6 +4145,7 @@ var updateRule = {
       kind: { type: "string", enum: KINDS },
       backed_by: { type: "string", description: "A project file that now enforces this rule (after propose_check was applied), e.g. .githooks/pre-push. It must exist." },
       confirm: { type: "boolean", description: "true when the user agrees to keep a rule you learned (one on probation): it can then block." },
+      merged: { type: "boolean", description: "true when the user says the until-merged branch was merged but git can't show it (branch gone or never traced): ends the rule. The user approves it." },
       status: { type: "string", enum: ["active", "retired"], description: "active = confirm or reactivate (a stale or expired rule applies again); retired = no longer applies." },
       anchors: { type: "array", items: { type: "string" }, description: "Replace the things whose disappearance makes the rule stale. An empty list removes them." },
       ...SCOPE_PROPS,
@@ -4168,6 +4175,20 @@ var updateRule = {
     if (status !== void 0 && status !== "active" && status !== "retired") throw new InputError("status must be active or retired");
     const anchorsIn = cleanAnchors(strList(args.anchors, "anchors"), root);
     const wasStale = !!readLife(root).stale[id];
+    const cur = load(root).rules.find((x) => x.id === id);
+    const ue = cur?.expires?.type === "until-merged" ? cur.expires : void 0;
+    let confirmed = "";
+    if (args.merged === true || args.expires === null && ue) {
+      const m2 = ue ? mergeState(root, ue) : void 0;
+      const ambiguous = m2?.state === "lost" || m2?.state === "unresolved";
+      if (args.merged === true) {
+        if (!cur) return text2(`No rule with id ${id}.`, true);
+        if (!ue || cur.status !== "active") return text2(`Rule ${id} is not an active until-merged rule: nothing to confirm.`, true);
+        if (!ambiguous)
+          return text2(m2.state === "merged" ? `Git shows ${ue.branch} already merged into ${m2.def}: the rule ends by itself.` : m2.state === void 0 ? `Git can't tell about ${ue.branch} right now: try again.` : `Git shows ${ue.branch} still open: nothing to confirm.`, true);
+        confirmed = ue.branch;
+      } else if (ambiguous) return text2(`Not changed: ${ue.branch} is gone and git can't show it merged. Use merged: true if it was merged, or keep the rule.`, true);
+    }
     const named = [...anchorsIn ?? [], ...(paths ?? []).map(fixedPrefix).filter(Boolean)];
     const missing = named.filter((x) => !existingAnchors(root, [x]).length);
     if (textIn) {
@@ -4225,7 +4246,12 @@ var updateRule = {
       else if (paths || clear(args.paths)) r.anchors = deriveAnchors(root, r.text, r.scope.paths, (r.anchors ?? []).filter((a) => a.includes("#")));
       if (r.anchors && !r.anchors.length) delete r.anchors;
       if (wasStale && !r.anchors && prevAnchors && status !== "active" && !clear(args.anchors) && !clear(args.paths)) r.anchors = prevAnchors;
-      if (status === "retired") {
+      if (confirmed) {
+        if (r.expires?.type !== "until-merged" || r.expires.branch !== confirmed || r.status !== "active") return { rules, value: null };
+        r.status = "expired";
+        r.ended = { at: (/* @__PURE__ */ new Date()).toISOString(), why: `user confirmed ${confirmed} was merged (git could not tell)` };
+        cleared = true;
+      } else if (status === "retired") {
         r.status = "retired";
         r.ended = { at: (/* @__PURE__ */ new Date()).toISOString(), why: "retired with update_rule" };
       } else if (status === "active") {
@@ -4243,6 +4269,7 @@ var updateRule = {
     if (blocked) return text2(`Rule ${id} was replaced by another; update that one.`, true);
     if (res.known[id]) return text2(knownRefusal(res.known[id], "update_rule"), true);
     if (res.rejected.includes(id)) return text2("Not stored: the new text looked like a secret, so the rule is kept as it was. Store where the secret lives instead.", true);
+    if (confirmed) audit(root, { event: "merge-confirmed", id, branch: confirmed });
     if (cleared) unstale(root, id);
     if (args.enforce !== void 0) resetViolations(root, id);
     const lines = [`updated ${ruleLine(res.rules.find((r) => r.id === id))}`];
