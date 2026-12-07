@@ -38,7 +38,7 @@ test("session: no prompt text, bash samples with a .env value dropped, clipped a
   assert.deepEqual(s.failures.main.map((x: any) => x.sig), ["f_2"]);
   for (const r of [s.holds.t_1.reason, s.grants.r_abcdefgh.reason]) assert.ok(r.length <= 120 && r.startsWith(MARK));
   assert.equal(s.denials.r_abcdefgh.label, "(withheld)", "a label with a .env value is withheld");
-  assert.equal(s.denials.r_long.label.length, 360);
+  assert.equal(s.denials.r_long.label.length, 300);
   assert.equal(s.denials.r_bad, undefined, "a fingerprint that is not hex is dropped");
   assert.ok(!written(f).includes(SECRET));
 });
