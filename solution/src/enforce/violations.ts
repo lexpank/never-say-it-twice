@@ -51,7 +51,7 @@ function prune(s: SessionState, t: number): void {
 }
 
 /** PreToolUse of allow_once: bind the pass to the action last denied for that rule, or refuse when there is none. Never throws. */
-export function holdOnce(root: string, payload: HookPayload): { label: string } | { refuse: string } {
+export function holdOnce(root: string, payload: HookPayload): { label: string; others: string[] } | { refuse: string } {
   const input = (payload.tool_input ?? {}) as Record<string, unknown>;
   const id = typeof input.rule_id === "string" ? input.rule_id.trim() : "";
   const reason = typeof input.reason === "string" ? input.reason.trim() : "";
@@ -65,7 +65,7 @@ export function holdOnce(root: string, payload: HookPayload): { label: string } 
       if (d.label.length > LABEL_MAX) return { refuse: `never-say-it-twice: command too long to approve (the prompt would hide part of it): run a shorter one.` };
       if (typeof use === "string") s.holds[use] = { rule: id, fp: d.fp, label: d.label, reason, at: t };
       for (const old of Object.keys(s.holds).slice(0, -20)) delete s.holds[old];
-      return { label: d.label };
+      return { label: d.label, others: Object.keys(s.denials).filter((k) => k !== id && s.denials[k]!.fp === d.fp && s.grants[k]?.fp !== d.fp) }; // rules this pass leaves in the way
     });
   } catch {
     return { refuse: "never-say-it-twice: could not record the approval (session state busy): try again." };

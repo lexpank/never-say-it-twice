@@ -130,17 +130,18 @@ function approval(root: string, payload: Parameters<Handler>[0], own: string) {
   const id = typeof input.rule_id === "string" ? input.rule_id : typeof input.id === "string" ? input.id : "";
   const rule = load(root).rules.find((r) => r.id === id);
   let label = "";
+  let others: string[] = [];
   if (own === "allow_once") {
     const held = holdOnce(root, payload);
     if ("refuse" in held) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: held.refuse } };
-    label = held.label;
+    ({ label, others } = held);
   }
   const what = `rule ${id || (typeof input.query === "string" ? `matching "${input.query}"` : "?")}${rule ? ` "${rule.text.slice(0, 80)}"` : ""}`;
   // what changes the rule's reach comes first and whole; only the reason is clipped
   const first = ["status", "enforce", "paths", "tools", "commands", "text", "expires"];
   const rank = (k: string) => (first.includes(k) ? first.indexOf(k) : 99);
   const changes = Object.entries(input).filter(([k]) => k !== "id").sort(([a], [b]) => rank(a) - rank(b)).map(([k, v]) => `${k}=${k === "why" ? JSON.stringify(v).slice(0, 100) : JSON.stringify(v)}`).join(", ");
-  const text = own === "forget" ? `Forget ${what}` : own === "remember" ? `Replace rules ${JSON.stringify(input.replaces)} with: ${String(input.text)}` : own === "allow_once" ? `Allow ONCE: \`${label}\` despite ${what} (expires in ${GRANT_MS / 60_000} min)` : `Change ${what}: ${changes}`;
+  const text = own === "forget" ? `Forget ${what}` : own === "remember" ? `Replace rules ${JSON.stringify(input.replaces)} with: ${String(input.text)}` : own === "allow_once" ? `Allow ONCE: \`${label}\` despite ${what} (expires in ${GRANT_MS / 60_000} min)${others.length ? `; also blocked by ${others.join(", ")}: a separate approval is needed` : ""}` : `Change ${what}: ${changes}`;
   return ask(`never-say-it-twice: ${scrubClip(text, 4000, root)}`);
 }
 

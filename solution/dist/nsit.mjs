@@ -3080,7 +3080,7 @@ function holdOnce(root, payload) {
       if (d.label.length > LABEL_MAX) return { refuse: `never-say-it-twice: command too long to approve (the prompt would hide part of it): run a shorter one.` };
       if (typeof use === "string") s.holds[use] = { rule: id, fp: d.fp, label: d.label, reason, at: t };
       for (const old of Object.keys(s.holds).slice(0, -20)) delete s.holds[old];
-      return { label: d.label };
+      return { label: d.label, others: Object.keys(s.denials).filter((k) => k !== id && s.denials[k].fp === d.fp && s.grants[k]?.fp !== d.fp) };
     });
   } catch {
     return { refuse: "never-say-it-twice: could not record the approval (session state busy): try again." };
@@ -3469,16 +3469,17 @@ function approval(root, payload, own) {
   const id = typeof input.rule_id === "string" ? input.rule_id : typeof input.id === "string" ? input.id : "";
   const rule = load(root).rules.find((r) => r.id === id);
   let label = "";
+  let others = [];
   if (own === "allow_once") {
     const held = holdOnce(root, payload);
     if ("refuse" in held) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: held.refuse } };
-    label = held.label;
+    ({ label, others } = held);
   }
   const what2 = `rule ${id || (typeof input.query === "string" ? `matching "${input.query}"` : "?")}${rule ? ` "${rule.text.slice(0, 80)}"` : ""}`;
   const first = ["status", "enforce", "paths", "tools", "commands", "text", "expires"];
   const rank = (k) => first.includes(k) ? first.indexOf(k) : 99;
   const changes = Object.entries(input).filter(([k]) => k !== "id").sort(([a], [b]) => rank(a) - rank(b)).map(([k, v]) => `${k}=${k === "why" ? JSON.stringify(v).slice(0, 100) : JSON.stringify(v)}`).join(", ");
-  const text3 = own === "forget" ? `Forget ${what2}` : own === "remember" ? `Replace rules ${JSON.stringify(input.replaces)} with: ${String(input.text)}` : own === "allow_once" ? `Allow ONCE: \`${label}\` despite ${what2} (expires in ${GRANT_MS / 6e4} min)` : `Change ${what2}: ${changes}`;
+  const text3 = own === "forget" ? `Forget ${what2}` : own === "remember" ? `Replace rules ${JSON.stringify(input.replaces)} with: ${String(input.text)}` : own === "allow_once" ? `Allow ONCE: \`${label}\` despite ${what2} (expires in ${GRANT_MS / 6e4} min)${others.length ? `; also blocked by ${others.join(", ")}: a separate approval is needed` : ""}` : `Change ${what2}: ${changes}`;
   return ask(`never-say-it-twice: ${scrubClip(text3, 4e3, root)}`);
 }
 function searchRecall(root, payload, tool2, input) {
