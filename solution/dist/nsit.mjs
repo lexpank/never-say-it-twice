@@ -221,7 +221,7 @@ function secretRun(run, before) {
 }
 var HARMLESS_ENV = /^(?:true|false|yes|no|on|off|null|none|development|production|staging|test|debug|info|warn|error|localhost|127\.0\.0\.1|0\.0\.0\.0)$/i;
 var SECRET_ENV_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIALS?|AUTH)(?:_|$)/i;
-var NOT_SECRET_ENV_NAME = /^(?:PWD|OLDPWD|SSH_AUTH_SOCK|XAUTHORITY|GPG_AGENT_INFO|KEYTIMEOUT|.*_PATH|.*_DIR|.*_FILE)$/i;
+var NOT_SECRET_ENV_NAME = /^(?:PWD|OLDPWD|SSH_AUTH_SOCK|XAUTHORITY|GPG_AGENT_INFO|KEYTIMEOUT|.*ASKPASS.*|.*_PATH|.*_DIR|.*_FILE)$/i;
 function usefulValue(v) {
   return v.length >= 4 && !HARMLESS_ENV.test(v) && !MARK.includes(v) && !v.includes(MARK);
 }
@@ -275,14 +275,20 @@ function parseDotenv(body) {
     const rest = (lines[n] ?? "").slice(m2[0].length);
     const q2 = rest[0];
     if (q2 === '"' || q2 === "'" || q2 === "`") {
+      const start = n;
       let buf = rest.slice(1);
       let end = closeAt(buf, q2);
       while (end < 0 && n + 1 < lines.length) {
         buf += "\n" + lines[++n];
         end = closeAt(buf, q2);
       }
-      const raw = end < 0 ? buf : buf.slice(0, end);
-      out.push({ name: m2[1], value: raw });
+      if (end < 0) {
+        n = start;
+        out.push({ name: m2[1], value: rest.trim() }, { name: m2[1], value: rest.slice(1).trim() });
+        continue;
+      }
+      const raw = buf.slice(0, end);
+      out.push({ name: m2[1], value: raw }, { name: m2[1], value: raw.trim() });
       if (q2 === '"') out.push({ name: m2[1], value: raw.replace(/\\(["\\n])/g, (_, c) => c === "n" ? "\n" : c) });
     } else {
       out.push({ name: m2[1], value: rest.replace(/\s+#.*$/, "").trim() });
@@ -297,13 +303,34 @@ function closeAt(s, q2) {
   }
   return -1;
 }
+function pieces(v) {
+  const out = /* @__PURE__ */ new Set([v, v.trim(), encodeURIComponent(v)]);
+  for (const line of v.split("\n")) out.add(line.trim());
+  try {
+    const u = new URL(v);
+    for (const x of [u.username, u.password]) if (x) out.add(x).add(decodeURIComponent(x));
+  } catch {
+  }
+  if (/^\s*[{[]/.test(v))
+    try {
+      const walk2 = (x) => typeof x === "string" ? void out.add(x) : x && typeof x === "object" ? Object.values(x).forEach(walk2) : void 0;
+      walk2(JSON.parse(v));
+    } catch {
+    }
+  for (const part of v.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").split(/[:@/?#&=,;"'{}\s]+/)) if (part.length >= 6) out.add(part);
+  return [...out];
+}
 function readEnv(projectRoot2, env) {
   const found = /* @__PURE__ */ new Map();
-  const add = (name, v) => {
+  const put = (name, v) => {
     if (usefulValue(v) && !found.has(v)) found.set(v, name);
-    for (const line of v.split("\n")) if (line !== v && usefulValue(line.trim()) && !found.has(line.trim())) found.set(line.trim(), name);
   };
-  for (const [name, v] of Object.entries(env)) if (v && SECRET_ENV_NAME.test(name) && !NOT_SECRET_ENV_NAME.test(name)) add(name, v);
+  const add = (name, v) => {
+    for (const x of pieces(v)) put(name, x);
+  };
+  for (const [name, v] of Object.entries(env)) {
+    if (v && (SECRET_ENV_NAME.test(name) && !NOT_SECRET_ENV_NAME.test(name) || /(?:URL|URI|DSN)$/i.test(name) && /:\/\/[^/\s@]*:[^/\s@]+@/.test(v))) add(name, v);
+  }
   if (projectRoot2) {
     for (const file3 of envFiles(projectRoot2)) {
       try {
@@ -334,7 +361,7 @@ function contextFor(projectRoot2) {
 }
 var escapeRe = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function knownRe(v) {
-  return v.length < 8 ? new RegExp(`(?<![A-Za-z0-9])${escapeRe(v)}(?![A-Za-z0-9])`, "g") : new RegExp(escapeRe(v), "g");
+  return v.length < 8 ? new RegExp(`(?:(?<![A-Za-z0-9])|(?<=\\\\[nrt0])|(?<=%[0-9A-Fa-f]{2}))${escapeRe(v)}(?![A-Za-z0-9])`, "g") : new RegExp(escapeRe(v), "g");
 }
 function containsKnown(text3, ctx) {
   for (const v of ctx.envValues) if (knownRe(v).test(text3)) return ctx.envNames?.[v] ?? "an environment variable";

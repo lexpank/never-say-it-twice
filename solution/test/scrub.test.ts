@@ -182,3 +182,20 @@ test("short known values match on token boundaries; containsKnown names the vari
   assert.equal(containsKnown("use Zq9x", ctx), "SHORT");
   assert.equal(containsKnown("use Zq9xy", ctx), undefined);
 });
+
+test("N1-N3, P3: composite .env values, parser, escaped boundaries, process env URLs", async () => {
+  const { parseDotenv, contextFor, scrub, MARK } = await import("../src/secrets/scrub.ts");
+  const { tempProject } = await import("./helpers/project.ts");
+  const { writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const root = tempProject();
+  writeFileSync(join(root, ".env"), 'DATABASE_URL=postgres://app:Pw7x9@db.local/app\nCREDS={"key":"Js7k2"}\nPAD="  Pd7q1  "\nBAD="Un7t3\nNEXT=after\nSHORT=Zq9x\n');
+  const ctx = contextFor(root);
+  for (const v of ["Pw7x9", "Js7k2", "Pd7q1", "Un7t3", "after"]) assert.ok(scrub(`x ${v} y`, ctx).text.includes(MARK), v);
+  assert.ok(scrub("a\\nZq9x and %0AZq9x, ", ctx).text.split(MARK).length === 3);
+  assert.ok(scrub("Zq9xy", ctx).text === "Zq9xy");
+  assert.deepEqual(parseDotenv('A="x\nB=1').map((e) => e.name), ["A", "A", "B"]);
+  const vals = readEnvValues(undefined, { CACHE_URL: "redis://u:Rd5m8z@host/0", GIT_ASKPASS: "/usr/lib/git-core/askpass-helper" });
+  assert.ok(vals.includes("Rd5m8z"));
+  assert.ok(!vals.includes("/usr/lib/git-core/askpass-helper"));
+});

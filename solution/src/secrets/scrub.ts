@@ -137,7 +137,7 @@ function secretRun(run: string, before: string): boolean {
 const HARMLESS_ENV =
   /^(?:true|false|yes|no|on|off|null|none|development|production|staging|test|debug|info|warn|error|localhost|127\.0\.0\.1|0\.0\.0\.0)$/i;
 const SECRET_ENV_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIALS?|AUTH)(?:_|$)/i;
-const NOT_SECRET_ENV_NAME = /^(?:PWD|OLDPWD|SSH_AUTH_SOCK|XAUTHORITY|GPG_AGENT_INFO|KEYTIMEOUT|.*_PATH|.*_DIR|.*_FILE)$/i;
+const NOT_SECRET_ENV_NAME = /^(?:PWD|OLDPWD|SSH_AUTH_SOCK|XAUTHORITY|GPG_AGENT_INFO|KEYTIMEOUT|.*ASKPASS.*|.*_PATH|.*_DIR|.*_FILE)$/i;
 
 // 4+ chars, digits included; only config words are exempt. MARK's own words are too, or re-scrubbing would nest marks.
 function usefulValue(v: string): boolean {
@@ -200,14 +200,20 @@ export function parseDotenv(body: string): { name: string; value: string }[] {
     const rest = (lines[n] ?? "").slice(m[0].length);
     const q = rest[0];
     if (q === '"' || q === "'" || q === "`") {
+      const start = n;
       let buf = rest.slice(1);
       let end = closeAt(buf, q);
       while (end < 0 && n + 1 < lines.length) {
         buf += "\n" + lines[++n];
         end = closeAt(buf, q);
       }
-      const raw = end < 0 ? buf : buf.slice(0, end);
-      out.push({ name: m[1]!, value: raw });
+      if (end < 0) {
+        n = start; // unterminated: this line alone, as if unquoted, so the rest of the file is not swallowed
+        out.push({ name: m[1]!, value: rest.trim() }, { name: m[1]!, value: rest.slice(1).trim() });
+        continue;
+      }
+      const raw = buf.slice(0, end);
+      out.push({ name: m[1]!, value: raw }, { name: m[1]!, value: raw.trim() });
       if (q === '"') out.push({ name: m[1]!, value: raw.replace(/\\(["\\n])/g, (_, c: string) => (c === "n" ? "\n" : c)) });
     } else {
       out.push({ name: m[1]!, value: rest.replace(/\s+#.*$/, "").trim() });
@@ -223,14 +229,40 @@ function closeAt(s: string, q: string): number {
   return -1;
 }
 
+/** A value and what is inside it: its lines, URL user and password (also percent-decoded/encoded), JSON string leaves, and parts of 6+ chars. */
+function pieces(v: string): string[] {
+  const out = new Set<string>([v, v.trim(), encodeURIComponent(v)]);
+  for (const line of v.split("\n")) out.add(line.trim());
+  try {
+    const u = new URL(v);
+    for (const x of [u.username, u.password]) if (x) out.add(x).add(decodeURIComponent(x));
+  } catch {
+    /* not a URL */
+  }
+  if (/^\s*[{[]/.test(v))
+    try {
+      const walk = (x: unknown): void => (typeof x === "string" ? void out.add(x) : x && typeof x === "object" ? Object.values(x).forEach(walk) : void 0);
+      walk(JSON.parse(v));
+    } catch {
+      /* not JSON */
+    }
+  for (const part of v.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").split(/[:@/?#&=,;"'{}\s]+/)) if (part.length >= 6) out.add(part);
+  return [...out];
+}
+
 /** value -> name of the variable that holds it. */
 function readEnv(projectRoot: string | undefined, env: NodeJS.ProcessEnv): Map<string, string> {
   const found = new Map<string, string>();
-  const add = (name: string, v: string) => {
+  const put = (name: string, v: string) => {
     if (usefulValue(v) && !found.has(v)) found.set(v, name);
-    for (const line of v.split("\n")) if (line !== v && usefulValue(line.trim()) && !found.has(line.trim())) found.set(line.trim(), name);
   };
-  for (const [name, v] of Object.entries(env)) if (v && SECRET_ENV_NAME.test(name) && !NOT_SECRET_ENV_NAME.test(name)) add(name, v);
+  const add = (name: string, v: string) => {
+    for (const x of pieces(v)) put(name, x);
+  };
+  for (const [name, v] of Object.entries(env)) {
+    // a DATABASE_URL-style variable holds a password even though its name does not say so
+    if (v && ((SECRET_ENV_NAME.test(name) && !NOT_SECRET_ENV_NAME.test(name)) || (/(?:URL|URI|DSN)$/i.test(name) && /:\/\/[^/\s@]*:[^/\s@]+@/.test(v)))) add(name, v);
+  }
   if (projectRoot) {
     for (const file of envFiles(projectRoot)) {
       try {
@@ -273,7 +305,8 @@ export function contextFor(projectRoot: string | undefined): ScrubContext {
 const escapeRe = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Short values match on token boundaries (so a value of 3000 leaves 30001 alone); long ones as plain substrings. */
 function knownRe(v: string): RegExp {
-  return v.length < 8 ? new RegExp(`(?<![A-Za-z0-9])${escapeRe(v)}(?![A-Za-z0-9])`, "g") : new RegExp(escapeRe(v), "g");
+  // a boundary also after an escape that glues a letter to the value: \n \t \r \0 and %XX
+  return v.length < 8 ? new RegExp(`(?:(?<![A-Za-z0-9])|(?<=\\\\[nrt0])|(?<=%[0-9A-Fa-f]{2}))${escapeRe(v)}(?![A-Za-z0-9])`, "g") : new RegExp(escapeRe(v), "g");
 }
 
 /** The name of the variable whose value occurs in the text, if any. The name is safe to say; the value never is. */
