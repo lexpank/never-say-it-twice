@@ -54,7 +54,7 @@ function forbidden(text: string): { commands: string[]; paths: string[]; vcs: bo
   const ticked = [...text.matchAll(/`([^`]+)`/g)].filter((m) => isCommand(m[1]!)).map((m) => bound(esc(m[1]!)));
   const candidates = [...programForms(text), ...ticked];
   const { paths, vcs } = forbiddenPaths(text); // an edit clause naming a path is a path rule, not a command
-  const found = paths.length ? [] : forbiddenCommands(text, candidates);
+  const found = paths.length ? [] : forbiddenCommands(text, candidates, true);
   // a backticked form is the precise one: its bare program word ("npm" in `npm ci`) would ban more than the line says
   const commands = found.filter((c) => ticked.includes(c) || !found.some((t) => ticked.includes(t) && new RegExp(c).test(t)));
   // safety net: the bare program a line says to use is never banned, whatever the wording

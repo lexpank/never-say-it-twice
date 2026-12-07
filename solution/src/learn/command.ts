@@ -94,7 +94,8 @@ export function parseCommand(command: string, error = ""): Parsed | undefined {
   if (!pick) return undefined;
   const program = pick.words.join(" ");
   const prefix = WRAPPER_PREFIX;
-  const regex = x && prefix + [...pick.lead, ...pick.words].map(esc).join("\\s+") + "(?:\\s|$)";
+  const built = prefix + [...pick.lead, ...pick.words].map(esc).join("\\s+") + "(?:\\s|$)";
+  const regex = x && !patternProblem(built) ? built : undefined; // a pattern the store would refuse is never suggested
   const script = PACKAGE_MANAGERS.has(pick.base) && pick.words[1] === "run" ? pick.words[2] : undefined;
   return { program, base: pick.base, family: FAMILY.get(pick.base) ?? pick.base, filtered: pick.filtered, ...(regex ? { regex } : {}), ...(script ? { script } : {}) };
 }

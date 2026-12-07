@@ -23,9 +23,10 @@ const regex = (p: string) => safeRegex(p) ?? /(?!)/;
 export const inverted = (clause: string) => /^\s*(?:ever\s+)?(?:forget|skip|miss|omit)\b/i.test(clause) || /\b(?:without|outside|other than|unless|except)\b/i.test(clause);
 
 /** Commands the rule text forbids: named after a forbid word (up to the next , ; .) and nowhere else in the text, so the allowed form is never the trigger. */
-export function forbiddenCommands(text: string, commands: string[]): string[] {
+/** trusted: the plugin built the patterns itself (escaped literals), so one over the length limit still reads the text; it is switched off later and list_rules says so. */
+export function forbiddenCommands(text: string, commands: string[], trusted = false): string[] {
   return commands.filter((p) => {
-    const re = regex(p);
+    const re = trusted ? new RegExp(p) : regex(p);
     return [...text.matchAll(FORBID)].some((m) => {
       const from = m.index + m[0].length;
       const clause = CLAUSE.exec(text.slice(from))![0];

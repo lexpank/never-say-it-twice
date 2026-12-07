@@ -93,3 +93,15 @@ test("S20.1 H4: recall and the prompt hook run patterns on capped pieces: a long
   assert.equal(select([r], { tool: "Bash", command: "git push x ".repeat(20_000) + "; git push --force" }).length, 1);
   assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
 });
+
+test("S20.1 L3: a learned pattern the store would refuse is not suggested; a long backticked CLAUDE.md command still becomes a rule, disabled and named in list_rules", async () => {
+  const { parseCommand } = await import("../src/learn/command.ts");
+  assert.equal(parseCommand("npm run " + "x".repeat(250), "command not found")?.regex, undefined);
+  assert.ok(parseCommand("npm run build", "command not found")?.regex);
+  const root = tempProject();
+  const { writeFileSync } = await import("node:fs");
+  const long = "./scripts/" + "a".repeat(220) + ".sh";
+  writeFileSync(`${root}/CLAUDE.md`, `- Never run \`${long}\`\n`);
+  const listed = call("list_rules", {}, root).text;
+  assert.match(listed, /md_\w+.*command pattern disabled \(longer than 200 characters\)/);
+});

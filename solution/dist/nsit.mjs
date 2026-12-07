@@ -1538,9 +1538,9 @@ var FORBID = /\b(?:not(?!\s+(?:every|all|always|only|just|necessarily|each)\b)|n
 var CLAUSE = /^(?:`[^`]*`|(?! [-–—] |[—–]|: |\()[^.;,\n`]|\.(?=\S))*/;
 var regex = (p) => safeRegex(p) ?? /(?!)/;
 var inverted = (clause) => /^\s*(?:ever\s+)?(?:forget|skip|miss|omit)\b/i.test(clause) || /\b(?:without|outside|other than|unless|except)\b/i.test(clause);
-function forbiddenCommands(text3, commands) {
+function forbiddenCommands(text3, commands, trusted = false) {
   return commands.filter((p) => {
-    const re = regex(p);
+    const re = trusted ? new RegExp(p) : regex(p);
     return [...text3.matchAll(FORBID)].some((m2) => {
       const from = m2.index + m2[0].length;
       const clause = CLAUSE.exec(text3.slice(from))[0];
@@ -1789,7 +1789,7 @@ function forbidden(text3) {
   const ticked = [...text3.matchAll(/`([^`]+)`/g)].filter((m2) => isCommand(m2[1])).map((m2) => bound(esc(m2[1])));
   const candidates = [...programForms(text3), ...ticked];
   const { paths, vcs } = forbiddenPaths(text3);
-  const found2 = paths.length ? [] : forbiddenCommands(text3, candidates);
+  const found2 = paths.length ? [] : forbiddenCommands(text3, candidates, true);
   const commands = found2.filter((c) => ticked.includes(c) || !found2.some((t2) => ticked.includes(t2) && new RegExp(c).test(t2)));
   const use = recommended(text3);
   return { commands: commands.filter((c) => !use.some((w) => c === `(?<![\\w-])${esc(w)}(?:[^\\w-]|$)` || c === bound(esc(w)))), paths, vcs };
@@ -2995,7 +2995,8 @@ function parseCommand(command, error = "") {
   if (!pick) return void 0;
   const program = pick.words.join(" ");
   const prefix = WRAPPER_PREFIX;
-  const regex2 = x && prefix + [...pick.lead, ...pick.words].map(esc3).join("\\s+") + "(?:\\s|$)";
+  const built = prefix + [...pick.lead, ...pick.words].map(esc3).join("\\s+") + "(?:\\s|$)";
+  const regex2 = x && !patternProblem(built) ? built : void 0;
   const script = PACKAGE_MANAGERS.has(pick.base) && pick.words[1] === "run" ? pick.words[2] : void 0;
   return { program, base: pick.base, family: FAMILY.get(pick.base) ?? pick.base, filtered: pick.filtered, ...regex2 ? { regex: regex2 } : {}, ...script ? { script } : {} };
 }
