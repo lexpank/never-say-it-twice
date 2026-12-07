@@ -1,0 +1,15 @@
+{
+  "session_id": "SESSION_ID",
+  "transcript_path": "TRANSCRIPT_PATH",
+  "cwd": "__PROJECT__",
+  "prompt_id": "PROMPT_ID",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "Stop",
+  "stop_hook_active": false,
+  "last_assistant_message": "All three steps ran:\n\n1. `ls nothere-file` failed with exit code 2 (\"No such file or directory\"), which is expected since the file doesn't exist.\n2. `ls -a .` shows only `.claude` and `.git` (plus `.` and `..`).\n3. `list_rules` returned one active rule: \"Use pnpm, not npm.\" (why: team standard), added by you on 2026-12-07.\n\ndone",
+  "background_tasks": [],
+  "session_crons": []
+}

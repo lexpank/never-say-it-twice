@@ -1,0 +1,25 @@
+{
+  "session_id": "SESSION_ID",
+  "transcript_path": "TRANSCRIPT_PATH",
+  "cwd": "__PROJECT__",
+  "prompt_id": "PROMPT_ID",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__plugin_never-say-it-twice_memory__list_rules",
+  "tool_input": {},
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "- [r_nmx4g5kk] Use pnpm, not npm. (why: team standard) \u2014 user, 2026-12-07 \u00b7 commands /\\bnpm\\b/"
+    }
+  ],
+  "tool_use_id": "TOOL_USE_ID",
+  "duration_ms": 10,
+  "mcp_server": {
+    "name": "plugin:never-say-it-twice:memory",
+    "source": "plugin"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "session_id": "SESSION_ID",
+  "transcript_path": "TRANSCRIPT_PATH",
+  "cwd": "__PROJECT__",
+  "prompt_id": "PROMPT_ID",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUseFailure",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "ls nothere-file",
+    "description": "List a nonexistent file"
+  },
+  "tool_use_id": "TOOL_USE_ID",
+  "error": "Exit code 2\nls: cannot access 'nothere-file': No such file or directory",
+  "is_interrupt": false,
+  "duration_ms": 279
+}

@@ -1,0 +1,25 @@
+{
+  "session_id": "SESSION_ID",
+  "transcript_path": "TRANSCRIPT_PATH",
+  "cwd": "__PROJECT__",
+  "prompt_id": "PROMPT_ID",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "ls -a .",
+    "description": "List all files in current directory"
+  },
+  "tool_response": {
+    "stdout": ".\n..\n.claude\n.git",
+    "stderr": "",
+    "interrupted": false,
+    "isImage": false,
+    "noOutputExpected": false
+  },
+  "tool_use_id": "TOOL_USE_ID",
+  "duration_ms": 27
+}
