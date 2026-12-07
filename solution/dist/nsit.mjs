@@ -3615,7 +3615,11 @@ var preToolUse = (payload, root) => {
   const reasoned = (rules2) => blockReason(root, rules2, all, stats, snap.offered ?? []);
   if (miss.length) {
     const { reason, newOffers } = reasoned(miss);
-    quiet(count2, denyOp(root, action, fp, miss, newOffers));
+    try {
+      write(count2, denyOp(root, action, fp, miss, newOffers));
+    } catch {
+      quiet(count2, denyOp(root, action, fp, miss, newOffers));
+    }
     return deny(reason);
   }
   const passed = blocked.map((r) => r.id);

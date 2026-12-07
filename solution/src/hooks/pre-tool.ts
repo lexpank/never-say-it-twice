@@ -98,7 +98,12 @@ export const preToolUse: Handler = (payload, root) => {
   if (miss.length) {
     // The deny stands whether or not its records are written.
     const { reason, newOffers } = reasoned(miss);
-    quiet(count, denyOp(root, action, fp, miss, newOffers));
+    // A lost denial record would make a later allow_once refuse: try once more with what is left of the budget.
+    try {
+      write(count, denyOp(root, action, fp, miss, newOffers));
+    } catch {
+      quiet(count, denyOp(root, action, fp, miss, newOffers));
+    }
     return deny(reason);
   }
   const passed = blocked.map((r) => r.id);

@@ -139,3 +139,14 @@ test("S20.1 M2: a showing is counted even when its call never finishes (the PreT
   assert.equal(readStats(root).r_gen?.surfaced, 1);
   assert.equal(JSON.parse(readFileSync(sessionFile(data, "m2"), "utf8")).tally, undefined);
 });
+
+test("S20.1 M3: a deny whose first write finds the session locked retries once, so the denial is recorded for allow_once", () => {
+  const { data, pre } = setup();
+  mkdirSync(join(data, "sessions"), { recursive: true });
+  const lock = `${sessionFile(data, "m3")}.lock`;
+  writeFileSync(lock, "held by a test\n");
+  spawn("sh", ["-c", `sleep 0.45; rm -f '${lock}'`], { stdio: "ignore", detached: true }).unref(); // longer than one 300 ms wait, shorter than two
+  const r = pre({ tool_input: { command: "npm install" }, tool_use_id: "u1" }, "m3");
+  assert.equal(r.json?.hookSpecificOutput?.permissionDecision, "deny");
+  assert.ok(JSON.parse(readFileSync(sessionFile(data, "m3"), "utf8")).denials.r_pnpm, "the denial is recorded");
+});
