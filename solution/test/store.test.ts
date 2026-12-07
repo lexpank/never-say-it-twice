@@ -41,7 +41,7 @@ test("mutate returns fn's value", () => {
 test("secrets in any field are removed before they reach disk", () => {
   const root = tempProject();
   const secrets = fakeSecrets().map((s) => s.value);
-  mutate(root, (rules) => ({
+  const res = mutate(root, (rules) => ({
     rules: [
       ...rules,
       rule({
@@ -54,7 +54,8 @@ test("secrets in any field are removed before they reach disk", () => {
   }));
   const bytes = allBytes(join(root, ".claude"));
   for (const s of secrets.slice(0, 3)) assert.ok(!bytes.includes(s));
-  assert.ok(load(root).rules[0]!.text.includes(MARK));
+  assert.equal(res.rejected.length, 1); // a secret inside a command regex refuses the whole new rule
+  assert.equal(load(root).rules.length, 0);
 });
 
 test("project .env values are removed even with no recognisable shape", () => {

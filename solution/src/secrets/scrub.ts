@@ -336,7 +336,7 @@ const RULE_ID = (v: string) => /^r_[a-z2-9]{8}$/.test(v);
 const ENUM = (v: string) => /^(?:user|claude|failure|decision|constraint|lesson|preference|active|expired|stale|superseded|retired|date|until-merged|until-file-gone|manual|remind|block)$/.test(v);
 /** Fields that hold structure, not prose. A string there is left alone only when it has the field's exact shape: a mangled id or date would corrupt the record. */
 const STRUCTURAL: Record<string, (v: string) => boolean> = {
-  id: RULE_ID, supersededBy: RULE_ID, supersedes: RULE_ID, when: ISO, at: ISO, status: ENUM, kind: ENUM, who: ENUM, type: ENUM, mode: ENUM,
+  id: RULE_ID, supersededBy: RULE_ID, supersedes: RULE_ID, when: ISO, at: ISO, lastSurfaced: ISO, firstAt: ISO, lastAt: ISO, status: ENUM, kind: ENUM, who: ENUM, type: ENUM, mode: ENUM,
 };
 
 /** Scrub every string inside a JSON-like value, returning a new value. strict: no field is exempt (hand-edited records). */

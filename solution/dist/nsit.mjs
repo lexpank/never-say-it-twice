@@ -391,6 +391,9 @@ var STRUCTURAL = {
   supersedes: RULE_ID,
   when: ISO,
   at: ISO,
+  lastSurfaced: ISO,
+  firstAt: ISO,
+  lastAt: ISO,
   status: ENUM,
   kind: ENUM,
   who: ENUM,
@@ -447,6 +450,23 @@ var regexesCompile = (r) => [...r.scope.commands ?? [], ...r.enforce?.match?.com
     return false;
   }
 });
+function scrubRule(r, ctx, out, before) {
+  const bad = (c) => scrub(c, ctx).text !== c;
+  const sc = r.scope.commands, mc = r.enforce?.match?.commands;
+  const had = /* @__PURE__ */ new Set([...before?.scope.commands ?? [], ...before?.enforce?.match?.commands ?? []]);
+  if ([...sc ?? [], ...mc ?? []].some((c) => !had.has(c) && bad(c))) return void 0;
+  const x = structuredClone(r);
+  delete x.scope.commands;
+  if (x.enforce?.match) delete x.enforce.match.commands;
+  const s = scrubDeep(x, ctx, out);
+  const keep = sc?.filter((c) => !bad(c));
+  if (keep?.length) s.scope.commands = keep;
+  if (mc) {
+    if (mc.some(bad)) delete s.enforce.match;
+    else s.enforce.match.commands = mc;
+  }
+  return s;
+}
 var AUDIT_KEEP = /* @__PURE__ */ new Set(["event", "at", "rule", "id", "to", "tool", "hook", "added", "changed", "removed", "redactions", "rejectedAsSecret", "refused", "invalidKept", "violations", "olderThanDays"]);
 var clip = (t, n) => typeof t === "string" ? t.slice(0, n) : t;
 function clipText(v, n, keep, key) {
@@ -515,7 +535,12 @@ function persist(root, type, file3, value) {
         const old = new Set(freeText(v.before.find((b) => b.id === r.id) ?? { text: "", scope: {} }));
         const name = fresh ? containsKnown(freeText(r).filter((t) => !old.has(t)).join("\n"), ctx) : void 0;
         if (name) done.known[r.id] = name;
-        const scrubbed = name ? r : scrubDeep(r, ctx, redactions);
+        const scrubbed = name ? r : scrubRule(r, ctx, redactions, v.before.find((b) => b.id === r.id));
+        if (!scrubbed) {
+          done.rejected.push(r.id);
+          refused = true;
+          continue;
+        }
         const secret = !name && scrubbed.text !== r.text && mostlySecret(scrubbed.text);
         if (name || secret || fresh && !regexesCompile(scrubbed)) {
           done.rejected.push(r.id);

@@ -30,6 +30,29 @@ const freeText = (r: Rule): string[] => [
 
 const regexesCompile = (r: Rule) => [...(r.scope.commands ?? []), ...(r.enforce?.match?.commands ?? [])].every((c) => { try { return !!new RegExp(c); } catch { return false; } });
 
+/**
+ * scrubDeep for a rule, except command regexes: a mark inside one would change what it matches ("main" becoming a character class).
+ * A new or changed rule with a regex the scrubber would touch is refused (undefined). In a stored rule the affected regex is dropped
+ * (the scope command is gone; a derived enforce.match is dropped whole so it is re-derived), so no value stays and no regex is mangled.
+ */
+function scrubRule(r: Rule, ctx: ScrubContext, out: Redaction[], before: Rule | undefined): Rule | undefined {
+  const bad = (c: string) => scrub(c, ctx).text !== c;
+  const sc = r.scope.commands, mc = r.enforce?.match?.commands;
+  const had = new Set([...(before?.scope.commands ?? []), ...(before?.enforce?.match?.commands ?? [])]);
+  if ([...(sc ?? []), ...(mc ?? [])].some((c) => !had.has(c) && bad(c))) return undefined; // a regex that was not there before
+  const x = structuredClone(r);
+  delete x.scope.commands;
+  if (x.enforce?.match) delete x.enforce.match.commands;
+  const s = scrubDeep(x, ctx, out);
+  const keep = sc?.filter((c) => !bad(c));
+  if (keep?.length) s.scope.commands = keep;
+  if (mc) {
+    if (mc.some(bad)) delete s.enforce!.match;
+    else s.enforce!.match!.commands = mc;
+  }
+  return s;
+}
+
 const AUDIT_KEEP = new Set(["event", "at", "rule", "id", "to", "tool", "hook", "added", "changed", "removed", "redactions", "rejectedAsSecret", "refused", "invalidKept", "violations", "olderThanDays"]);
 const clip = (t: unknown, n: number) => (typeof t === "string" ? t.slice(0, n) : t);
 /** Clip every string to n chars, after scrubbing, except under the kept keys. */
@@ -111,7 +134,12 @@ export function persist(root: string, type: PersistType, file: string, value: un
         const old = new Set(freeText(v.before.find((b) => b.id === r.id) ?? ({ text: "", scope: {} } as Rule)));
         const name = fresh ? containsKnown(freeText(r).filter((t) => !old.has(t)).join("\n"), ctx) : undefined;
         if (name) done.known[r.id] = name;
-        const scrubbed = name ? r : scrubDeep(r, ctx, redactions);
+        const scrubbed = name ? r : scrubRule(r, ctx, redactions, v.before.find((b) => b.id === r.id));
+        if (!scrubbed) {
+          done.rejected.push(r.id);
+          refused = true;
+          continue;
+        }
         const secret = !name && scrubbed.text !== r.text && mostlySecret(scrubbed.text);
         if (name || secret || (fresh && !regexesCompile(scrubbed))) {
           done.rejected.push(r.id);

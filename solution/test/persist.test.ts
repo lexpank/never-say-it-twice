@@ -135,3 +135,20 @@ test("N6: a status-only change to a rule whose old text holds a .env value is no
   assert.equal(saved.status, "retired");
   assert.ok(!written(paths.rules).includes(SECRET));
 });
+
+test("N7: a regex is never marked; a new rule with a touched regex is refused, a stored one loses it; ISO dates survive", () => {
+  const root = tempProject();
+  writeFileSync(join(root, ".env"), "GIT_BRANCH=main\nYEAR=2026\n");
+  const paths = memoryPaths(root);
+  mkdirSync(paths.dir, { recursive: true });
+  const r = runTool(TOOLS.find((t) => t.name === "remember")!, { text: "Never force push to the main branch here", commands: ["git push.*main"] }, root);
+  assert.ok(r.isError, r.content[0]!.text);
+  const old = { id: "r_aaaaaaaa", text: "Never force push to the shared branch", who: "user", when: "2026-01-01T00:00:00.000Z", kind: "decision", scope: { commands: ["git push.*main", "git reset"] }, enforce: { mode: "block", match: { commands: ["git push.*main"] } }, status: "active" };
+  writeFileSync(paths.rules, JSON.stringify({ version: 1, rules: [old] }));
+  const u = runTool(TOOLS.find((t) => t.name === "update_rule")!, { id: old.id, why: "history" }, root);
+  assert.ok(!u.isError, u.content[0]!.text);
+  const saved = JSON.parse(written(paths.rules)).rules[0];
+  assert.deepEqual(saved.scope.commands, ["git reset"]);
+  assert.equal(saved.enforce.match, undefined);
+  assert.equal(saved.when, old.when);
+});
