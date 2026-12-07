@@ -2309,33 +2309,44 @@ function decayProbation(root, now = Date.now()) {
 }
 
 // src/lifecycle/sweep.ts
-import { existsSync as existsSync9, readdirSync as readdirSync4 } from "node:fs";
+import { existsSync as existsSync9, lstatSync, readdirSync as readdirSync4 } from "node:fs";
 import { join as join10 } from "node:path";
 var hasWild = (p) => /[*?{[]/.test(p);
-function walk(root, dir = "", depth = 0, out = []) {
-  if (depth > 6 || out.length > 2e4) return out;
+function walk(root, dir = "", depth = 0, out = { files: [], complete: true }) {
+  if (depth > 6 || out.files.length > 2e4) return out.complete = false, out;
   try {
     for (const e of readdirSync4(join10(root, dir), { withFileTypes: true })) {
       if (e.name === "node_modules" || e.name === ".git") continue;
       const rel = dir ? `${dir}/${e.name}` : e.name;
       if (e.isDirectory()) walk(root, rel, depth + 1, out);
-      else out.push(rel);
+      else out.files.push(rel);
     }
   } catch {
+    out.complete = false;
   }
   return out;
 }
 function filesOf(c) {
   if (!c.filesDone) {
     c.filesDone = true;
-    c.files = c.git ? lsFiles(c.g) : walk(c.root);
+    const l = c.git ? lsFiles(c.g) : void 0;
+    c.files = c.git ? l && { files: l, complete: true } : Date.now() >= c.g.deadline ? void 0 : walk(c.root);
   }
   return c.files;
 }
 function fileGone(c, path) {
-  if (!hasWild(path)) return !existsSync9(join10(c.root, path));
-  const files = filesOf(c);
-  return files ? !files.some((f) => matchesGlob(f, path)) : "unknown";
+  if (!hasWild(path)) {
+    try {
+      lstatSync(join10(c.root, path));
+      return false;
+    } catch (e) {
+      return e.code === "ENOENT" ? true : "unknown";
+    }
+  }
+  const l = filesOf(c);
+  if (!l) return "unknown";
+  if (l.files.some((f) => matchesGlob(f, path) && existsSync9(join10(c.root, f)))) return false;
+  return l.complete && !/(^|\/)(node_modules|\.git)(\/|$)/.test(path) ? true : "unknown";
 }
 var setOf = (c, sha) => {
   if (!c.sets.has(sha)) c.sets.set(sha, mergedInto(c.g, sha));

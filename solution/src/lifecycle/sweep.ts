@@ -2,7 +2,7 @@
 // which stale ones are fine again. Git or file trouble means "unknown": the rule is left as it is.
 // Expiries are knowledge and go into rules.json. Stale is a verdict about this checkout's files (it flips with every
 // branch switch), so it lives in the gitignored state/lifecycle.json and is laid over the rules when they are loaded.
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { load, mutate, readStore, writeLife } from "../store/store.ts";
 import { readLife, type Life } from "../store/lifestate.ts";
@@ -30,7 +30,7 @@ type Ctx = {
   notes: string[];
   def?: { name: string; sha: string } | undefined;
   defDone?: boolean;
-  files?: string[] | undefined;
+  files?: { files: string[]; complete: boolean } | undefined;
   filesDone?: boolean;
   ren?: [string, string][];
   tips?: Map<string, Tip> | undefined;
@@ -42,35 +42,46 @@ type Ctx = {
 
 const hasWild = (p: string) => /[*?{[]/.test(p);
 
-/** Files under root for glob checks without git: depth 6, no node_modules or .git. */
-function walk(root: string, dir = "", depth = 0, out: string[] = []): string[] {
-  if (depth > 6 || out.length > 20_000) return out;
+/** Files under root for glob checks without git: depth 6, no node_modules or .git. complete = nothing was cut off or unreadable. */
+function walk(root: string, dir = "", depth = 0, out: { files: string[]; complete: boolean } = { files: [], complete: true }) {
+  if (depth > 6 || out.files.length > 20_000) return (out.complete = false), out;
   try {
     for (const e of readdirSync(join(root, dir), { withFileTypes: true })) {
       if (e.name === "node_modules" || e.name === ".git") continue;
       const rel = dir ? `${dir}/${e.name}` : e.name;
       if (e.isDirectory()) walk(root, rel, depth + 1, out);
-      else out.push(rel);
+      else out.files.push(rel);
     }
   } catch {
-    /* unreadable folder: skip */
+    out.complete = false; // unreadable folder: a missing match proves nothing
   }
   return out;
 }
 
-function filesOf(c: Ctx): string[] | undefined {
+function filesOf(c: Ctx): { files: string[]; complete: boolean } | undefined {
   if (!c.filesDone) {
     c.filesDone = true;
-    c.files = c.git ? lsFiles(c.g) : walk(c.root);
+    const l = c.git ? lsFiles(c.g) : undefined;
+    // out of budget with git not answering is a timeout, not "no git": the walk would be a guess
+    c.files = c.git ? l && { files: l, complete: true } : Date.now() >= c.g.deadline ? undefined : walk(c.root);
   }
   return c.files;
 }
 
-/** "unknown" when it can't be told (no git for a glob, timeout). */
+/** "unknown" when it can't be told (incomplete listing, timeout). Gone = not in the working tree (an index entry of a deleted file doesn't count). */
 function fileGone(c: Ctx, path: string): boolean | "unknown" {
-  if (!hasWild(path)) return !existsSync(join(c.root, path));
-  const files = filesOf(c);
-  return files ? !files.some((f) => matchesGlob(f, path)) : "unknown";
+  if (!hasWild(path)) {
+    try {
+      lstatSync(join(c.root, path));
+      return false;
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code === "ENOENT" ? true : "unknown";
+    }
+  }
+  const l = filesOf(c);
+  if (!l) return "unknown";
+  if (l.files.some((f) => matchesGlob(f, path) && existsSync(join(c.root, f)))) return false;
+  return l.complete && !/(^|\/)(node_modules|\.git)(\/|$)/.test(path) ? true : "unknown";
 }
 
 const setOf = (c: Ctx, sha: string) => {
