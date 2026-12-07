@@ -123,3 +123,15 @@ test("T8: a refused replacement changes nothing; a passing one supersedes", () =
   assert.equal(rules.find((x: any) => x.id === a).status, "superseded");
   assert.equal(rules.find((x: any) => x.id === a).supersededBy, rules.find((x: any) => x.id !== a).id);
 });
+
+test("N6: a status-only change to a rule whose old text holds a .env value is not refused", () => {
+  const root = project();
+  const paths = memoryPaths(root);
+  const rule = { id: "r_aaaaaaaa", text: `Connect with the pin ${SECRET} please`, who: "user", when: "2026-01-01T00:00:00.000Z", kind: "decision", scope: {}, status: "active" };
+  writeFileSync(paths.rules, JSON.stringify({ version: 1, rules: [rule] }));
+  const r = runTool(TOOLS.find((t) => t.name === "update_rule")!, { id: rule.id, status: "retired" }, root);
+  assert.ok(!r.isError, r.content[0]!.text);
+  const saved = JSON.parse(written(paths.rules)).rules[0];
+  assert.equal(saved.status, "retired");
+  assert.ok(!written(paths.rules).includes(SECRET));
+});

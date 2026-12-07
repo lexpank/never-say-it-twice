@@ -107,7 +107,9 @@ export function persist(root: string, type: PersistType, file: string, value: un
       let refused = false;
       for (const r of v.rules) {
         const fresh = was.get(r.id) !== JSON.stringify(r);
-        const name = fresh ? containsKnown(freeText(r).join("\n"), ctx) : undefined;
+        // only text that is new or edited is checked: a status-only change keeps its old (redacted) text
+        const old = new Set(freeText(v.before.find((b) => b.id === r.id) ?? ({ text: "", scope: {} } as Rule)));
+        const name = fresh ? containsKnown(freeText(r).filter((t) => !old.has(t)).join("\n"), ctx) : undefined;
         if (name) done.known[r.id] = name;
         const scrubbed = name ? r : scrubDeep(r, ctx, redactions);
         const secret = !name && scrubbed.text !== r.text && mostlySecret(scrubbed.text);
