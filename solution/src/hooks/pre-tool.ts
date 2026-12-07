@@ -14,7 +14,7 @@ import { mdRules } from "../enforce/mdrules.ts";
 import { cleanCommand } from "../learn/failure.ts";
 import { scrubClip } from "../secrets/scrub.ts";
 import { pathRuleIds } from "../enforce/saves.ts";
-import { denyReason, notePending, stickyRules } from "../enforce/violations.ts";
+import { GRANT_MS, denyReason, holdOnce, notePending, stickyRules } from "../enforce/violations.ts";
 
 export { relativeTo };
 
@@ -114,9 +114,15 @@ function approval(root: string, payload: Parameters<Handler>[0], own: string) {
   const input = (payload.tool_input ?? {}) as Record<string, unknown>;
   const id = typeof input.rule_id === "string" ? input.rule_id : typeof input.id === "string" ? input.id : "";
   const rule = load(root).rules.find((r) => r.id === id);
+  let label = "";
+  if (own === "allow_once") {
+    const held = holdOnce(root, payload);
+    if ("refuse" in held) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: held.refuse } };
+    label = held.label;
+  }
   const what = `rule ${id || (typeof input.query === "string" ? `matching "${input.query}"` : "?")}${rule ? ` "${rule.text.slice(0, 80)}"` : ""}`;
   const changes = Object.entries(input).filter(([k]) => k !== "id").map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", ").slice(0, 300);
-  const text = own === "forget" ? `Forget ${what}` : own === "allow_once" ? `Allow ONCE the action last blocked by ${what}` : `Change ${what}: ${changes}`;
+  const text = own === "forget" ? `Forget ${what}` : own === "allow_once" ? `Allow ONCE: \`${label}\` despite ${what} (expires in ${GRANT_MS / 60_000} min)` : `Change ${what}: ${changes}`;
   return ask(`never-say-it-twice: ${scrubClip(text, 500, root)}`);
 }
 

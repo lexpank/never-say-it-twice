@@ -27,14 +27,19 @@ test("session: no prompt text, bash samples with a .env value dropped, clipped a
     turn: { signal: "weak", snippet: `the pin is ${SECRET}`, captured: false, broken: [] },
     bash: [`login ${SECRET}`, "ls " + "x".repeat(400)],
     failures: { main: [{ command: `curl ${SECRET}`, sig: "f_1" }, { command: "make", sig: "f_2" }] },
-    once: { r_abcdefgh: { at: "2026-01-01T00:00:00.000Z", reason: `${SECRET} ${"y".repeat(300)}` } },
+    denials: { r_abcdefgh: { fp: "a".repeat(40), label: `npm i ${SECRET} ${"z ".repeat(150)}`, at: 1 }, r_long: { fp: "d".repeat(40), label: "z ".repeat(150), at: 1 }, r_bad: { fp: "not hex", label: "x", at: 1 } },
+    holds: { t_1: { rule: "r_abcdefgh", fp: "b".repeat(40), label: "ok", reason: `${SECRET} ${"y".repeat(300)}`, at: 1 } },
+    grants: { r_abcdefgh: { fp: "c".repeat(40), expires: 2, reason: `${SECRET} ${"y".repeat(300)}` } },
   });
   const s = JSON.parse(written(f));
   assert.equal(s.turn.snippet, undefined);
   assert.equal(s.bash.length, 1);
   assert.equal(s.bash[0].length, 300);
   assert.deepEqual(s.failures.main.map((x: any) => x.sig), ["f_2"]);
-  assert.ok(s.once.r_abcdefgh.reason.length <= 120 && s.once.r_abcdefgh.reason.startsWith(MARK));
+  for (const r of [s.holds.t_1.reason, s.grants.r_abcdefgh.reason]) assert.ok(r.length <= 120 && r.startsWith(MARK));
+  assert.equal(s.denials.r_abcdefgh.label, "(withheld)", "a label with a .env value is withheld");
+  assert.equal(s.denials.r_long.label.length, 120);
+  assert.equal(s.denials.r_bad, undefined, "a fingerprint that is not hex is dropped");
   assert.ok(!written(f).includes(SECRET));
 });
 

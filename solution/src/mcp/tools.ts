@@ -639,7 +639,7 @@ const curate: Tool = {
 
 const allowOnce: Tool = {
   name: "allow_once",
-  description: "Let ONE action through that a blocking rule refused. Call it only after the user explicitly agreed, in this conversation, to do that action anyway. The pass covers the next matching action in this session and is recorded with the reason.",
+  description: "Let ONE action through that a blocking rule refused. Call it only after the user explicitly agreed, in this conversation, to do that action anyway. The user approves it in a prompt that shows the exact action; the pass covers only that action (the one just blocked), once, within 5 minutes. Run the blocked action first, so there is something to allow.",
   inputSchema: {
     type: "object",
     properties: {
@@ -655,7 +655,7 @@ const allowOnce: Tool = {
     const r = load(root).rules.find((x) => x.id === id);
     if (!r) return text(`No rule with id ${id}.`, true);
     if (r.enforce?.mode !== "block" || !isLive(r)) return text(`[${id}] is not blocking anything: no pass needed.`);
-    return text(`One pass for [${id}] ${r.text}: the next matching action in this session goes through. Run it now.`);
+    return text(`One pass for [${id}] ${r.text}: the blocked action goes through once, within 5 minutes. Run it now, unchanged.`);
   },
 };
 

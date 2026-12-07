@@ -51,8 +51,12 @@ export type SessionState = {
   failures: Record<string, FailedCommand[]>;
   /** "epoch:agent:sig" of repeated failures already pointed out in this session */
   noted: string[];
-  /** ruleId -> a one-time pass the user agreed to (allow_once), not yet used */
-  once: Record<string, { at: string; reason: string }>;
+  /** ruleId -> the action (fp) last denied for it: what allow_once may let through (label: scrubbed, for the prompt; at: ms) */
+  denials: Record<string, { fp: string; label: string; at: number }>;
+  /** tool_use_id -> an allow_once whose PreToolUse asked the user; only its own PostToolUse turns it into a grant */
+  holds: Record<string, { rule: string; fp: string; label: string; reason: string; at: number }>;
+  /** ruleId -> a pass for the action with this fp, until expires (ms); used up by the first matching action */
+  grants: Record<string, { fp: string; expires: number; reason: string }>;
   /** tool_use_id -> what its PreToolUse found; read and deleted by its PostToolUse (the last 50 are kept) */
   pending: Record<string, Pending>;
   /** action channel: agentKey -> ruleId -> epoch in which a finished tool call brought it (a parallel call has not seen it yet) */
@@ -82,7 +86,7 @@ function fileFor(root: string, sessionId: string): string {
   return join(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
 }
 
-const empty = (): SessionState => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], once: {}, pending: {}, delivered: {}, injected: { chars: 0, events: 0 }, bash: [], turn: { signal: null, captured: false, broken: [] } });
+const empty = (): SessionState => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], denials: {}, holds: {}, grants: {}, pending: {}, delivered: {}, injected: { chars: 0, events: 0 }, bash: [], turn: { signal: null, captured: false, broken: [] } });
 
 export function readSession(root: string, sessionId: string): SessionState {
   try {

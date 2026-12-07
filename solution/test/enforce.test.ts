@@ -132,13 +132,21 @@ function session() {
     return { pre: p, post: p.json?.hookSpecificOutput?.permissionDecision === "deny" ? undefined : post(tool_name, tool_input, e) };
   };
   const cmd = (command: string, extra: Record<string, unknown> = {}) => act("Bash", { command }, extra);
-  return { root, data, run, turn, pre, post, act, cmd };
+  /** The user clicks approve on allow_once: its PreToolUse (ask), then its PostToolUse with the same tool_use_id. A declined one stops after the ask. */
+  const approve = (rule_id: string, { decline = false } = {}) => {
+    const e = { tool_use_id: `toolu_ok${++n}` };
+    const input = { rule_id, reason: "the user said so" };
+    const p = pre(`${OWN}allow_once`, input, e);
+    if (!decline && p.json?.hookSpecificOutput?.permissionDecision === "ask") post(`${OWN}allow_once`, input, { ...e, tool_response: { content: [{ type: "text", text: `One pass for [${rule_id}] x: go` }] } });
+    return p;
+  };
+  return { root, data, run, turn, pre, post, act, cmd, approve };
 }
 const npmRule = (root: string) => mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_pnpm", text: "Use pnpm, not npm", why: "npm breaks the workspace", scope: { commands: ["\\bnpm\\b"] } })], value: 0 }));
 const count = (root: string, id = "r_pnpm") => violationCount(readStats(root)[id]);
 
 test("T2-T4 count only after it was shown, remind every time, block at 2, deny, allow_once", () => {
-  const { root, run, turn, pre, post, cmd } = session();
+  const { root, run, turn, pre, cmd, approve } = session();
   npmRule(root);
   // first touch: the reminder arrives with the action, not counted
   turn();
@@ -171,11 +179,11 @@ test("T2-T4 count only after it was shown, remind every time, block at 2, deny, 
   // our own tools are never denied
   assert.equal(pre(`${OWN}remember`, { text: "x" }).json.hookSpecificOutput.permissionDecision, "allow");
   assert.equal(pre(`${OWN}allow_once`, { rule_id: "r_pnpm", reason: "the user said so" }).json.hookSpecificOutput.permissionDecision, "ask", "S17: a pass is the user's click");
-  assert.equal(cmd("npm install lodash").pre.json.hookSpecificOutput.permissionDecision, "deny", "the pass is given after the tool ran, not before");
-  // allow_once (after it ran) lets exactly one action through, and it is not a violation
-  const give = { rule_id: "r_pnpm", reason: "the user said so" };
-  const passText = { content: [{ type: "text", text: "One pass for [r_pnpm] Use pnpm, not npm: the next matching action in this session goes through. Run it now." }] };
-  post(`${OWN}allow_once`, give, { tool_response: passText, tool_use_id: "toolu_pass" });
+  assert.equal(cmd("npm install lodash").pre.json.hookSpecificOutput.permissionDecision, "deny", "asking is not a pass");
+  // a declined approval (ask, no PostToolUse) gives nothing; an approved one lets exactly the denied action through once, and it is not a violation
+  approve("r_pnpm", { decline: true });
+  assert.equal(cmd("npm install lodash").pre.json.hookSpecificOutput.permissionDecision, "deny");
+  approve("r_pnpm");
   turn();
   a = cmd("npm install lodash");
   assert.equal(a.pre.json?.hookSpecificOutput?.permissionDecision, undefined);
@@ -185,18 +193,25 @@ test("T2-T4 count only after it was shown, remind every time, block at 2, deny, 
   void run;
 });
 
-test("S6.1 row 6: a pass comes only from a finished allow_once, for a live blocking rule; an unknown id gives none", () => {
-  const { root, post, cmd } = session();
+test("S6.1 row 6 (S17): a pass comes only from an approved allow_once that follows a denial, for a live blocking rule; an unknown id gives none", () => {
+  const { root, pre, post, cmd, approve } = session();
   mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_b", text: "Use pnpm, not npm", scope: { commands: ["\\bnpm\\b"] }, enforce: { mode: "block" } }), rule({ id: "r_stale", text: "Never run `migrate`", scope: { commands: ["\\bmigrate\\b"] }, enforce: { mode: "block" }, status: "stale" })], value: 0 }));
-  const finished = (rule_id: string) => post(`${OWN}allow_once`, { rule_id, reason: "ok" }, { tool_use_id: "t_a", tool_response: { content: [{ type: "text", text: `One pass for [${rule_id}] x: go` }] } });
-  finished("r_nope");
-  finished("r_stale");
+  const one = (rule_id: string) => approve(rule_id).json.hookSpecificOutput;
+  assert.equal(one("r_b").permissionDecision, "deny", "no denial yet: nothing to allow");
+  assert.match(one("r_b").permissionDecisionReason, /run the blocked action first/);
+  assert.equal(one("r_nope").permissionDecision, "deny");
+  assert.equal(one("r_stale").permissionDecision, "deny");
   assert.equal(cmd("npm i").pre.json.hookSpecificOutput.permissionDecision, "deny");
   assert.equal(cmd("npx prisma migrate dev").pre.json, null, "a stale rule never blocks");
   // a refusal reply is no pass
-  post(`${OWN}allow_once`, { rule_id: "r_b", reason: "ok" }, { tool_use_id: "t_b", tool_response: { content: [{ type: "text", text: "No rule with id r_b." }] } });
+  const e = { tool_use_id: "t_b" };
+  pre(`${OWN}allow_once`, { rule_id: "r_b", reason: "ok" }, e);
+  post(`${OWN}allow_once`, { rule_id: "r_b", reason: "ok" }, { ...e, tool_response: { content: [{ type: "text", text: "No rule with id r_b." }] } });
   assert.equal(cmd("npm i").pre.json.hookSpecificOutput.permissionDecision, "deny");
-  finished("r_b");
+  // a PostToolUse whose PreToolUse never asked (another tool_use_id) gives nothing
+  post(`${OWN}allow_once`, { rule_id: "r_b", reason: "ok" }, { tool_use_id: "t_other", tool_response: { content: [{ type: "text", text: "One pass for [r_b] x" }] } });
+  assert.equal(cmd("npm i").pre.json.hookSpecificOutput.permissionDecision, "deny");
+  assert.equal(one("r_b").permissionDecision, "ask");
   assert.equal(cmd("npm i").pre.json?.hookSpecificOutput?.permissionDecision, undefined);
   assert.equal(cmd("npm i").pre.json.hookSpecificOutput.permissionDecision, "deny");
   // the tool itself: unknown and not-blocking ids

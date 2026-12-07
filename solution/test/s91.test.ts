@@ -86,7 +86,11 @@ test("S9.1 F3 an action that went through on a pass is not blamed", () => {
   const run = (event: string, payload: Record<string, unknown>) => runHook(event, { session_id: "p1", cwd: root, ...payload }, root, { CLAUDE_PLUGIN_DATA: data });
   mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_b", kind: "constraint", text: "Use pnpm, not npm", scope: { commands: ["(?<![\\w-])npm(?![\\w-])"] }, enforce: { mode: "block" } })], value: 0 }));
   run("user-prompt-submit", { prompt: "go" });
-  run("post-tool-use", { hook_event_name: "PostToolUse", tool_name: "mcp__plugin_never-say-it-twice_memory__allow_once", tool_input: { rule_id: "r_b", reason: "ok" }, tool_use_id: "a", tool_response: { content: [{ type: "text", text: "One pass for [r_b] x" }] } });
+  // S17: a denial first, then the approved allow_once (PreToolUse asks, PostToolUse with the same tool_use_id)
+  run("pre-tool-use", { hook_event_name: "PreToolUse", tool_use_id: "d0", tool_name: "Bash", tool_input: { command: "npm install" } });
+  const once = { tool_name: "mcp__plugin_never-say-it-twice_memory__allow_once", tool_input: { rule_id: "r_b", reason: "ok" }, tool_use_id: "a" };
+  run("pre-tool-use", { hook_event_name: "PreToolUse", ...once });
+  run("post-tool-use", { hook_event_name: "PostToolUse", ...once, tool_response: { content: [{ type: "text", text: "One pass for [r_b] x" }] } });
   const e = { tool_use_id: "n1", tool_name: "Bash", tool_input: { command: "npm install" } };
   const pre = run("pre-tool-use", { hook_event_name: "PreToolUse", ...e });
   assert.equal(pre.json?.hookSpecificOutput?.permissionDecision, undefined);
@@ -178,7 +182,11 @@ test("S9.3 G4 a call that used a pass is not told it broke the rule before", () 
     st["r_b"] = { surfaced: 0, violations: [{ at: "2026-01-01T00:00:00Z", session: "x", action: "npm i" }] };
   });
   run("user-prompt-submit", { prompt: "go" });
-  run("post-tool-use", { hook_event_name: "PostToolUse", tool_name: "mcp__plugin_never-say-it-twice_memory__allow_once", tool_input: { rule_id: "r_b", reason: "ok" }, tool_use_id: "a", tool_response: { content: [{ type: "text", text: "One pass for [r_b] x" }] } });
+  // S17: a denial first, then the approved allow_once (PreToolUse asks, PostToolUse with the same tool_use_id)
+  run("pre-tool-use", { hook_event_name: "PreToolUse", tool_use_id: "d0", tool_name: "Bash", tool_input: { command: "npm install" } });
+  const once = { tool_name: "mcp__plugin_never-say-it-twice_memory__allow_once", tool_input: { rule_id: "r_b", reason: "ok" }, tool_use_id: "a" };
+  run("pre-tool-use", { hook_event_name: "PreToolUse", ...once });
+  run("post-tool-use", { hook_event_name: "PostToolUse", ...once, tool_response: { content: [{ type: "text", text: "One pass for [r_b] x" }] } });
   const pre = run("pre-tool-use", { hook_event_name: "PreToolUse", tool_use_id: "n1", tool_name: "Bash", tool_input: { command: "npm install" } });
   assert.equal(pre.json?.hookSpecificOutput?.permissionDecision, undefined);
   assert.ok(!JSON.stringify(pre.json ?? "").includes("broke this rule before"));

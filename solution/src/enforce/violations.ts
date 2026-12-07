@@ -4,6 +4,8 @@ import type { Rule } from "../store/schema.ts";
 import { isLive } from "../recall/select.ts";
 import { load, mutate } from "../store/store.ts";
 import { relativeTo } from "../store/paths.ts";
+import { createHash } from "node:crypto";
+import { scrubClip } from "../secrets/scrub.ts";
 import { agentKey, readSession, updateSession, type Pending, type SessionState } from "../state/session.ts";
 import { readStats, updateStats, violationCount } from "../state/stats.ts";
 import { actionLabel } from "../learn/failure.ts";
@@ -34,17 +36,53 @@ export function actionOf(payload: HookPayload, root: string): Action | undefined
   return path ? { tool: name, path } : undefined;
 }
 
-/** A pass from allow_once, recorded after that tool ran (so a user who refused it gave none): only for a live rule that is blocking now. */
-export function allowOnce(root: string, payload: HookPayload): void {
+/** How long an approved pass lasts. */
+export const GRANT_MS = 5 * 60_000;
+
+/** What a pass is bound to: the tool and the squashed command, or the project path. */
+export const fingerprint = (a: Action) => createHash("sha1").update(`${a.tool}\n${a.command !== undefined ? a.command.trim().replace(/\s+/g, " ") : a.path}`).digest("hex");
+
+/** Drop what has run out (inside an updateSession callback). */
+function prune(s: SessionState, t: number): void {
+  for (const [k, g] of Object.entries(s.grants)) if (g.expires <= t) delete s.grants[k];
+  for (const m of [s.denials, s.holds]) for (const [k, d] of Object.entries(m)) if (d.at <= t - GRANT_MS) delete m[k];
+}
+
+/** PreToolUse of allow_once: bind the pass to the action last denied for that rule, or refuse when there is none. Never throws. */
+export function holdOnce(root: string, payload: HookPayload): { label: string } | { refuse: string } {
   const input = (payload.tool_input ?? {}) as Record<string, unknown>;
-  if (typeof input.rule_id !== "string" || typeof input.reason !== "string" || !input.reason.trim()) return;
-  const id = input.rule_id.trim();
-  const reason = input.reason.trim();
-  if (!load(root).rules.some((r) => r.id === id && isLive(r) && r.enforce?.mode === "block")) return;
-  updateSession(root, payload.session_id ?? "unknown", (s) => {
-    s.once[id] = { at: new Date().toISOString(), reason };
+  const id = typeof input.rule_id === "string" ? input.rule_id.trim() : "";
+  const reason = typeof input.reason === "string" ? input.reason.trim() : "";
+  const use = payload.tool_use_id;
+  try {
+    return updateSession(root, payload.session_id ?? "unknown", (s) => {
+      const t = Date.now();
+      prune(s, t);
+      const d = s.denials[id];
+      if (!d || !reason) return { refuse: `never-say-it-twice: nothing to allow: run the blocked action first (a pass covers the action a rule denied in the last ${GRANT_MS / 60_000} minutes), and give a reason.` };
+      if (typeof use === "string") s.holds[use] = { rule: id, fp: d.fp, label: d.label, reason, at: t };
+      for (const old of Object.keys(s.holds).slice(0, -20)) delete s.holds[old];
+      return { label: d.label };
+    });
+  } catch {
+    return { refuse: "never-say-it-twice: could not record the approval (session state busy): try again." };
+  }
+}
+
+/** PostToolUse of a finished allow_once: only the hold of this very tool_use_id becomes a pass, for that action and for GRANT_MS. */
+export function allowOnce(root: string, payload: HookPayload): void {
+  const use = payload.tool_use_id;
+  if (typeof use !== "string") return;
+  const h = updateSession(root, payload.session_id ?? "unknown", (s) => {
+    const t = Date.now();
+    prune(s, t);
+    const x = s.holds[use];
+    if (!x) return;
+    delete s.holds[use];
+    s.grants[x.rule] = { fp: x.fp, expires: t + GRANT_MS, reason: x.reason };
+    return x;
   });
-  audit(root, { event: "allow-once", rule: id, who: "user via claude", reason });
+  if (h) audit(root, { event: "allow-once", rule: h.rule, who: "user via claude", reason: h.reason });
 }
 
 /** Where a CLAUDE.md line was read from ("CLAUDE.md:3"), for the user to check a rule they never made. */
@@ -58,18 +96,22 @@ export function denyReason(root: string, payload: HookPayload, rules: Rule[], a:
   const blocked = rules.filter((r) => r.enforce?.mode === "block" && !r.probation && isLive(r) && hits(r, a)); // a rule on probation only reminds until confirmed
   if (!blocked.length) return { passed: [] };
   const sid = payload.session_id ?? "unknown";
-  const once = readSession(root, sid).once;
-  const denied = blocked.filter((r) => !once[r.id]);
-  if (!denied.length) {
-    try {
-      updateSession(root, sid, (x) => {
-        for (const r of blocked) delete x.once[r.id];
-      });
-    } catch {
-      /* the pass stays: it may be used next time */
-    }
-    return { passed: blocked.map((r) => r.id) };
+  // Check and use up the passes in ONE locked callback; a pass is returned only once the write succeeded, any failure keeps the deny.
+  const fp = fingerprint(a);
+  let denied = blocked;
+  try {
+    denied = updateSession(root, sid, (x) => {
+      const t = Date.now();
+      prune(x, t);
+      const miss = blocked.filter((r) => x.grants[r.id]?.fp !== fp);
+      if (!miss.length) for (const r of blocked) delete x.grants[r.id];
+      else for (const r of miss) x.denials[r.id] = { fp, label: scrubClip(a.command ?? a.path ?? "", 120, root), at: t };
+      return miss;
+    });
+  } catch {
+    /* no pass: the deny stands */
   }
+  if (!denied.length) return { passed: blocked.map((r) => r.id) };
   const stats = readStats(root);
   const offered = readSession(root, sid).offered ?? [];
   const offer = (r: Rule) => !r.backedBy && !offered.includes(r.id) && usable(proposals(root, r)).length > 0;

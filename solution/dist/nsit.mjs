@@ -531,9 +531,12 @@ function typePolicy(type, value, ctx, out) {
       delete v.turn?.snippet;
       v.bash = (v.bash ?? []).filter((c) => !known(c)).map((c) => clean3(c).slice(0, 300));
       for (const a of Object.keys(v.failures ?? {})) v.failures[a] = v.failures[a].filter((f) => !known(f.command));
+      for (const m2 of [v.denials, v.holds, v.grants]) for (const [k, e] of Object.entries(m2 ?? {})) if (!HEX.test(e?.fp)) delete m2[k];
+      for (const m2 of [v.denials, v.holds]) for (const e of Object.values(m2 ?? {})) if (known(e.label)) e.label = "(withheld)";
       const s = clean3(v);
       for (const f of Object.values(s.failures ?? {}).flat()) if (f.command) f.command = clip(f.command, 300);
-      for (const o of Object.values(s.once ?? {})) o.reason = clip(o.reason, 120);
+      for (const m2 of [s.denials, s.holds]) for (const e of Object.values(m2 ?? {})) e.label = clip(e.label, 120);
+      for (const m2 of [s.holds, s.grants]) for (const e of Object.values(m2 ?? {})) e.reason = clip(e.reason, 120);
       return s;
     }
     case "failures": {
@@ -1060,7 +1063,7 @@ var projectId = (root) => createHash2("sha1").update(root).digest("hex").slice(0
 function fileFor(root, sessionId) {
   return join5(sessionsDir(root), `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "unknown"}.json`);
 }
-var empty = () => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], once: {}, pending: {}, delivered: {}, injected: { chars: 0, events: 0 }, bash: [], turn: { signal: null, captured: false, broken: [] } });
+var empty = () => ({ epoch: 0, surfaced: {}, acted: {}, calls: {}, bashCalls: {}, failures: {}, noted: [], denials: {}, holds: {}, grants: {}, pending: {}, delivered: {}, injected: { chars: 0, events: 0 }, bash: [], turn: { signal: null, captured: false, broken: [] } });
 function readSession(root, sessionId) {
   try {
     const s = JSON.parse(readFileSync7(fileFor(root, sessionId), "utf8"));
@@ -2734,6 +2737,9 @@ function detect(prompt) {
   return tier;
 }
 
+// src/enforce/violations.ts
+import { createHash as createHash5 } from "node:crypto";
+
 // src/learn/failure.ts
 import { createHash as createHash4 } from "node:crypto";
 import { existsSync as existsSync11, mkdirSync as mkdirSync6, readFileSync as readFileSync12 } from "node:fs";
@@ -3051,16 +3057,45 @@ function actionOf(payload, root) {
   const path = file3 ? relativeTo(root, file3) : void 0;
   return path ? { tool: name, path } : void 0;
 }
-function allowOnce(root, payload) {
+var GRANT_MS = 5 * 6e4;
+var fingerprint = (a) => createHash5("sha1").update(`${a.tool}
+${a.command !== void 0 ? a.command.trim().replace(/\s+/g, " ") : a.path}`).digest("hex");
+function prune2(s, t) {
+  for (const [k, g] of Object.entries(s.grants)) if (g.expires <= t) delete s.grants[k];
+  for (const m2 of [s.denials, s.holds]) for (const [k, d] of Object.entries(m2)) if (d.at <= t - GRANT_MS) delete m2[k];
+}
+function holdOnce(root, payload) {
   const input = payload.tool_input ?? {};
-  if (typeof input.rule_id !== "string" || typeof input.reason !== "string" || !input.reason.trim()) return;
-  const id = input.rule_id.trim();
-  const reason = input.reason.trim();
-  if (!load(root).rules.some((r) => r.id === id && isLive(r) && r.enforce?.mode === "block")) return;
-  updateSession(root, payload.session_id ?? "unknown", (s) => {
-    s.once[id] = { at: (/* @__PURE__ */ new Date()).toISOString(), reason };
+  const id = typeof input.rule_id === "string" ? input.rule_id.trim() : "";
+  const reason = typeof input.reason === "string" ? input.reason.trim() : "";
+  const use = payload.tool_use_id;
+  try {
+    return updateSession(root, payload.session_id ?? "unknown", (s) => {
+      const t = Date.now();
+      prune2(s, t);
+      const d = s.denials[id];
+      if (!d || !reason) return { refuse: `never-say-it-twice: nothing to allow: run the blocked action first (a pass covers the action a rule denied in the last ${GRANT_MS / 6e4} minutes), and give a reason.` };
+      if (typeof use === "string") s.holds[use] = { rule: id, fp: d.fp, label: d.label, reason, at: t };
+      for (const old of Object.keys(s.holds).slice(0, -20)) delete s.holds[old];
+      return { label: d.label };
+    });
+  } catch {
+    return { refuse: "never-say-it-twice: could not record the approval (session state busy): try again." };
+  }
+}
+function allowOnce(root, payload) {
+  const use = payload.tool_use_id;
+  if (typeof use !== "string") return;
+  const h = updateSession(root, payload.session_id ?? "unknown", (s) => {
+    const t = Date.now();
+    prune2(s, t);
+    const x = s.holds[use];
+    if (!x) return;
+    delete s.holds[use];
+    s.grants[x.rule] = { fp: x.fp, expires: t + GRANT_MS, reason: x.reason };
+    return x;
   });
-  audit(root, { event: "allow-once", rule: id, who: "user via claude", reason });
+  if (h) audit(root, { event: "allow-once", rule: h.rule, who: "user via claude", reason: h.reason });
 }
 var origin = (r) => r.id.startsWith("md_") ? r.source ? `${r.source.file}:${r.source.line}` : /written in (\S+:\d+)/.exec(r.why ?? "")?.[1] : void 0;
 var worksAs = (r) => [...r.text.matchAll(/`([^`]+)`/g)].map((m2) => m2[1]).find((f) => !hits(r, { tool: "Bash", command: f }));
@@ -3068,17 +3103,20 @@ function denyReason(root, payload, rules, a) {
   const blocked = rules.filter((r) => r.enforce?.mode === "block" && !r.probation && isLive(r) && hits(r, a));
   if (!blocked.length) return { passed: [] };
   const sid = payload.session_id ?? "unknown";
-  const once = readSession(root, sid).once;
-  const denied = blocked.filter((r) => !once[r.id]);
-  if (!denied.length) {
-    try {
-      updateSession(root, sid, (x) => {
-        for (const r of blocked) delete x.once[r.id];
-      });
-    } catch {
-    }
-    return { passed: blocked.map((r) => r.id) };
+  const fp = fingerprint(a);
+  let denied = blocked;
+  try {
+    denied = updateSession(root, sid, (x) => {
+      const t = Date.now();
+      prune2(x, t);
+      const miss = blocked.filter((r) => x.grants[r.id]?.fp !== fp);
+      if (!miss.length) for (const r of blocked) delete x.grants[r.id];
+      else for (const r of miss) x.denials[r.id] = { fp, label: scrubClip(a.command ?? a.path ?? "", 120, root), at: t };
+      return miss;
+    });
+  } catch {
   }
+  if (!denied.length) return { passed: blocked.map((r) => r.id) };
   const stats = readStats(root);
   const offered = readSession(root, sid).offered ?? [];
   const offer = (r) => !r.backedBy && !offered.includes(r.id) && usable(proposals(root, r)).length > 0;
@@ -3415,9 +3453,15 @@ function approval(root, payload, own) {
   const input = payload.tool_input ?? {};
   const id = typeof input.rule_id === "string" ? input.rule_id : typeof input.id === "string" ? input.id : "";
   const rule = load(root).rules.find((r) => r.id === id);
+  let label = "";
+  if (own === "allow_once") {
+    const held = holdOnce(root, payload);
+    if ("refuse" in held) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: held.refuse } };
+    label = held.label;
+  }
   const what2 = `rule ${id || (typeof input.query === "string" ? `matching "${input.query}"` : "?")}${rule ? ` "${rule.text.slice(0, 80)}"` : ""}`;
   const changes = Object.entries(input).filter(([k]) => k !== "id").map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", ").slice(0, 300);
-  const text3 = own === "forget" ? `Forget ${what2}` : own === "allow_once" ? `Allow ONCE the action last blocked by ${what2}` : `Change ${what2}: ${changes}`;
+  const text3 = own === "forget" ? `Forget ${what2}` : own === "allow_once" ? `Allow ONCE: \`${label}\` despite ${what2} (expires in ${GRANT_MS / 6e4} min)` : `Change ${what2}: ${changes}`;
   return ask(`never-say-it-twice: ${scrubClip(text3, 500, root)}`);
 }
 function searchRecall(root, payload, tool2, input) {
@@ -4262,7 +4306,7 @@ Rules a check could enforce outside Claude (offer each one; the user decides): $
 };
 var allowOnce2 = {
   name: "allow_once",
-  description: "Let ONE action through that a blocking rule refused. Call it only after the user explicitly agreed, in this conversation, to do that action anyway. The pass covers the next matching action in this session and is recorded with the reason.",
+  description: "Let ONE action through that a blocking rule refused. Call it only after the user explicitly agreed, in this conversation, to do that action anyway. The user approves it in a prompt that shows the exact action; the pass covers only that action (the one just blocked), once, within 5 minutes. Run the blocked action first, so there is something to allow.",
   inputSchema: {
     type: "object",
     properties: {
@@ -4278,7 +4322,7 @@ var allowOnce2 = {
     const r = load(root).rules.find((x) => x.id === id);
     if (!r) return text2(`No rule with id ${id}.`, true);
     if (r.enforce?.mode !== "block" || !isLive(r)) return text2(`[${id}] is not blocking anything: no pass needed.`);
-    return text2(`One pass for [${id}] ${r.text}: the next matching action in this session goes through. Run it now.`);
+    return text2(`One pass for [${id}] ${r.text}: the blocked action goes through once, within 5 minutes. Run it now, unchanged.`);
   }
 };
 var proposeCheck = {

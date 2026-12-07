@@ -77,9 +77,13 @@ function typePolicy(type: PersistType, value: unknown, ctx: ScrubContext, out: R
       delete v.turn?.snippet;
       v.bash = (v.bash ?? []).filter((c: string) => !known(c)).map((c: string) => clean(c).slice(0, 300));
       for (const a of Object.keys(v.failures ?? {})) v.failures[a] = v.failures[a].filter((f: any) => !known(f.command));
+      // approvals: fingerprints are hex, labels scrubbed then clipped (withheld when they hold a .env value), reasons scrubbed then clipped
+      for (const m of [v.denials, v.holds, v.grants]) for (const [k, e] of Object.entries<any>(m ?? {})) if (!HEX.test(e?.fp)) delete m[k];
+      for (const m of [v.denials, v.holds]) for (const e of Object.values<any>(m ?? {})) if (known(e.label)) e.label = "(withheld)";
       const s = clean(v);
       for (const f of Object.values<any[]>(s.failures ?? {}).flat()) if (f.command) f.command = clip(f.command, 300);
-      for (const o of Object.values<any>(s.once ?? {})) o.reason = clip(o.reason, 120);
+      for (const m of [s.denials, s.holds]) for (const e of Object.values<any>(m ?? {})) e.label = clip(e.label, 120);
+      for (const m of [s.holds, s.grants]) for (const e of Object.values<any>(m ?? {})) e.reason = clip(e.reason, 120);
       return s;
     }
     case "failures": {

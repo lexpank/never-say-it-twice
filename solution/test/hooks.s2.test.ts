@@ -217,7 +217,7 @@ test("S17 T1: allow_once, forget and update_rule ask in auto mode (default and e
     assert.match(dec("forget", { id: "r_ab12" }, env).permissionDecisionReason, /Forget rule r_ab12 "Use pnpm, not npm"/);
     assert.match(dec("update_rule", { id: "r_ab12", status: "retired" }, env).permissionDecisionReason, /Change rule r_ab12.*status="retired"/);
     assert.equal(dec("update_rule", { id: "r_ab12", why: "x" }, env).permissionDecision, "ask");
-    assert.equal(dec("allow_once", { rule_id: "r_ab12", reason: "x" }, env).permissionDecision, "ask");
+    assert.equal(dec("allow_once", { rule_id: "r_ab12", reason: "x" }, env).permissionDecision, "deny", "no denial yet (S17 T2)");
     for (const t of ["remember", "list_rules", "check_rules", "curate", "propose_check"]) assert.equal(dec(t, {}, env).permissionDecision, "allow", t);
   }
   assert.equal(hook("pre-tool-use", { tool_name: `${OWN}forget`, tool_input: { id: "r_ab12" } }, { NSIT_APPROVE_MEMORY_TOOLS: "ask" }).json.hookSpecificOutput.permissionDecision, "ask");
