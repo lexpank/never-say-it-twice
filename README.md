@@ -63,9 +63,9 @@ MCP server `memory` (tools are namespaced `mcp__plugin_never-say-it-twice_memory
 | `propose_check` | Exact edits for a check that enforces a rule outside Claude (see "Back a rule with a check"). |
 | `check_rules` | Re-check expiry and staleness on demand. |
 | `curate` | Proposed `CLAUDE.md` and memory clean-ups, including retire candidates. |
-| `allow_once` | Let one blocked action through after you explicitly agreed. |
+| `allow_once` | Let one blocked action through after you explicitly agreed. Run the blocked action first (a pass needs a denial from the last 5 minutes); you then approve in Claude Code's own prompt, which shows the exact command or path. The pass covers only that action, once, for 5 minutes, and is checked and used up in one locked write: a second attempt, a different action, an expired pass, a declined prompt or a busy session state all stay denied. |
 
-Works in subagents (each subagent gets its own reminders; blocks apply everywhere; a pass from `allow_once` is session-wide) and after `/compact` or `/clear` (the briefing and reminders come back).
+Works in subagents (each subagent gets its own reminders; blocks apply everywhere; a pass from `allow_once` is session-wide but bound to the one action it was approved for) and after `/compact` or `/clear` (the briefing and reminders come back).
 
 Commands: `/remember <rule>`, `/forget <id or words>`, `/rules [score | filter]`, `/tidy`.
 
