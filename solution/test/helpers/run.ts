@@ -44,8 +44,8 @@ after(() => {
 });
 
 /** Start the MCP server and talk JSON-RPC to it. */
-export function mcpClient(project: string) {
-  const child = spawn(RUN_SH, ["mcp"], { env: pluginEnv(project), stdio: ["pipe", "pipe", "pipe"] });
+export function mcpClient(project: string, extraEnv: Record<string, string> = {}) {
+  const child = spawn(RUN_SH, ["mcp"], { env: pluginEnv(project, extraEnv), stdio: ["pipe", "pipe", "pipe"] });
   live.add(child);
   child.on("exit", () => live.delete(child));
   let buf = "";
