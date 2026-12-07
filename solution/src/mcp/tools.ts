@@ -233,12 +233,13 @@ const remember: Tool = {
     const textIn = str(args.text, "text", true)!;
     const why = str(args.why, "why");
     const who: Who = args.source === "claude" || args.source === "failure" ? args.source : "user";
-    const kind: Kind = KINDS.includes(args.kind as Kind) ? (args.kind as Kind) : who === "failure" ? "lesson" : "decision";
+    let kind: Kind = KINDS.includes(args.kind as Kind) ? (args.kind as Kind) : who === "failure" ? "lesson" : "decision";
     const failureCommand = str(args.failure_command, "failure_command");
     const paths = cleanPaths(strList(args.paths, "paths"), root);
     const tools = strList(args.tools, "tools");
     const commands = checkRegexes(strList(args.commands, "commands"));
     const scope: Scope = { ...(paths ? { paths } : {}), ...(tools ? { tools } : {}), ...(commands ? { commands } : {}) };
+    if (!KINDS.includes(args.kind as Kind) && kind === "decision" && matchOf({ kind: "constraint", text: textIn, scope } as Rule)) kind = "constraint"; // no kind given, but the text clearly forbids something
     const givenTopics = strList(args.topics, "topics")?.map((t) => t.toLowerCase());
     const topics = givenTopics ?? deriveTopics(textIn, paths);
     if (topics.length) scope.topics = topics;

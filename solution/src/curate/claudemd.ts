@@ -52,7 +52,9 @@ export function findFiles(root: string): string[] {
   } catch {
     /* no rules folder */
   }
-  return out.sort().slice(0, MAX_FILES);
+  // the files Claude loads at the start come first, so the cap never drops them in a big monorepo
+  const first = (f: string) => (f === "CLAUDE.md" || f.startsWith(".claude/") ? 0 : 1);
+  return out.sort((a, b) => first(a) - first(b) || (a < b ? -1 : 1)).slice(0, MAX_FILES);
 }
 
 const clean = (s: string) =>
@@ -115,8 +117,9 @@ export function loadedAtStart(root: string, file: string): boolean {
   }
 }
 
-/** Identity of an instruction line: the sha1 of its words (case, spacing, punctuation and bullets ignored), so a move keeps it and any rewording ends it. */
-export const lineHash = (text: string) => createHash("sha1").update(text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()).digest("hex");
+/** Identity of an instruction line: the sha1 of its words (case, spacing, punctuation and bullets ignored), so a move keeps it and any rewording ends it. A `backticked` span is kept as written: `rm -rf /` is not `rm -rf`. */
+export const lineHash = (text: string) =>
+  createHash("sha1").update(text.split(/(`[^`]*`)/).map((p, i) => (i % 2 ? p : p.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim())).join("|")).digest("hex");
 
 /** Where a promoted rule's source line is now: a loaded instruction line with the same hash, or undefined when none says it any more. */
 export function sourceLine(root: string, r: Rule): Line | undefined {

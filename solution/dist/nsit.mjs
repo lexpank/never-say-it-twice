@@ -838,7 +838,8 @@ function findFiles(root) {
     for (const n of readdirSync2(join4(root, ".claude", "rules"))) if (n.endsWith(".md")) out.push(`.claude/rules/${n}`);
   } catch {
   }
-  return out.sort().slice(0, MAX_FILES);
+  const first = (f) => f === "CLAUDE.md" || f.startsWith(".claude/") ? 0 : 1;
+  return out.sort((a, b) => first(a) - first(b) || (a < b ? -1 : 1)).slice(0, MAX_FILES);
 }
 var clean = (s) => s.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/(\*\*|__)(.+?)\1/g, "$2").replace(/\s+/g, " ").trim();
 var nWords = (s) => s.split(/\s+/).filter(Boolean).length;
@@ -890,7 +891,7 @@ function loadedAtStart(root, file3) {
     return false;
   }
 }
-var lineHash = (text3) => createHash("sha1").update(text3.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()).digest("hex");
+var lineHash = (text3) => createHash("sha1").update(text3.split(/(`[^`]*`)/).map((p, i) => i % 2 ? p : p.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()).join("|")).digest("hex");
 function sourceLine(root, r) {
   return r.source ? loadedLines(root).find((l) => l.hash === r.source.hash) : void 0;
 }
@@ -3874,12 +3875,13 @@ var remember = {
     const textIn = str(args.text, "text", true);
     const why = str(args.why, "why");
     const who = args.source === "claude" || args.source === "failure" ? args.source : "user";
-    const kind = KINDS.includes(args.kind) ? args.kind : who === "failure" ? "lesson" : "decision";
+    let kind = KINDS.includes(args.kind) ? args.kind : who === "failure" ? "lesson" : "decision";
     const failureCommand = str(args.failure_command, "failure_command");
     const paths = cleanPaths(strList(args.paths, "paths"), root);
     const tools = strList(args.tools, "tools");
     const commands = checkRegexes(strList(args.commands, "commands"));
     const scope = { ...paths ? { paths } : {}, ...tools ? { tools } : {}, ...commands ? { commands } : {} };
+    if (!KINDS.includes(args.kind) && kind === "decision" && matchOf({ kind: "constraint", text: textIn, scope })) kind = "constraint";
     const givenTopics = strList(args.topics, "topics")?.map((t) => t.toLowerCase());
     const topics = givenTopics ?? deriveTopics(textIn, paths);
     if (topics.length) scope.topics = topics;

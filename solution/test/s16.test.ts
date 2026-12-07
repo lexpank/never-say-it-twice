@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { lineHash } from "../src/curate/claudemd.ts";
+import { findFiles, lineHash } from "../src/curate/claudemd.ts";
 import { mdRules } from "../src/enforce/mdrules.ts";
 import { join } from "node:path";
 import { hits, matchOf } from "../src/enforce/match.ts";
@@ -230,4 +230,34 @@ test("S16.1 Q5 a CLAUDE.md line in a file whose name holds a secret makes no rul
   for (let i = 0; i < 3; i++) (s.turn(), s.cmd("npm install x"));
   assert.equal(mdRules(s.root, []).length, 0);
   assert.equal(existsSync(join(s.root, ".claude", "memory", "rules.json")), false); // nothing escalated, nothing stored
+});
+
+test("S16.1 P1 remember without a kind: a clear negative text is a constraint, a plain one stays a decision", () => {
+  const root = tempProject();
+  call("remember", { text: "Never ever edit docs/generated/" }, root);
+  call("remember", { text: "We chose Postgres for storage" }, root);
+  const [a, b] = load(root).rules;
+  assert.equal(a!.kind, "constraint");
+  assert.deepEqual(a!.enforce?.match?.paths, ["docs/generated", "docs/generated/**"]);
+  assert.equal(b!.kind, "decision");
+});
+
+test("S16.1 P2 the root CLAUDE.md is scanned first, whatever else the repo holds", () => {
+  const root = tempProject();
+  for (let i = 0; i < 60; i++) {
+    mkdirSync(join(root, `a${String(i).padStart(2, "0")}`), { recursive: true });
+    writeFileSync(join(root, `a${String(i).padStart(2, "0")}`, "CLAUDE.md"), "- x y z\n");
+  }
+  writeFileSync(join(root, "CLAUDE.md"), "- Use pnpm, not npm.\n");
+  mkdirSync(join(root, ".claude", "rules"), { recursive: true });
+  writeFileSync(join(root, ".claude", "rules", "z.md"), "- Be kind.\n");
+  const files = findFiles(root);
+  assert.equal(files.length, 40);
+  assert.deepEqual(files.slice(0, 2).sort(), [".claude/rules/z.md", "CLAUDE.md"]);
+});
+
+test("S16.1 P5 a backticked form is part of the line's identity", () => {
+  assert.notEqual(lineHash("Never run `rm -rf /`"), lineHash("Never run `rm -rf`"));
+  assert.equal(lineHash("Never run `rm -rf /`!"), lineHash("never  run `rm -rf /`"));
+  assert.equal(lineHash("Use pnpm, not npm."), lineHash("use pnpm not npm"));
 });
