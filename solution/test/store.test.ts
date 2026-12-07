@@ -231,8 +231,10 @@ test("audit() does not create .claude/memory in an untouched project", () => {
   assert.equal(existsSync(join(root, ".claude")), false);
 });
 
-test("only store/persist.ts writes plugin files: no other module imports atomicWrite or appendFileSync", () => {
+test("only store/persist.ts writes plugin files: no other module writes files (except the lock file and the constant .gitignore)", () => {
   const walk = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]));
-  const bad = walk(join(import.meta.dirname, "../src")).filter((f) => !f.endsWith("store/persist.ts") && /\b(?:atomicWrite|appendFileSync)\b/.test(readFileSync(f, "utf8")));
-  assert.deepEqual(bad, []);
+  const bad = walk(join(import.meta.dirname, "../src")).filter((f) => !/store\/(?:persist|lock)\.ts$/.test(f) && /\b(?:atomicWrite|appendFileSync|writeFileSync|writeSync)\b/.test(readFileSync(f, "utf8")));
+  // the one allowed exception: ensureMemoryDir writes the constant .gitignore
+  assert.deepEqual(bad.map((f) => f.slice(-14)), ["store/store.ts"]);
+  assert.deepEqual(readFileSync(bad[0]!, "utf8").match(/\b(?:writeFileSync|writeSync|appendFileSync)\(.*/g), ["writeFileSync(paths.gitignore, MEMORY_GITIGNORE);"]);
 });

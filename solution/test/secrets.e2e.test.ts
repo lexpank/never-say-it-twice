@@ -72,3 +72,24 @@ test("no planted secret survives in .claude/, the plugin data folder, or any out
   // the one hand-written rule that does not mention a value is still there
   assert.match(readFileSync(file, "utf8"), /Prefer small commits/);
 });
+
+test("output teeth: a hand-edited valid rule holding a planted value is never printed", async () => {
+  const p = tempProject();
+  const v = "hE4ndEd7";
+  writeFileSync(join(p, ".env"), `STAGING_PIN=${v}\n`);
+  mkdirSync(join(p, ".claude/memory"), { recursive: true });
+  const rule = { id: "r_hand2222", text: `Never run npm publish from here, the login pin is ${v}`, why: `pin ${v}`, who: "user", when: "2026-01-01T00:00:00.000Z", kind: "constraint", scope: { commands: ["npm\\s+publish"] }, enforce: { mode: "block", match: { commands: ["npm\\s+publish"] } }, status: "active" };
+  writeFileSync(join(p, ".claude/memory/rules.json"), JSON.stringify({ version: 1, rules: [rule] }));
+  const out: string[] = [];
+  const env = { CLAUDE_PLUGIN_DATA: tmpDir("nsit-data-") };
+  const hook = (event: string, payload: Record<string, unknown>) => out.push(runHook(event, { session_id: "s2", cwd: p, ...payload }, p, env).stdout);
+  hook("session-start", { hook_event_name: "SessionStart", source: "startup" });
+  hook("pre-tool-use", { tool_name: "Bash", tool_input: { command: "npm publish" } });
+  const c = mcpClient(p, env);
+  await c.request("initialize", { protocolVersion: "2025-06-18", capabilities: {} });
+  out.push(JSON.stringify(await c.request("tools/call", { name: "list_rules", arguments: {} })));
+  await c.close();
+  const all = out.join("\n");
+  assert.ok(all.includes("npm publish") && all.includes("[secret removed]"), "the rule was shown, redacted");
+  assert.ok(!all.includes(v), "planted value printed");
+});
