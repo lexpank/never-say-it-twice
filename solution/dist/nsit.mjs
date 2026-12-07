@@ -2370,6 +2370,26 @@ var tool = (name) => `${TOOL_PREFIX}${name}`;
 var isOwnTool = (name) => typeof name === "string" && name.startsWith(TOOL_PREFIX);
 var NEEDS_APPROVAL = /* @__PURE__ */ new Set(["allow_once", "forget", "update_rule"]);
 
+// src/hooks/ctx.ts
+var MAX_RULE_TEXT = 2 * 1024;
+var MAX_PATTERNS = 32;
+var MAX_RULES = 500;
+var tooBig = (r) => r.text.length > MAX_RULE_TEXT || (r.scope.commands?.length ?? 0) > MAX_PATTERNS || (r.enforce?.match?.commands?.length ?? 0) > MAX_PATTERNS;
+var clip2 = (r) => ({
+  ...r,
+  text: r.text.slice(0, MAX_RULE_TEXT),
+  scope: r.scope.commands ? { ...r.scope, commands: r.scope.commands.slice(0, MAX_PATTERNS) } : r.scope,
+  ...r.enforce?.match?.commands ? { enforce: { ...r.enforce, match: { ...r.enforce.match, commands: r.enforce.match.commands.slice(0, MAX_PATTERNS) } } } : {}
+});
+var bounded = (rules) => {
+  const kept = rules.length > MAX_RULES ? [...rules].sort((a, b) => a.when < b.when ? 1 : a.when > b.when ? -1 : 0).slice(0, MAX_RULES) : rules;
+  return kept.some(tooBig) ? kept.map((r) => tooBig(r) ? clip2(r) : r) : kept;
+};
+function loadRules(root) {
+  const store = load(root);
+  return { store, all: store.readOnly ? [] : bounded([...store.rules, ...mdRules(root, store.rules)]) };
+}
+
 // src/enforce/saves.ts
 var esc2 = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function usesRecommended(r, a) {
@@ -2814,6 +2834,8 @@ var sessionStart = (payload, root) => {
   const more = live2.filter((r) => isBriefed(r) && !dup.has(r.id)).length - wide.length;
   if (more > 0) lines.push(`${more} more rule${more === 1 ? "" : "s"} like these: see list_rules.`);
   if (scoped > 0) lines.push(`${scoped} more rule${scoped === 1 ? " applies" : "s apply"} to specific folders; ${scoped === 1 ? "it" : "they"} will be shown when those files are touched.`);
+  const total = store.rules.length + mdRules(root, store.rules).length;
+  if (total > MAX_RULES) lines.push(`${total - MAX_RULES} rule${total - MAX_RULES === 1 ? " is" : "s are"} over the ${MAX_RULES} checked on each tool call (newest first), so the oldest are neither enforced nor recalled: retire the ones no longer needed (${tool("forget")}).`);
   const out = finish(lines);
   markShown(root, payload, wide.map((r) => r.id), "talk");
   return out;
@@ -3526,26 +3548,6 @@ var userPromptSubmit = (payload, root) => {
   markShown(root, payload, shown, "talk");
   return out;
 };
-
-// src/hooks/ctx.ts
-var MAX_RULE_TEXT = 2 * 1024;
-var MAX_PATTERNS = 32;
-var MAX_RULES = 500;
-var tooBig = (r) => r.text.length > MAX_RULE_TEXT || (r.scope.commands?.length ?? 0) > MAX_PATTERNS || (r.enforce?.match?.commands?.length ?? 0) > MAX_PATTERNS;
-var clip2 = (r) => ({
-  ...r,
-  text: r.text.slice(0, MAX_RULE_TEXT),
-  scope: r.scope.commands ? { ...r.scope, commands: r.scope.commands.slice(0, MAX_PATTERNS) } : r.scope,
-  ...r.enforce?.match?.commands ? { enforce: { ...r.enforce, match: { ...r.enforce.match, commands: r.enforce.match.commands.slice(0, MAX_PATTERNS) } } } : {}
-});
-var bounded = (rules) => {
-  const kept = rules.length > MAX_RULES ? [...rules].sort((a, b) => a.when < b.when ? 1 : a.when > b.when ? -1 : 0).slice(0, MAX_RULES) : rules;
-  return kept.some(tooBig) ? kept.map((r) => tooBig(r) ? clip2(r) : r) : kept;
-};
-function loadRules(root) {
-  const store = load(root);
-  return { store, all: store.readOnly ? [] : bounded([...store.rules, ...mdRules(root, store.rules)]) };
-}
 
 // src/hooks/pre-tool.ts
 import { join as join14, resolve as resolve2, sep as sep2 } from "node:path";

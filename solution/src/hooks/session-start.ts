@@ -12,6 +12,7 @@ import { cleanupSessions, updateSession } from "../state/session.ts";
 import { readable } from "../recall/format.ts";
 import { markShown, ruleBlock } from "./recall.ts";
 import { tool } from "./names.ts";
+import { MAX_RULES } from "./ctx.ts";
 import { hint, inClaudeMd, prune } from "../curate/report.ts";
 import { decayProbation, PROBATION_DAYS, sinceLast } from "../enforce/saves.ts";
 import { report, staleBlock, sweep, type Change } from "../lifecycle/sweep.ts";
@@ -126,6 +127,8 @@ export const sessionStart: Handler = (payload, root) => {
   const more = live.filter((r) => isBriefed(r) && !dup.has(r.id)).length - wide.length;
   if (more > 0) lines.push(`${more} more rule${more === 1 ? "" : "s"} like these: see list_rules.`);
   if (scoped > 0) lines.push(`${scoped} more rule${scoped === 1 ? " applies" : "s apply"} to specific folders; ${scoped === 1 ? "it" : "they"} will be shown when those files are touched.`);
+  const total = store.rules.length + mdRules(root, store.rules).length;
+  if (total > MAX_RULES) lines.push(`${total - MAX_RULES} rule${total - MAX_RULES === 1 ? " is" : "s are"} over the ${MAX_RULES} checked on each tool call (newest first), so the oldest are neither enforced nor recalled: retire the ones no longer needed (${tool("forget")}).`);
   const out = finish(lines);
   markShown(root, payload, wide.map((r) => r.id), "talk");
   return out;

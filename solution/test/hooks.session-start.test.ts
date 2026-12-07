@@ -58,3 +58,10 @@ test("a handler that throws produces no output", async () => {
   });
   assert.equal(out, "");
 });
+
+test("S20.1: more rules than the 500 checked per tool call: the briefing says how many are left out", () => {
+  const p = tempProject();
+  mutate(p, (rules) => ({ rules: [...rules, ...Array.from({ length: 503 }, (_, i) => rule({ id: `r_n${i}`, text: `Rule number ${i} keeps thing${i} apart`, scope: { paths: [`dir${i}/**`] } }))], value: null }));
+  const c = runHook("session-start", payload(p), p).json.hookSpecificOutput.additionalContext as string;
+  assert.match(c, /3 rules are over the 500 checked on each tool call/);
+});
