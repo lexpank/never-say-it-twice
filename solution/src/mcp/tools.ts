@@ -451,14 +451,16 @@ const updateRule: Tool = {
     const cur = load(root).rules.find((x) => x.id === id);
     const ue = cur?.expires?.type === "until-merged" ? cur.expires : undefined;
     let confirmed = "";
-    if (args.merged === true || (args.expires === null && ue)) {
+    if (args.merged === true && Object.keys(args).some((k) => k !== "id" && k !== "merged" && args[k] !== undefined)) return text("merged: true takes no other change: confirm the merge first, then call update_rule again for anything else.", true);
+    if (args.merged === true || ((args.expires === null || (args.expires as { type?: unknown } | undefined)?.type === "manual") && ue)) {
       const m = ue ? mergeState(root, ue) : undefined;
       const ambiguous = m?.state === "lost" || m?.state === "unresolved";
       if (args.merged === true) {
         if (!cur) return text(`No rule with id ${id}.`, true);
         if (!ue || cur.status !== "active") return text(`Rule ${id} is not an active until-merged rule: nothing to confirm.`, true);
         if (!ambiguous)
-          return text(m!.state === "merged" ? `Git shows ${ue.branch} already merged into ${m!.def}: the rule ends by itself.` : m!.state === undefined ? `Git can't tell about ${ue.branch} right now: try again.` : `Git shows ${ue.branch} still open: nothing to confirm.`, true);
+          return text(m!.state === "merged" ? `Git shows ${ue.branch} already merged into ${m!.def}: the rule ends by itself.` 
+          : m!.state === undefined ? `Git can't tell about ${ue.branch} right now: try again.` : m!.state === "waiting" ? `Git has not seen ${ue.branch} yet: nothing to confirm.` : `Git shows ${ue.branch} still open: nothing to confirm.`, true);
         confirmed = ue.branch;
       } else if (ambiguous) return text(`Not changed: ${ue!.branch} is gone and git can't show it merged. Use merged: true if it was merged, or keep the rule.`, true);
     }
@@ -472,6 +474,7 @@ const updateRule: Tool = {
         return text("Nothing was changed: the new text looked like a secret, so the rule is kept as it was. Store where the secret lives instead.", true);
     }
     let blocked = false;
+    let raced = false;
     let ended = "";
     let cleared = status === "active" || status === "retired";
     const res = mutate(root, (rules) => {
@@ -487,6 +490,8 @@ const updateRule: Tool = {
         ended = r.ended?.why ?? "its condition was met"; // it would be ended again by the next sweep
         return { rules, value: r.id };
       }
+      // edited since the check above: change nothing (the edits below would be saved even with a "no change" value)
+      if (confirmed && (r.expires?.type !== "until-merged" || r.expires.branch !== confirmed || r.status !== "active")) return (raced = true), { rules, value: r.id };
       const prevAnchors = r.anchors;
       if (args.confirm === true || status === "active") delete r.probation;
       if (backedBy) r.backedBy = backedBy;
@@ -524,7 +529,6 @@ const updateRule: Tool = {
       // Nothing new that exists: a stale rule keeps what it was waiting for, so the next sweep does not clear it by accident.
       if (wasStale && !r.anchors && prevAnchors && status !== "active" && !clear(args.anchors) && !clear(args.paths)) r.anchors = prevAnchors;
       if (confirmed) {
-        if (r.expires?.type !== "until-merged" || r.expires.branch !== confirmed || r.status !== "active") return { rules, value: null }; // edited meanwhile
         r.status = "expired";
         r.ended = { at: new Date().toISOString(), why: `user confirmed ${confirmed} was merged (git could not tell)` };
         cleared = true;
@@ -541,6 +545,7 @@ const updateRule: Tool = {
       }
       return { rules, value: r.id };
     });
+    if (raced) return text(`Rule ${id} was changed meanwhile: nothing was confirmed. Check it and ask again.`, true);
     if (!res.value) return text(`No rule with id ${id}.`, true);
     if (ended) return text(`Rule ${id} ended (${ended}); it would end again. To bring it back give a new expires (or expires null for none) with status active, or forget it.`, true);
     if (blocked) return text(`Rule ${id} was replaced by another; update that one.`, true);

@@ -1,0 +1,40 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { TOOLS, runTool } from "../src/mcp/tools.ts";
+import { sweep } from "../src/lifecycle/sweep.ts";
+import { load, mutate } from "../src/store/store.ts";
+import { readLife } from "../src/store/lifestate.ts";
+import { rule } from "./helpers/project.ts";
+import { branchWithCommit, git, tempRepo, write } from "./helpers/repo.ts";
+
+const put = (root: string, ...rs: ReturnType<typeof rule>[]) => mutate(root, (rules) => ({ rules: [...rules, ...rs], value: null }));
+const get = (root: string, id: string) => load(root).rules.find((r) => r.id === id)!;
+const gone = (id: string, path: string) => rule({ id, expires: { type: "until-file-gone", path } });
+const call = (d: string, args: Record<string, unknown>) => runTool(TOOLS.find((t) => t.name === "update_rule")!, args, d).content[0]!.text;
+
+/** A frozen branch rule whose branch was seen and then deleted unmerged: an ambiguous merge. */
+function lostRule(): string {
+  const d = tempRepo();
+  put(d, rule({ id: "r_m", text: "Do not touch checkout/ until feature/x is merged", expires: { type: "until-merged", branch: "feature/x", base: git(d, "rev-parse", "main") } }));
+  branchWithCommit(d, "feature/x");
+  sweep(d);
+  git(d, "branch", "-D", "feature/x");
+  return d;
+}
+
+test("X1: merged: true takes no other change; expires manual is refused like null; nothing is written", () => {
+  for (const extra of [{ expires: null }, { expires: { type: "manual" } }, { expires: { type: "date", at: "2099-01-01" } }, { text: "Never touch checkout/ ever" }, { status: "retired" }]) {
+    const d = lostRule();
+    const before = JSON.stringify(get(d, "r_m"));
+    assert.match(call(d, { id: "r_m", merged: true, ...extra }), /takes no other change/);
+    assert.equal(JSON.stringify(get(d, "r_m")), before);
+  }
+  const d = lostRule();
+  const before = JSON.stringify(get(d, "r_m"));
+  assert.match(call(d, { id: "r_m", expires: { type: "manual" } }), /Not changed/);
+  assert.equal(JSON.stringify(get(d, "r_m")), before);
+  call(d, { id: "r_m", merged: true });
+  assert.equal(get(d, "r_m").status, "expired");
+});

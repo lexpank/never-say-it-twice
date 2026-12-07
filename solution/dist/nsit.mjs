@@ -4178,14 +4178,15 @@ var updateRule = {
     const cur = load(root).rules.find((x) => x.id === id);
     const ue = cur?.expires?.type === "until-merged" ? cur.expires : void 0;
     let confirmed = "";
-    if (args.merged === true || args.expires === null && ue) {
+    if (args.merged === true && Object.keys(args).some((k) => k !== "id" && k !== "merged" && args[k] !== void 0)) return text2("merged: true takes no other change: confirm the merge first, then call update_rule again for anything else.", true);
+    if (args.merged === true || (args.expires === null || args.expires?.type === "manual") && ue) {
       const m2 = ue ? mergeState(root, ue) : void 0;
       const ambiguous = m2?.state === "lost" || m2?.state === "unresolved";
       if (args.merged === true) {
         if (!cur) return text2(`No rule with id ${id}.`, true);
         if (!ue || cur.status !== "active") return text2(`Rule ${id} is not an active until-merged rule: nothing to confirm.`, true);
         if (!ambiguous)
-          return text2(m2.state === "merged" ? `Git shows ${ue.branch} already merged into ${m2.def}: the rule ends by itself.` : m2.state === void 0 ? `Git can't tell about ${ue.branch} right now: try again.` : `Git shows ${ue.branch} still open: nothing to confirm.`, true);
+          return text2(m2.state === "merged" ? `Git shows ${ue.branch} already merged into ${m2.def}: the rule ends by itself.` : m2.state === void 0 ? `Git can't tell about ${ue.branch} right now: try again.` : m2.state === "waiting" ? `Git has not seen ${ue.branch} yet: nothing to confirm.` : `Git shows ${ue.branch} still open: nothing to confirm.`, true);
         confirmed = ue.branch;
       } else if (ambiguous) return text2(`Not changed: ${ue.branch} is gone and git can't show it merged. Use merged: true if it was merged, or keep the rule.`, true);
     }
@@ -4197,6 +4198,7 @@ var updateRule = {
         return text2("Nothing was changed: the new text looked like a secret, so the rule is kept as it was. Store where the secret lives instead.", true);
     }
     let blocked = false;
+    let raced = false;
     let ended = "";
     let cleared = status === "active" || status === "retired";
     const res = mutate(root, (rules) => {
@@ -4212,6 +4214,7 @@ var updateRule = {
         ended = r.ended?.why ?? "its condition was met";
         return { rules, value: r.id };
       }
+      if (confirmed && (r.expires?.type !== "until-merged" || r.expires.branch !== confirmed || r.status !== "active")) return raced = true, { rules, value: r.id };
       const prevAnchors = r.anchors;
       if (args.confirm === true || status === "active") delete r.probation;
       if (backedBy) r.backedBy = backedBy;
@@ -4247,7 +4250,6 @@ var updateRule = {
       if (r.anchors && !r.anchors.length) delete r.anchors;
       if (wasStale && !r.anchors && prevAnchors && status !== "active" && !clear(args.anchors) && !clear(args.paths)) r.anchors = prevAnchors;
       if (confirmed) {
-        if (r.expires?.type !== "until-merged" || r.expires.branch !== confirmed || r.status !== "active") return { rules, value: null };
         r.status = "expired";
         r.ended = { at: (/* @__PURE__ */ new Date()).toISOString(), why: `user confirmed ${confirmed} was merged (git could not tell)` };
         cleared = true;
@@ -4264,6 +4266,7 @@ var updateRule = {
       }
       return { rules, value: r.id };
     });
+    if (raced) return text2(`Rule ${id} was changed meanwhile: nothing was confirmed. Check it and ask again.`, true);
     if (!res.value) return text2(`No rule with id ${id}.`, true);
     if (ended) return text2(`Rule ${id} ended (${ended}); it would end again. To bring it back give a new expires (or expires null for none) with status active, or forget it.`, true);
     if (blocked) return text2(`Rule ${id} was replaced by another; update that one.`, true);
