@@ -96,6 +96,10 @@ function cleanAnchors(list: string[] | undefined, root: string): string[] | unde
     .filter((a) => scrub(a, ctx).text === a);
 }
 
+/** A value from .env in free text is refused, not half-kept. The variable name is safe to say; the value never is. */
+const knownRefusal = (name: string, tool: string) =>
+  `Not stored: that text contains a value from .env (${name}). Restate the rule naming the variable, e.g. 'use $${name}', and call ${tool} again. Nothing was changed.`;
+
 /** The flag this checkout's sweep set on a rule (state/lifecycle.json) is cleared: the rule applies again. */
 function unstale(root: string, id: string): void {
   const life = readLife(root);
@@ -295,6 +299,7 @@ const remember: Tool = {
       };
       return { rules: [...rules, rule], value: { id, updated: false, replaced, unknown } };
     });
+    if (res.known[res.value.id]) return text(knownRefusal(res.known[res.value.id]!, "remember"), true);
     if (res.rejected.includes(res.value.id))
       return text(
         "Not stored: it looked like a secret. Project memory never keeps secrets. Store where to find it instead, e.g. 'the API key is in .env as STRIPE_KEY'.",
@@ -501,6 +506,7 @@ const updateRule: Tool = {
     if (!res.value) return text(`No rule with id ${id}.`, true);
     if (ended) return text(`Rule ${id} ended (${ended}); it would end again. To bring it back give a new expires (or expires null for none) with status active, or forget it.`, true);
     if (blocked) return text(`Rule ${id} was replaced by another; update that one.`, true);
+    if (res.known[id]) return text(knownRefusal(res.known[id]!, "update_rule"), true);
     if (res.rejected.includes(id)) return text("Not stored: the new text looked like a secret, so the rule was removed. Store where the secret lives instead.", true);
     if (cleared) unstale(root, id);
     if (args.enforce !== undefined) resetViolations(root, id);

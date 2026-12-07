@@ -63,6 +63,8 @@ export type MutateResult<T> = {
   rules: Rule[];
   /** Rules dropped because they were mostly secret. */
   rejected: string[];
+  /** Rejected id -> the .env variable whose value the rule held. */
+  known: Record<string, string>;
   redactions: Redaction[];
 };
 
@@ -77,7 +79,7 @@ export function mutate<T>(root: string, fn: (rules: Rule[]) => { rules: Rule[]; 
     const current = readStore(paths);
     if (current.readOnly) throw new Error(`${current.readOnly}; left untouched`);
     const { rules: next, value } = fn(structuredClone(current.rules));
-    const { rules: clean, rejected, redactions } = persist(root, "rules", paths.rules, { rules: next, invalid: current.invalid.map((i) => i.record), version: STORE_VERSION, order: ordered, sort: sortRules });
+    const { rules: clean, rejected, known, redactions } = persist(root, "rules", paths.rules, { rules: next, before: current.rules, invalid: current.invalid.map((i) => i.record), version: STORE_VERSION, order: ordered, sort: sortRules });
     try {
       persist(root, "rulesmd", paths.rulesmd, clean); // the readable copy is best effort: rules.json is the record
     } catch {
@@ -95,7 +97,7 @@ export function mutate<T>(root: string, fn: (rules: Rule[]) => { rules: Rule[]; 
       ...(redactions.length ? { redactions: redactions.map((x) => x.kind) } : {}),
       ...(current.invalid.length ? { invalidKept: current.invalid.map((i) => i.problem) } : {}),
     });
-    return { value, rules: clean, rejected, redactions };
+    return { value, rules: clean, rejected, known, redactions };
   });
 }
 

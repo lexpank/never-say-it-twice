@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TOOLS, runTool } from "../src/mcp/tools.ts";
 import { load } from "../src/store/store.ts";
@@ -85,9 +85,33 @@ test("a secret is never stored; a mostly-secret rule is refused", () => {
   const env = shapelessSecret();
   writeFileSync(join(root, ".env"), `DB_PASS=${env}\n`);
   const partly = call("remember", { text: `Connect to staging with ${env} as the database password`, why: `see ${key}` }, root);
-  assert.match(partly.text, /was removed before saving/);
+  assert.equal(partly.isError, true);
+  assert.match(partly.text, /value from \.env \(DB_PASS\).*use \$DB_PASS/);
+  assert.ok(!partly.text.includes(env));
   const bytes = allBytes(join(root, ".claude"));
   assert.ok(!bytes.includes(key) && !bytes.includes(env));
+});
+
+test("a short value from a deep .env is refused in remember and update_rule; the old rule stays; invalid records are scrubbed whole", () => {
+  const root = tempProject();
+  mkdirSync(join(root, "apps/web/config"), { recursive: true });
+  writeFileSync(join(root, "apps/web/config/.env"), "SHORT=Zq9x\n");
+  const refused = call("remember", { text: "Connect to the staging db with password Zq9x from now on" }, root);
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /SHORT/);
+  assert.equal(load(root).rules.length, 0);
+  call("remember", { text: "Use pnpm for installs" }, root);
+  const id = load(root).rules[0]!.id;
+  assert.match(call("update_rule", { id, why: "because Zq9x said so" }, root).text, /value from \.env \(SHORT\)/);
+  assert.equal(load(root).rules[0]!.text, "Use pnpm for installs");
+  assert.equal(load(root).rules[0]!.why, undefined);
+  // a hand-edited invalid record: no field is exempt, not even id
+  const f = join(root, ".claude/memory/rules.json");
+  const file = JSON.parse(readFileSync(f, "utf8"));
+  file.rules.push({ id: "bad Zq9x id", when: "Zq9x", status: "zz", text: "" });
+  writeFileSync(f, JSON.stringify(file));
+  call("remember", { text: "Never edit generated files" }, root);
+  assert.ok(!allBytes(join(root, ".claude")).includes("Zq9x"));
 });
 
 test("forget by id, by query; several matches delete nothing", () => {

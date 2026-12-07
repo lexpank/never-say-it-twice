@@ -331,21 +331,26 @@ export function scrub(input: string, ctx: ScrubContext = { envValues: [] }): Scr
   return { text, redactions };
 }
 
-/** Fields that hold structure, not prose: never rewritten (a mangled id or date would corrupt the record). */
-const STRUCTURAL = new Set(["id", "when", "status", "kind", "who", "session", "type", "mode", "version", "supersededBy", "supersedes", "at"]);
+const ISO = (v: string) => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(v) && !Number.isNaN(Date.parse(v));
+const RULE_ID = (v: string) => /^r_[a-z2-9]{8}$/.test(v);
+const ENUM = (v: string) => /^(?:user|claude|failure|decision|constraint|lesson|preference|active|expired|stale|superseded|retired|date|until-merged|until-file-gone|manual|remind|block)$/.test(v);
+/** Fields that hold structure, not prose. A string there is left alone only when it has the field's exact shape: a mangled id or date would corrupt the record. */
+const STRUCTURAL: Record<string, (v: string) => boolean> = {
+  id: RULE_ID, supersededBy: RULE_ID, supersedes: RULE_ID, when: ISO, at: ISO, status: ENUM, kind: ENUM, who: ENUM, type: ENUM, mode: ENUM,
+};
 
-/** Scrub every string inside a JSON-like value, returning a new value. */
-export function scrubDeep<T>(value: T, ctx: ScrubContext, out: Redaction[] = [], key?: string): T {
+/** Scrub every string inside a JSON-like value, returning a new value. strict: no field is exempt (hand-edited records). */
+export function scrubDeep<T>(value: T, ctx: ScrubContext, out: Redaction[] = [], strict = false, key?: string): T {
   if (typeof value === "string") {
-    if (key && STRUCTURAL.has(key)) return value;
+    if (!strict && key && STRUCTURAL[key]?.(value)) return value;
     const r = scrub(value, ctx);
     out.push(...r.redactions);
     return r.text as T;
   }
-  if (Array.isArray(value)) return value.map((v) => scrubDeep(v, ctx, out, key)) as T;
+  if (Array.isArray(value)) return value.map((v) => scrubDeep(v, ctx, out, strict, key)) as T;
   if (value && typeof value === "object") {
     const res: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) res[k] = scrubDeep(v, ctx, out, k);
+    for (const [k, v] of Object.entries(value)) res[k] = scrubDeep(v, ctx, out, strict, k);
     return res as T;
   }
   return value;

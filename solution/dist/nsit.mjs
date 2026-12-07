@@ -333,6 +333,10 @@ var escapeRe = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function knownRe(v) {
   return v.length < 8 ? new RegExp(`(?<![A-Za-z0-9])${escapeRe(v)}(?![A-Za-z0-9])`, "g") : new RegExp(escapeRe(v), "g");
 }
+function containsKnown(text3, ctx) {
+  for (const v of ctx.envValues) if (knownRe(v).test(text3)) return ctx.envNames?.[v] ?? "an environment variable";
+  return void 0;
+}
 function scrub(input, ctx = { envValues: [] }) {
   const redactions = [];
   let text3 = input;
@@ -375,18 +379,32 @@ function scrub(input, ctx = { envValues: [] }) {
   }
   return { text: text3, redactions };
 }
-var STRUCTURAL = /* @__PURE__ */ new Set(["id", "when", "status", "kind", "who", "session", "type", "mode", "version", "supersededBy", "supersedes", "at"]);
-function scrubDeep(value, ctx, out = [], key) {
+var ISO = (v) => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(v) && !Number.isNaN(Date.parse(v));
+var RULE_ID = (v) => /^r_[a-z2-9]{8}$/.test(v);
+var ENUM = (v) => /^(?:user|claude|failure|decision|constraint|lesson|preference|active|expired|stale|superseded|retired|date|until-merged|until-file-gone|manual|remind|block)$/.test(v);
+var STRUCTURAL = {
+  id: RULE_ID,
+  supersededBy: RULE_ID,
+  supersedes: RULE_ID,
+  when: ISO,
+  at: ISO,
+  status: ENUM,
+  kind: ENUM,
+  who: ENUM,
+  type: ENUM,
+  mode: ENUM
+};
+function scrubDeep(value, ctx, out = [], strict = false, key) {
   if (typeof value === "string") {
-    if (key && STRUCTURAL.has(key)) return value;
+    if (!strict && key && STRUCTURAL[key]?.(value)) return value;
     const r = scrub(value, ctx);
     out.push(...r.redactions);
     return r.text;
   }
-  if (Array.isArray(value)) return value.map((v) => scrubDeep(v, ctx, out, key));
+  if (Array.isArray(value)) return value.map((v) => scrubDeep(v, ctx, out, strict, key));
   if (value && typeof value === "object") {
     const res = {};
-    for (const [k, v] of Object.entries(value)) res[k] = scrubDeep(v, ctx, out, k);
+    for (const [k, v] of Object.entries(value)) res[k] = scrubDeep(v, ctx, out, strict, k);
     return res;
   }
   return value;
@@ -408,15 +426,35 @@ function atomicWrite(path, body) {
   }
   renameSync(tmp, path);
 }
+var freeText = (r) => [
+  r.text,
+  r.why ?? "",
+  ...Object.values(r.scope).flat(),
+  ...r.anchors ?? [],
+  r.backedBy ?? "",
+  r.ended?.why ?? "",
+  ...r.expires && "branch" in r.expires ? [r.expires.branch] : [],
+  ...r.expires && "path" in r.expires ? [r.expires.path] : [],
+  ...Object.values(r.enforce?.match ?? {}).flat()
+].filter((x) => typeof x === "string");
 var same = (file3, text3) => existsSync(file3) && readFileSync2(file3, "utf8") === text3;
 function persist(root, type, file3, value) {
   const ctx = contextFor(root);
   const redactions = [];
-  const done = { rules: [], rejected: [], redactions };
+  const done = { rules: [], rejected: [], known: {}, redactions };
   switch (type) {
     case "rules": {
       const v = value;
+      const was = new Map(v.before.map((r) => [r.id, JSON.stringify(r)]));
       for (const r of v.rules) {
+        const name = was.get(r.id) === JSON.stringify(r) ? void 0 : containsKnown(freeText(r).join("\n"), ctx);
+        if (name) {
+          done.rejected.push(r.id);
+          done.known[r.id] = name;
+          const old = v.before.find((b) => b.id === r.id);
+          if (old) done.rules.push(scrubDeep(old, ctx));
+          continue;
+        }
         const scrubbed = scrubDeep(r, ctx, redactions);
         if (scrubbed.text !== r.text && mostlySecret(scrubbed.text)) {
           done.rejected.push(r.id);
@@ -426,7 +464,7 @@ function persist(root, type, file3, value) {
         if (problem) throw new Error(`refusing to write an invalid rule (${problem})`);
         done.rules.push(scrubbed);
       }
-      const out = { version: v.version, rules: [...v.sort(done.rules).map(v.order), ...v.invalid.map((i) => scrubDeep(i, ctx))] };
+      const out = { version: v.version, rules: [...v.sort(done.rules).map(v.order), ...v.invalid.map((i) => scrubDeep(i, ctx, redactions, true))] };
       atomicWrite(file3, JSON.stringify(out, null, 2) + "\n");
       break;
     }
@@ -645,7 +683,7 @@ function mutate(root, fn) {
     const current = readStore(paths);
     if (current.readOnly) throw new Error(`${current.readOnly}; left untouched`);
     const { rules: next, value } = fn(structuredClone(current.rules));
-    const { rules: clean2, rejected, redactions } = persist(root, "rules", paths.rules, { rules: next, invalid: current.invalid.map((i) => i.record), version: STORE_VERSION, order: ordered, sort: sortRules });
+    const { rules: clean2, rejected, known, redactions } = persist(root, "rules", paths.rules, { rules: next, before: current.rules, invalid: current.invalid.map((i) => i.record), version: STORE_VERSION, order: ordered, sort: sortRules });
     try {
       persist(root, "rulesmd", paths.rulesmd, clean2);
     } catch {
@@ -661,7 +699,7 @@ function mutate(root, fn) {
       ...redactions.length ? { redactions: redactions.map((x) => x.kind) } : {},
       ...current.invalid.length ? { invalidKept: current.invalid.map((i) => i.problem) } : {}
     });
-    return { value, rules: clean2, rejected, redactions };
+    return { value, rules: clean2, rejected, known, redactions };
   });
 }
 var ORDER = ["id", "text", "why", "who", "when", "kind", "scope", "expires", "anchors", "enforce", "status", "ended", "supersedes", "supersededBy", "probation", "backedBy", "session"];
@@ -3477,6 +3515,7 @@ function cleanAnchors(list, root) {
     return [cleanPaths([file3], root)[0].replace(/\/+$/, ""), ...frag].join("#");
   }).filter((a) => scrub(a, ctx).text === a);
 }
+var knownRefusal = (name, tool2) => `Not stored: that text contains a value from .env (${name}). Restate the rule naming the variable, e.g. 'use $${name}', and call ${tool2} again. Nothing was changed.`;
 function unstale(root, id) {
   const life = readLife(root);
   if (!life.stale[id]) return;
@@ -3654,6 +3693,7 @@ var remember = {
       };
       return { rules: [...rules, rule], value: { id, updated: false, replaced, unknown } };
     });
+    if (res.known[res.value.id]) return text2(knownRefusal(res.known[res.value.id], "remember"), true);
     if (res.rejected.includes(res.value.id))
       return text2(
         "Not stored: it looked like a secret. Project memory never keeps secrets. Store where to find it instead, e.g. 'the API key is in .env as STRIPE_KEY'.",
@@ -3847,6 +3887,7 @@ var updateRule = {
     if (!res.value) return text2(`No rule with id ${id}.`, true);
     if (ended) return text2(`Rule ${id} ended (${ended}); it would end again. To bring it back give a new expires (or expires null for none) with status active, or forget it.`, true);
     if (blocked) return text2(`Rule ${id} was replaced by another; update that one.`, true);
+    if (res.known[id]) return text2(knownRefusal(res.known[id], "update_rule"), true);
     if (res.rejected.includes(id)) return text2("Not stored: the new text looked like a secret, so the rule was removed. Store where the secret lives instead.", true);
     if (cleared) unstale(root, id);
     if (args.enforce !== void 0) resetViolations(root, id);
