@@ -108,7 +108,7 @@ Evidence that a rule works is kept in separate counters, never one "saves" numbe
 - **reminded**: the rule was shown and Claude then used the recommended program, or left a folder alone after reading it. Not proof (Claude may have done it anyway): no 🛡 line, and it never confirms a learned rule;
 - **denied**: a block happened;
 - **alternative**: after a deny (or after a learned lesson's command failed) Claude did the same kind of task another way. Verified: same session, same agent, within 5 tool calls, same tool family and the same intent (`install`, `test`, `build`, `push`...; for edits the same file), and the new call does not hit the rule. It is linked to the deny or failure it answers; an unrelated successful call is nothing;
-- **confirmed**: you confirmed the rule, with `update_rule confirm` (asks you first) or by answering a reminder that was just shown with a short "yes, always do that" (it must be the only rule shown or the one your words refer to; hedges, "go ahead" and ambiguous replies count for nothing).
+- **confirmed**: you confirmed the rule, with `update_rule confirm` (asks you first) or by answering a reminder that was just shown with one of a few whole replies that only point back at it ("yes, always do that", "yes, keep that", "yes, like that from now on"; any other word, such as "yes, always use npm", or a question, "go ahead" or a hedge counts for nothing). It must be the only rule shown: with several shown a reply cannot say which one, so none is confirmed (use `update_rule confirm`).
 
 Only alternative and confirmed count as "rule kept": `🛡 rule kept: use pnpm, not npm (took the allowed way after a block or failure)` the first time per rule per session, and `🛡 last session: 3 rules kept, 1 break` when a session starts.
 

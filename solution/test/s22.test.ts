@@ -100,11 +100,16 @@ test("S22 T2 user confirmation lifts probation: update_rule confirm, or a reply 
   s.run("session-start", { source: "clear" });
   s.turn();
   s.cmd("yarn --version && npm --version");
-  s.turn("yes, always: no yarn");
+  s.turn("yes, always: no yarn"); // content words: not a closed-set reply, so not a confirmation
+  assert.equal(readStats(s.root).r_b?.confirmed, undefined);
+  s.run("session-start", { source: "clear" });
+  s.turn();
+  s.cmd("yarn --version");
+  s.turn("Yes, keep that.");
   assert.equal(readStats(s.root).r_b!.confirmed, 1);
   // a go-ahead is no confirmation, and neither is a hedge
   add(s.root, rule({ id: "r_c", text: "Never run bun", who: "claude", probation: true, scope: { commands: ["\\bbun\\b"] } }));
-  for (const p of ["yes, go ahead", "yes, always, but not for this one", "no, always use bun"]) (s.run("session-start", { source: "clear" }), s.turn(), s.cmd("bun --version"), s.turn(p));
+  for (const p of ["yes, go ahead", "yes, always, but not for this one", "no, always use bun", "yes", "yes, always use npm", "yes, from now on just run bun"]) (s.run("session-start", { source: "clear" }), s.turn(), s.cmd("bun --version"), s.turn(p));
   assert.equal(load(s.root).rules.find((r) => r.id === "r_c")!.probation, true);
   // update_rule confirm
   call("update_rule", { id: "r_c", confirm: true }, s.root);
@@ -331,4 +336,12 @@ test("S22.1 L5 the task key of an unknown program or word is a hash, not the raw
   const sessions = join(s.data, "sessions");
   const all = readdirSync(sessions).map((f) => readFileSync(join(sessions, f), "utf8")).join("");
   assert.doesNotMatch(all, /"key":"bash:(mysecrettool|zq9xt2)/);
+});
+
+test("S22.1 M1 only a closed set of whole replies confirms the rule that was just shown", async () => {
+  const { confirmedRule } = await import("../src/hooks/prompt.ts");
+  const r = [rule({ id: "r_a", text: "Use pnpm, not npm", who: "claude", probation: true })];
+  for (const p of ["yes, always do that", "Yes, keep that.", "yes, like that from now on", "yeah, do it every time!", "yes, always"]) assert.ok(confirmedRule(p, r), p);
+  for (const p of ["yes, always use npm", "yes, from now on use yarn instead", "yes always ask me first", "yes", "yes, go ahead", "yes, always, but not for this one", "no, always do that", "yes, always do that?"]) assert.equal(confirmedRule(p, r), undefined, p);
+  assert.equal(confirmedRule("yes, always do that", [...r, rule({ id: "r_b", text: "Never run yarn" })]), undefined, "two shown: the reply cannot say which");
 });

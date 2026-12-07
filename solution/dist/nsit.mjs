@@ -3734,14 +3734,10 @@ function asked(prompt, rules) {
     }) || !!m2.paths?.some((g) => prefix(g) && prompt.includes(prefix(g)));
   }).map((r) => r.id);
 }
-var KEEP_RULE = /^\s*(yes|yep|yeah|right|correct|exactly)\b.*\b(always|keep (that|it|this)|from now on|every time)\b/i;
-var HEDGE = /\b(not|never|but|except|unless|don'?t|only|if)\b|n't\b|\?/i;
+var KEEP_REPLY = /^(?:yes|yep|yeah|yup|right|correct|exactly)(?: (?:always do (?:that|it)|always keep (?:that|it|this)|keep (?:that|it|this)|do (?:that|it) (?:always|every time|from now on)|like that(?: from now on)?|always|from now on|every time))+$/;
 function confirmedRule(prompt, shown) {
-  if (prompt.length >= 80 || !KEEP_RULE.test(prompt) || HEDGE.test(prompt) || !shown.length) return;
-  if (shown.length === 1) return shown[0];
-  const w = words(prompt);
-  const named = shown.filter((r) => [...words(r.text)].some((x) => w.has(x)));
-  return named.length === 1 ? named[0] : void 0;
+  const reply = prompt.toLowerCase().replace(/['’]/g, " ").replace(/[^a-z ]+/g, " ").replace(/\s+/g, " ").trim();
+  return shown.length === 1 && prompt.length < 60 && !prompt.includes("?") && KEEP_REPLY.test(reply) ? shown[0] : void 0;
 }
 var AFFIRM = /^\s*(yes|yep|yeah|y|ok(ay)?|sure|go ahead|do it|proceed|fine|please do|confirmed?)\b/i;
 function askedQuestion(file3, prompt) {

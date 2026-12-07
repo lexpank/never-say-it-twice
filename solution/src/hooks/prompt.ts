@@ -37,17 +37,14 @@ export function asked(prompt: string, rules: Rule[]): string[] {
     .map((r) => r.id);
 }
 
-// A reply that keeps the rule itself ("yes, always do that"), not one that allows the action ("yes, go ahead"). Small and conservative: it needs both parts and no hedge.
-const KEEP_RULE = /^\s*(yes|yep|yeah|right|correct|exactly)\b.*\b(always|keep (that|it|this)|from now on|every time)\b/i;
-const HEDGE = /\b(not|never|but|except|unless|don'?t|only|if)\b|n't\b|\?/i;
+// A reply that keeps the rule itself ("yes, always do that"), not one that allows the action ("yes, go ahead"): a closed set of whole replies that only point back at the reminder.
+// Any other word ("yes, always use npm") is a statement of its own, not a confirmation.
+const KEEP_REPLY = /^(?:yes|yep|yeah|yup|right|correct|exactly)(?: (?:always do (?:that|it)|always keep (?:that|it|this)|keep (?:that|it|this)|do (?:that|it) (?:always|every time|from now on)|like that(?: from now on)?|always|from now on|every time))+$/;
 
-/** The one rule the user's reply confirms: shown by the last turn's tool calls, and the only one the reply refers to (or the only one shown). None when unsure. */
+/** The one rule the user's reply confirms: a closed-set reply, and exactly one rule shown by the last turn's tool calls. None when unsure (several shown: the reply cannot say which). */
 export function confirmedRule(prompt: string, shown: Rule[]): Rule | undefined {
-  if (prompt.length >= 80 || !KEEP_RULE.test(prompt) || HEDGE.test(prompt) || !shown.length) return;
-  if (shown.length === 1) return shown[0];
-  const w = words(prompt);
-  const named = shown.filter((r) => [...words(r.text)].some((x) => w.has(x)));
-  return named.length === 1 ? named[0] : undefined; // several shown and no clear reference: counts for none
+  const reply = prompt.toLowerCase().replace(/['’]/g, " ").replace(/[^a-z ]+/g, " ").replace(/\s+/g, " ").trim();
+  return shown.length === 1 && prompt.length < 60 && !prompt.includes("?") && KEEP_REPLY.test(reply) ? shown[0] : undefined;
 }
 
 const AFFIRM = /^\s*(yes|yep|yeah|y|ok(ay)?|sure|go ahead|do it|proceed|fine|please do|confirmed?)\b/i;
