@@ -6,7 +6,7 @@ import type { Rule } from "../store/schema.ts";
 import { readCache, scan, updateCache } from "../curate/claudemd.ts";
 import { loadedAtStart } from "../curate/report.ts";
 import { compare, prep } from "../curate/compare.ts";
-import { CLAUSE, FORBID, forbiddenCommands, inverted } from "./match.ts";
+import { CLAUSE, FORBID, forbiddenCommands, forbiddenPaths, inverted, templates } from "./match.ts";
 
 // "go" and "make" are left out: they are everyday words, so only a backticked form counts for them.
 const PROGRAMS = "npm yarn pnpm bun npx pip pip3 pipenv poetry uv conda jest vitest mocha pytest docker podman docker-compose make cargo go gradle mvn".split(" ").filter((w) => w !== "go" && w !== "make");
@@ -16,29 +16,6 @@ const isCommand = (t: string) => KNOWN.has(t.split(/\s/)[0]!) || /^\.{0,2}\//.te
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** A backticked form must end where a word ends: `npm i` is not npm init, `rm -rf /` is not rm -rf /tmp. */
 const bound = (e: string) => (e.endsWith("/") ? e + "(?=[\\s`]|$)" : /\w$/.test(e) ? e + "(?![\\w-])" : e);
-
-/** Folders and files an "edit/commit/…" clause after a forbid word names. vcs: only commit/add verbs, so the Edit tools may still touch them. */
-function forbiddenPaths(text: string): { paths: string[]; vcs: boolean } {
-  const out: string[] = [];
-  let vcs = true;
-  for (const m of text.matchAll(FORBID)) {
-    const clause = CLAUSE.exec(text.slice(m.index + m[0].length))![0];
-    if (inverted(clause)) continue;
-    // the verb must reach the path through at most 3 filler words: "write tests in src/" is about tests, not src/
-    const verb = /\b(edit|touch|modify|change|write|delete|remove|add|commit(?: to)?)\s+(?:(?:the|any|anything|files?|code|in|inside|under|within|to|of|this|that)\s+){0,3}(?=`[^`\s]+`|[\w@.~-]+\/|[\w-]+\.[a-z0-9]{1,5}\b)/i.exec(clause);
-    if (!verb) continue;
-    if (!/^(?:add|commit)/i.test(verb[1]!)) vcs = false;
-    for (const t of clause.slice(verb.index + verb[0].length).match(/`[^`\s]+`|[\w@.~-]+\/[\w@.~\-/*]*|[\w-]+\.[a-z0-9]{1,5}\b/g) ?? []) {
-      const p = t.replace(/`/g, "");
-      if (!p.includes("/") && !/\.\w{1,5}$/.test(p)) continue;
-      if (/[*?{]/.test(p)) out.push(p);
-      else if (p.endsWith("/")) out.push(p.slice(0, -1), p + "**");
-      else if (!/\.\w{1,5}$/.test(p)) out.push(p, p + "/**");
-      else out.push(p);
-    }
-  }
-  return { paths: out, vcs: vcs && out.length > 0 };
-}
 
 const STOP = new Set("with for in on to when unless because and or but use we it this that the a an".split(" "));
 
@@ -60,25 +37,6 @@ function programForms(text: string): string[] {
   }
   return [...out];
 }
-
-/** Well-known rules with an exact form, tried before the generic reading. A plain `git push` on main can't be told from the command alone: left out. */
-const FORCE = String.raw`\b(?:never|don'?t|do not|no)\b.{0,20}\bforce[- ]?push`;
-const PUSH_FLAG = String.raw`git\s+push\b(?=(?:\s+\S+)*\s+(?:-f|--force|--force-with-lease)(?![\w-]))`;
-const TEMPLATES: { test: RegExp; commands?: string[]; paths?: string[] }[] = [
-  { test: /\b(?:never|don'?t|do not)\b.{0,30}(?<!\bforce[- ]?)\bpush\b.{0,30}\b(?:to|into|on)\s+(?:main|master)\b/i, commands: ["git\\s+push(?:\\s+\\S+)*\\s+(?:origin\\s+)?(?:main|master)(?=\\s|$)", "git\\s+push(?:\\s+\\S+)*\\s+\\S*:(?:main|master)(?=\\s|$)"] },
-  // force push to main: one form needing both; no main named: any force push, unless a qualifier ("shared", "protected") says which branches
-  { test: new RegExp(`${FORCE}.{0,30}\\b(?:main|master)\\b`, "i"), commands: [`${PUSH_FLAG}.*\\s(?:\\S*:)?(?:main|master)(?=\\s|$)`] },
-  { test: new RegExp(`^(?!.*\\b(?:main|master|shared|protected|others?)\\b).*${FORCE}`, "i"), commands: ["git\\s+push\\b.*\\s(?:-f|--force|--force-with-lease)(?![\\w-])"] },
-  { test: /\b(?:never|don'?t|do not|no)\s+(?:use\s+|run\s+)?sudo\b(?!\s+(?:needed|required|for|with))/i, commands: ["(?<![\\w-])sudo(?![\\w-])"] },
-  { test: /\b(?:never|don'?t|do not)\b.{0,20}\bcommit\b.{0,20}\.env\b/i, paths: [".env", ".env.{local,production,development,test,staging,prod,dev}", ".env.*.local"] },
-];
-
-/** The templates a line matches, unless the clause after the match makes it a condition ("push to main without a review"). */
-const templates = (text: string) =>
-  TEMPLATES.filter((x) => {
-    const m = x.test.exec(text);
-    return m && !inverted(CLAUSE.exec(text.slice(m.index + m[0].length))![0]);
-  });
 
 /** The programs a line says to use: the words after use/run/prefer/with/via that sit outside every forbid clause. */
 export function recommended(text: string): string[] {

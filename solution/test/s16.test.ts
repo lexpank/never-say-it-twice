@@ -7,6 +7,9 @@ import { renderTable } from "../src/enforce/actions.ts";
 import { TOOLS, runTool } from "../src/mcp/tools.ts";
 import { load, mutate } from "../src/store/store.ts";
 import { rule, tempProject } from "./helpers/project.ts";
+import { session } from "./helpers/session.ts";
+import { readStats, violationCount } from "../src/state/stats.ts";
+import { sweep } from "../src/lifecycle/sweep.ts";
 
 const call = (name: string, args: Record<string, unknown>, root: string) => {
   const r = runTool(TOOLS.find((t) => t.name === name)!, args, root);
@@ -45,4 +48,51 @@ test("S16 D3 a rule can block reading a path", () => {
 test("S16 G3 the README table is the code's table", () => {
   const md = readFileSync(join(import.meta.dirname, "..", "..", "README.md"), "utf8");
   assert.equal(/<!-- enforce-table -->\n([\s\S]*?)\n<!-- \/enforce-table -->/.exec(md)?.[1], renderTable());
+});
+
+test("S16 G2 a positive rule scoped to docs/** is shown but never a break; a negative path rule still escalates", () => {
+  const { root, turn, act } = session();
+  const pos = call("remember", { text: "Use sentence case for headings in docs/", kind: "constraint", paths: ["docs/**"] }, root);
+  const neg = call("remember", { text: "Never edit docs/generated/", kind: "constraint", paths: ["docs/generated/**"] }, root);
+  assert.ok(!pos.isError && !neg.isError, pos.text + neg.text);
+  const rules = load(root).rules;
+  const p = rules.find((r) => r.text.startsWith("Use"))!;
+  const n = rules.find((r) => r.text.startsWith("Never"))!;
+  assert.equal(p.enforce, undefined);
+  assert.deepEqual(n.enforce?.match?.paths, ["docs/generated", "docs/generated/**"]);
+  for (let i = 0; i < 4; i++) {
+    turn();
+    const a = act("Edit", { file_path: join(root, "docs/a.md") });
+    if (i === 0) assert.match(a.pre.json.hookSpecificOutput.additionalContext, /sentence case/);
+    assert.equal(a.post!.json, null);
+  }
+  assert.equal(violationCount(readStats(root)[p.id]), 0);
+  assert.equal(load(root).rules.find((r) => r.id === p.id)!.enforce, undefined);
+  const hit = () => {
+    turn();
+    return act("Edit", { file_path: join(root, "docs/generated/x.md") });
+  };
+  assert.match(hit().pre.json.hookSpecificOutput.additionalContext, /Never edit docs\/generated/);
+  assert.match(hit().post!.json.systemMessage, /⚠ broke a rule/);
+  assert.match(hit().post!.json.systemMessage, /⛔ now blocking/);
+  assert.equal(hit().pre.json.hookSpecificOutput.permissionDecision, "deny");
+});
+
+test("S16 D2 an old scope-only constraint: a stated form is stored, none found means it only reminds", () => {
+  const root = tempProject();
+  mutate(root, (rules) => ({
+    rules: [
+      ...rules,
+      rule({ id: "r_a", kind: "constraint", text: "Never edit src/gen/", scope: { paths: ["src/gen/**"] }, enforce: { mode: "block" } }),
+      rule({ id: "r_b", kind: "constraint", text: "Leave checkout alone", scope: { paths: ["src/checkout/**"] }, enforce: { mode: "block" } }),
+    ],
+    value: 0,
+  }));
+  const { notes } = sweep(root);
+  const [a, b] = load(root).rules;
+  assert.equal(a!.enforce?.mode, "block");
+  assert.deepEqual(a!.enforce?.match?.paths, ["src/gen", "src/gen/**"]);
+  assert.equal(b!.enforce?.mode, "remind");
+  assert.match(notes.join("\n"), /\[r_b\].*only reminds/);
+  assert.equal(sweep(root).notes.length, 0);
 });

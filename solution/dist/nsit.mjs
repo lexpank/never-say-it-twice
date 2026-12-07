@@ -1456,6 +1456,40 @@ function forbiddenCommands(text3, commands) {
     });
   });
 }
+function forbiddenPaths(text3) {
+  const out = [];
+  let vcs = true;
+  for (const m2 of text3.matchAll(FORBID)) {
+    const clause = CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0];
+    if (inverted(clause)) continue;
+    const verb = /\b(edit|touch|modify|change|write|delete|remove|add|commit(?: to)?)\s+(?:(?:the|any|anything|files?|code|in|inside|under|within|to|of|this|that)\s+){0,3}(?=`[^`\s]+`|[\w@.~-]+\/|[\w-]+\.[a-z0-9]{1,5}\b)/i.exec(clause);
+    if (!verb) continue;
+    if (!/^(?:add|commit)/i.test(verb[1])) vcs = false;
+    for (const t of clause.slice(verb.index + verb[0].length).match(/`[^`\s]+`|[\w@.~-]+\/[\w@.~\-/*]*|[\w-]+\.[a-z0-9]{1,5}\b/g) ?? []) {
+      const p = t.replace(/`/g, "");
+      if (!p.includes("/") && !/\.\w{1,5}$/.test(p)) continue;
+      if (/[*?{]/.test(p)) out.push(p);
+      else if (p.endsWith("/")) out.push(p.slice(0, -1), p + "**");
+      else if (!/\.\w{1,5}$/.test(p)) out.push(p, p + "/**");
+      else out.push(p);
+    }
+  }
+  return { paths: out, vcs: vcs && out.length > 0 };
+}
+var FORCE = String.raw`\b(?:never|don'?t|do not|no)\b.{0,20}\bforce[- ]?push`;
+var PUSH_FLAG = String.raw`git\s+push\b(?=(?:\s+\S+)*\s+(?:-f|--force|--force-with-lease)(?![\w-]))`;
+var TEMPLATES = [
+  { test: /\b(?:never|don'?t|do not)\b.{0,30}(?<!\bforce[- ]?)\bpush\b.{0,30}\b(?:to|into|on)\s+(?:main|master)\b/i, commands: ["git\\s+push(?:\\s+\\S+)*\\s+(?:origin\\s+)?(?:main|master)(?=\\s|$)", "git\\s+push(?:\\s+\\S+)*\\s+\\S*:(?:main|master)(?=\\s|$)"] },
+  // force push to main: one form needing both; no main named: any force push, unless a qualifier ("shared", "protected") says which branches
+  { test: new RegExp(`${FORCE}.{0,30}\\b(?:main|master)\\b`, "i"), commands: [`${PUSH_FLAG}.*\\s(?:\\S*:)?(?:main|master)(?=\\s|$)`] },
+  { test: new RegExp(`^(?!.*\\b(?:main|master|shared|protected|others?)\\b).*${FORCE}`, "i"), commands: ["git\\s+push\\b.*\\s(?:-f|--force|--force-with-lease)(?![\\w-])"] },
+  { test: /\b(?:never|don'?t|do not|no)\s+(?:use\s+|run\s+)?sudo\b(?!\s+(?:needed|required|for|with))/i, commands: ["(?<![\\w-])sudo(?![\\w-])"] },
+  { test: /\b(?:never|don'?t|do not)\b.{0,20}\bcommit\b.{0,20}\.env\b/i, paths: [".env", ".env.{local,production,development,test,staging,prod,dev}", ".env.*.local"] }
+];
+var templates = (text3) => TEMPLATES.filter((x) => {
+  const m2 = x.test.exec(text3);
+  return m2 && !inverted(CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0]);
+});
 function matchOf(r) {
   const e = r.enforce?.match;
   if (e) {
@@ -1464,7 +1498,10 @@ function matchOf(r) {
     return { ...e, ...tools ? { tools } : {} };
   }
   const s = r.scope;
-  if (r.kind === "constraint" && s.paths?.length) return { tools: EDIT_TOOLS, paths: s.paths };
+  const t = r.kind === "constraint" ? templates(r.text) : [];
+  const f = r.kind === "constraint" ? t.length ? { paths: t.flatMap((x) => x.paths ?? []), vcs: true } : forbiddenPaths(r.text) : void 0;
+  if (f?.paths.length) return { tools: f.vcs ? [] : EDIT_TOOLS, paths: f.paths };
+  if (t.some((x) => x.commands)) return { commands: t.flatMap((x) => x.commands ?? []) };
   const commands = r.kind === "lesson" ? s.commands : s.commands && forbiddenCommands(r.text, s.commands);
   return commands?.length ? { commands } : void 0;
 }
@@ -1982,26 +2019,6 @@ var KNOWN = /* @__PURE__ */ new Set([...PROGRAMS, ..."git make go rm sudo kubect
 var isCommand = (t) => KNOWN.has(t.split(/\s/)[0]) || /^\.{0,2}\//.test(t) || /\s/.test(t) || /^[\w-]+\.(?:sh|bash)$/.test(t);
 var esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 var bound = (e) => e.endsWith("/") ? e + "(?=[\\s`]|$)" : /\w$/.test(e) ? e + "(?![\\w-])" : e;
-function forbiddenPaths(text3) {
-  const out = [];
-  let vcs = true;
-  for (const m2 of text3.matchAll(FORBID)) {
-    const clause = CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0];
-    if (inverted(clause)) continue;
-    const verb = /\b(edit|touch|modify|change|write|delete|remove|add|commit(?: to)?)\s+(?:(?:the|any|anything|files?|code|in|inside|under|within|to|of|this|that)\s+){0,3}(?=`[^`\s]+`|[\w@.~-]+\/|[\w-]+\.[a-z0-9]{1,5}\b)/i.exec(clause);
-    if (!verb) continue;
-    if (!/^(?:add|commit)/i.test(verb[1])) vcs = false;
-    for (const t of clause.slice(verb.index + verb[0].length).match(/`[^`\s]+`|[\w@.~-]+\/[\w@.~\-/*]*|[\w-]+\.[a-z0-9]{1,5}\b/g) ?? []) {
-      const p = t.replace(/`/g, "");
-      if (!p.includes("/") && !/\.\w{1,5}$/.test(p)) continue;
-      if (/[*?{]/.test(p)) out.push(p);
-      else if (p.endsWith("/")) out.push(p.slice(0, -1), p + "**");
-      else if (!/\.\w{1,5}$/.test(p)) out.push(p, p + "/**");
-      else out.push(p);
-    }
-  }
-  return { paths: out, vcs: vcs && out.length > 0 };
-}
 var STOP2 = new Set("with for in on to when unless because and or but use we it this that the a an".split(" "));
 function programForms(text3) {
   const out = /* @__PURE__ */ new Set();
@@ -2020,20 +2037,6 @@ function programForms(text3) {
   }
   return [...out];
 }
-var FORCE = String.raw`\b(?:never|don'?t|do not|no)\b.{0,20}\bforce[- ]?push`;
-var PUSH_FLAG = String.raw`git\s+push\b(?=(?:\s+\S+)*\s+(?:-f|--force|--force-with-lease)(?![\w-]))`;
-var TEMPLATES = [
-  { test: /\b(?:never|don'?t|do not)\b.{0,30}(?<!\bforce[- ]?)\bpush\b.{0,30}\b(?:to|into|on)\s+(?:main|master)\b/i, commands: ["git\\s+push(?:\\s+\\S+)*\\s+(?:origin\\s+)?(?:main|master)(?=\\s|$)", "git\\s+push(?:\\s+\\S+)*\\s+\\S*:(?:main|master)(?=\\s|$)"] },
-  // force push to main: one form needing both; no main named: any force push, unless a qualifier ("shared", "protected") says which branches
-  { test: new RegExp(`${FORCE}.{0,30}\\b(?:main|master)\\b`, "i"), commands: [`${PUSH_FLAG}.*\\s(?:\\S*:)?(?:main|master)(?=\\s|$)`] },
-  { test: new RegExp(`^(?!.*\\b(?:main|master|shared|protected|others?)\\b).*${FORCE}`, "i"), commands: ["git\\s+push\\b.*\\s(?:-f|--force|--force-with-lease)(?![\\w-])"] },
-  { test: /\b(?:never|don'?t|do not|no)\s+(?:use\s+|run\s+)?sudo\b(?!\s+(?:needed|required|for|with))/i, commands: ["(?<![\\w-])sudo(?![\\w-])"] },
-  { test: /\b(?:never|don'?t|do not)\b.{0,20}\bcommit\b.{0,20}\.env\b/i, paths: [".env", ".env.{local,production,development,test,staging,prod,dev}", ".env.*.local"] }
-];
-var templates = (text3) => TEMPLATES.filter((x) => {
-  const m2 = x.test.exec(text3);
-  return m2 && !inverted(CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0]);
-});
 function recommended(text3) {
   let rest = text3;
   for (const m2 of [...text3.matchAll(FORBID)].reverse()) rest = rest.slice(0, m2.index + m2[0].length) + rest.slice(m2.index + m2[0].length + CLAUSE.exec(text3.slice(m2.index + m2[0].length))[0].length);
@@ -2377,10 +2380,29 @@ function evaluate(r, c) {
   if (v) return v.status === r.status ? null : v;
   return r.status === "stale" && e === "ok" && a === "ok" ? { status: "active", why: "what it points at is back" } : null;
 }
+var pathOnly = (r) => (r.status === "active" || r.status === "stale") && r.kind === "constraint" && !!r.scope.paths?.length && !r.enforce?.match;
+var lowered = (r) => pathOnly(r) && r.enforce?.mode === "block" && !forbiddenPaths(r.text).paths.length;
+function migrateScopeOnly(root, rules) {
+  if (!rules.some((r) => pathOnly(r) && (lowered(r) || forbiddenPaths(r.text).paths.length))) return [];
+  return mutate(root, (all) => {
+    const notes = [];
+    for (const r of all) {
+      if (!pathOnly(r)) continue;
+      const f = forbiddenPaths(r.text);
+      if (f.paths.length) r.enforce = { ...r.enforce, mode: r.enforce?.mode ?? "remind", match: { tools: f.vcs ? [] : EDIT_TOOLS, paths: f.paths } };
+      else if (r.enforce?.mode === "block") {
+        r.enforce = { ...r.enforce, mode: "remind" };
+        notes.push(`[${r.id}] "${short(r.text)}" no longer blocks edits in its folder: it names no forbidden action, so it only reminds. Say what is forbidden (update_rule enforce.match) to block again.`);
+      }
+    }
+    return { rules: all, value: notes };
+  }).value;
+}
 function sweep(root, opts = {}) {
   const store = load(root);
+  const migrated = store.readOnly || opts.only ? [] : migrateScopeOnly(root, store.rules);
   const rules = store.readOnly ? [] : store.rules.filter((r) => (r.status === "active" || r.status === "stale") && (opts.only?.(r) ?? true));
-  if (!rules.length) return { changes: [], checked: 0, notes: [] };
+  if (!rules.length) return { changes: [], checked: 0, notes: migrated };
   const g = newG(root, opts.budgetMs);
   const life = readLife(root);
   const before = JSON.stringify(life);
@@ -2428,7 +2450,7 @@ function sweep(root, opts = {}) {
     }
   }
   if (changes.length) audit(root, { event: "lifecycle", changes: changes.map((x) => ({ id: x.id, to: x.to, why: x.why })) });
-  return { changes, checked: rules.length, notes: c.notes };
+  return { changes, checked: rules.length, notes: [...migrated, ...c.notes] };
 }
 var SWITCHES = /\bgit (checkout|switch|pull|merge|rebase|reset|restore|stash)\b/;
 var MOVES = /\b(rm|mv|git (mv|rm|commit))\b/;
@@ -3797,6 +3819,8 @@ var remember = {
     if (enforce) needMatch({ kind, text: textIn, scope, enforce });
     const absolute = !enforce && who === "user" && ABSOLUTE.test(textIn) && !!matchOf({ kind, text: textIn, scope });
     if (absolute) enforce = { mode: "block" };
+    const derived = enforce?.match || kind === "lesson" ? void 0 : matchOf({ kind, text: textIn, scope });
+    const stored = derived ? { mode: enforce?.mode ?? "remind", match: derived } : enforce;
     const replaces = strList(args.replaces, "replaces") ?? [];
     const anchors = deriveAnchors(root, textIn, paths, cleanAnchors(strList(args.anchors, "anchors"), root));
     const waits = expires?.type === "until-merged" && branchTips(newG(root))?.has(expires.branch) === false ? expires.branch : void 0;
@@ -3815,7 +3839,7 @@ var remember = {
         if (givenTopics) same3.scope.topics = givenTopics;
         if (expires) same3.expires = expires;
         if (anchors.length) same3.anchors = anchors;
-        if (enforce) same3.enforce = enforce;
+        if (enforce) same3.enforce = stored;
         if (who === "user") delete same3.probation;
         return { rules, value: { id: same3.id, updated: true, replaced: [], unknown: [] } };
       }
@@ -3840,7 +3864,7 @@ var remember = {
         scope,
         ...anchors.length ? { anchors } : {},
         ...expires ? { expires } : {},
-        ...enforce ? { enforce } : {},
+        ...stored ? { enforce: stored } : {},
         status: "active",
         ...replaced.length ? { supersedes: replaced } : {},
         ...who !== "user" ? { probation: true } : {}
@@ -4015,8 +4039,8 @@ var updateRule = {
       if (enf) {
         const match = enf.match ?? r.enforce?.match;
         const mode = enf.mode ?? r.enforce?.mode ?? "remind";
-        const lowered = enf.mode ? enf.mode === "remind" : r.enforce?.lowered;
-        r.enforce = { mode, ...lowered ? { lowered } : {}, ...match ? { match } : {} };
+        const lowered2 = enf.mode ? enf.mode === "remind" : r.enforce?.lowered;
+        r.enforce = { mode, ...lowered2 ? { lowered: lowered2 } : {}, ...match ? { match } : {} };
         needMatch(r);
       } else if (args.enforce === null) delete r.enforce;
       const reanchor = anchorsIn !== void 0 || clear(args.anchors) || paths !== void 0 || clear(args.paths);

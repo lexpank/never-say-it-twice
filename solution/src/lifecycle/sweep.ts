@@ -8,6 +8,8 @@ import { load, mutate, writeLife } from "../store/store.ts";
 import { readLife, type Life } from "../store/lifestate.ts";
 import { projectRoot, relInside } from "../store/paths.ts";
 import type { Expiry, Rule, Status } from "../store/schema.ts";
+import { EDIT_TOOLS } from "../enforce/actions.ts";
+import { forbiddenPaths } from "../enforce/match.ts";
 import { matchesGlob } from "../recall/glob.ts";
 import { contextFor, scrub, scrubClip } from "../secrets/scrub.ts";
 import { audit } from "../util/log.ts";
@@ -178,10 +180,31 @@ export type SweepOpts = {
   budgetMs?: number;
 };
 
+/** The forbidden form a constraint states, for the rules that only blocked through their path scope: stored explicitly, or (none found) a reminder. */
+const pathOnly = (r: Rule) => (r.status === "active" || r.status === "stale") && r.kind === "constraint" && !!r.scope.paths?.length && !r.enforce?.match;
+const lowered = (r: Rule) => pathOnly(r) && r.enforce?.mode === "block" && !forbiddenPaths(r.text).paths.length;
+function migrateScopeOnly(root: string, rules: Rule[]): string[] {
+  if (!rules.some((r) => pathOnly(r) && (lowered(r) || forbiddenPaths(r.text).paths.length))) return [];
+  return mutate(root, (all) => {
+    const notes: string[] = [];
+    for (const r of all) {
+      if (!pathOnly(r)) continue;
+      const f = forbiddenPaths(r.text);
+      if (f.paths.length) r.enforce = { ...r.enforce, mode: r.enforce?.mode ?? "remind", match: { tools: f.vcs ? [] : EDIT_TOOLS, paths: f.paths } };
+      else if (r.enforce?.mode === "block") {
+        r.enforce = { ...r.enforce, mode: "remind" };
+        notes.push(`[${r.id}] "${short(r.text)}" no longer blocks edits in its folder: it names no forbidden action, so it only reminds. Say what is forbidden (update_rule enforce.match) to block again.`);
+      }
+    }
+    return { rules: all, value: notes };
+  }).value;
+}
+
 export function sweep(root: string, opts: SweepOpts = {}): { changes: Change[]; checked: number; notes: string[] } {
   const store = load(root);
+  const migrated = store.readOnly || opts.only ? [] : migrateScopeOnly(root, store.rules);
   const rules = store.readOnly ? [] : store.rules.filter((r) => (r.status === "active" || r.status === "stale") && (opts.only?.(r) ?? true));
-  if (!rules.length) return { changes: [], checked: 0, notes: [] };
+  if (!rules.length) return { changes: [], checked: 0, notes: migrated };
   const g = newG(root, opts.budgetMs);
   const life = readLife(root);
   const before = JSON.stringify(life);
@@ -231,7 +254,7 @@ export function sweep(root: string, opts: SweepOpts = {}): { changes: Change[]; 
     }
   }
   if (changes.length) audit(root, { event: "lifecycle", changes: changes.map((x) => ({ id: x.id, to: x.to, why: x.why })) });
-  return { changes, checked: rules.length, notes: c.notes };
+  return { changes, checked: rules.length, notes: [...migrated, ...c.notes] };
 }
 
 const SWITCHES = /\bgit (checkout|switch|pull|merge|rebase|reset|restore|stash)\b/;

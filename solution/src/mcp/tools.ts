@@ -249,6 +249,9 @@ const remember: Tool = {
     // A user's absolute wording blocks from the start, when a forbidden form can be derived.
     const absolute = !enforce && who === "user" && ABSOLUTE.test(textIn) && !!matchOf({ kind, text: textIn, scope } as Rule);
     if (absolute) enforce = { mode: "block" };
+    // The forbidden form read from the text is stored, so rules.json and the dry run show what is enforced. A lesson keeps its failing command in its scope.
+    const derived = enforce?.match || kind === "lesson" ? undefined : matchOf({ kind, text: textIn, scope } as Rule);
+    const stored: Enforce | undefined = derived ? { mode: enforce?.mode ?? "remind", match: derived } : enforce;
     const replaces = strList(args.replaces, "replaces") ?? [];
     // Only what exists now is recorded: a typo or a planned file must not make the rule "stale" later.
     const anchors = deriveAnchors(root, textIn, paths, cleanAnchors(strList(args.anchors, "anchors"), root));
@@ -270,7 +273,7 @@ const remember: Tool = {
         if (givenTopics) same.scope.topics = givenTopics;
         if (expires) same.expires = expires;
         if (anchors.length) same.anchors = anchors;
-        if (enforce) same.enforce = enforce;
+        if (enforce) same.enforce = stored;
         if (who === "user") delete same.probation; // the user saying it again confirms it
         return { rules, value: { id: same.id, updated: true, replaced: [] as string[], unknown: [] as string[] } };
       }
@@ -295,7 +298,7 @@ const remember: Tool = {
         scope,
         ...(anchors.length ? { anchors } : {}),
         ...(expires ? { expires } : {}),
-        ...(enforce ? { enforce } : {}),
+        ...(stored ? { enforce: stored } : {}),
         status: "active",
         ...(replaced.length ? { supersedes: replaced } : {}),
         ...(who !== "user" ? { probation: true } : {}),

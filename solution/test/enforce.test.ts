@@ -27,7 +27,7 @@ const check = (table: [Parameters<typeof hits>[0], A, boolean][]) => {
 };
 
 test("T1 what counts as breaking, derived from the rule", () => {
-  const checkout = rule({ kind: "constraint", text: "Leave checkout alone", scope: { paths: ["src/checkout/**"] } });
+  const checkout = rule({ kind: "constraint", text: "Leave checkout alone", scope: { paths: ["src/checkout/**"] }, enforce: { mode: "remind", match: { paths: ["src/checkout/**"] } } });
   const pnpm = rule({ text: "Use pnpm, not npm", scope: { commands: ["\\bnpm\\b"] } });
   const how = rule({ text: "Run the tests with npm run test:unit", scope: { commands: ["npm run test"] } });
   const lesson = rule({ kind: "lesson", text: "Run `pnpm test`; `npm test` fails here", scope: { commands: ["\\bnpm test\\b"] } });
@@ -66,7 +66,7 @@ test("T1 what counts as breaking, derived from the rule", () => {
 
 test("S6.1 rows 1-2: the allowed form, mentions and reads are never the forbidden action", () => {
   const pnpm = rule({ text: "Use pnpm, not npm", scope: { commands: ["\\bnpm\\b"] } });
-  const checkout = rule({ kind: "constraint", text: "Leave checkout alone", scope: { paths: ["src/checkout/**"] } });
+  const checkout = rule({ kind: "constraint", text: "Leave checkout alone", scope: { paths: ["src/checkout/**"] }, enforce: { mode: "remind", match: { paths: ["src/checkout/**"] } } });
   check([
     ...["pnpm install", "git commit -m 'switch from npm to pnpm'", 'git commit -m "npm is out"', "grep -r npm docs/", "cat npm-debug.log", "ls node_modules/.bin/npm", "pnpm install # not npm", "echo 'npm' && pnpm i", "cat <<X\nuse npm\nX", "cat <<'X' > /tmp/n.md\nnpm i\nX", "npx tsc"].map((c): [typeof pnpm, A, boolean] => [pnpm, bash(c), false]),
     ...["cat src/checkout/a.ts > /tmp/out", "cp src/checkout/a.ts /tmp/", "grep -n foo src/checkout/a.ts 2>/dev/null | tee /tmp/x", "rm -rf dist && ls src/checkout", "git diff src/checkout/a.ts > /tmp/p.diff", "node -e 'x=>1' src/checkout/a.ts", "rm /elsewhere/src/checkout/a.ts", "echo hi 2>&1", "cat src/checkout/a.ts | wc -l"].map((c): [typeof checkout, A, boolean] => [checkout, bash(c), false]),
@@ -294,7 +294,7 @@ test("T2 a failed command counts for a lesson only, and a lesson's failing comma
 
 test("S6.1 row 3: Edit, Write and Bash on a checkout file are counted and then blocked", () => {
   const { root, turn, act, cmd } = session();
-  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_c", kind: "constraint", text: "Leave checkout alone", scope: { paths: ["src/checkout/**"] } })], value: 0 }));
+  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_c", kind: "constraint", text: "Leave checkout alone", scope: { paths: ["src/checkout/**"] }, enforce: { mode: "remind", match: { paths: ["src/checkout/**"] } } })], value: 0 }));
   turn();
   assert.equal(act("Read", { file_path: join(root, "src/checkout/a.ts") }).post!.json, null);
   for (const c of [() => act("Edit", { file_path: join(root, "src/checkout/a.ts") }), () => cmd(`rm ${root}/src/checkout/a.ts`)]) {
@@ -384,7 +384,7 @@ test("S6.2 update_rule remind on a blocked rule is a lowering: 2 more violations
   viaSessions(root, data, 2);
   assert.equal(load(root).rules[0]!.enforce?.mode, "block");
   assert.equal(call("update_rule", { id, enforce: { mode: "remind" } }, root).isError, false);
-  assert.deepEqual(load(root).rules[0]!.enforce, { mode: "remind", lowered: true });
+  assert.deepEqual(load(root).rules[0]!.enforce, { mode: "remind", lowered: true, match: { commands: ["\\bnpm\\b"] } }); // S16: the derived form is stored
   viaSessions(root, data, 2, 10);
   assert.equal(count(root, id), 2);
   assert.equal(load(root).rules[0]!.enforce?.mode, "remind");
@@ -404,7 +404,7 @@ test("S9 T2 absolute user wording with a derivable form starts at block; plain n
   assert.match(a.text, /⛔ blocking from the start \(worded as absolute\)/);
   assert.equal(load(root).rules[0]!.enforce?.mode, "block");
   call("remember", { text: "Never use yarn here.", why: "w", kind: "constraint", commands: ["\\byarn\\b"], source: "user" }, root);
-  assert.equal(load(root).rules[1]!.enforce, undefined);
+  assert.equal(load(root).rules[1]!.enforce?.mode, "remind"); // S16: stored with its derived form, not blocking
   call("remember", { text: "We must never be rude to the client.", why: "w", kind: "constraint", source: "user" }, root);
   assert.equal(load(root).rules[2]!.enforce, undefined);
 });

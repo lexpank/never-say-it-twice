@@ -37,6 +37,48 @@ export function forbiddenCommands(text: string, commands: string[]): string[] {
   });
 }
 
+/** Folders and files an "edit/commit/…" clause after a forbid word names. vcs: only commit/add verbs, so the Edit tools may still touch them. */
+export function forbiddenPaths(text: string): { paths: string[]; vcs: boolean } {
+  const out: string[] = [];
+  let vcs = true;
+  for (const m of text.matchAll(FORBID)) {
+    const clause = CLAUSE.exec(text.slice(m.index + m[0].length))![0];
+    if (inverted(clause)) continue;
+    // the verb must reach the path through at most 3 filler words: "write tests in src/" is about tests, not src/
+    const verb = /\b(edit|touch|modify|change|write|delete|remove|add|commit(?: to)?)\s+(?:(?:the|any|anything|files?|code|in|inside|under|within|to|of|this|that)\s+){0,3}(?=`[^`\s]+`|[\w@.~-]+\/|[\w-]+\.[a-z0-9]{1,5}\b)/i.exec(clause);
+    if (!verb) continue;
+    if (!/^(?:add|commit)/i.test(verb[1]!)) vcs = false;
+    for (const t of clause.slice(verb.index + verb[0].length).match(/`[^`\s]+`|[\w@.~-]+\/[\w@.~\-/*]*|[\w-]+\.[a-z0-9]{1,5}\b/g) ?? []) {
+      const p = t.replace(/`/g, "");
+      if (!p.includes("/") && !/\.\w{1,5}$/.test(p)) continue;
+      if (/[*?{]/.test(p)) out.push(p);
+      else if (p.endsWith("/")) out.push(p.slice(0, -1), p + "**");
+      else if (!/\.\w{1,5}$/.test(p)) out.push(p, p + "/**");
+      else out.push(p);
+    }
+  }
+  return { paths: out, vcs: vcs && out.length > 0 };
+}
+
+/** Well-known rules with an exact form, tried before the generic reading. A plain `git push` on main can't be told from the command alone: left out. */
+const FORCE = String.raw`\b(?:never|don'?t|do not|no)\b.{0,20}\bforce[- ]?push`;
+const PUSH_FLAG = String.raw`git\s+push\b(?=(?:\s+\S+)*\s+(?:-f|--force|--force-with-lease)(?![\w-]))`;
+const TEMPLATES: { test: RegExp; commands?: string[]; paths?: string[] }[] = [
+  { test: /\b(?:never|don'?t|do not)\b.{0,30}(?<!\bforce[- ]?)\bpush\b.{0,30}\b(?:to|into|on)\s+(?:main|master)\b/i, commands: ["git\\s+push(?:\\s+\\S+)*\\s+(?:origin\\s+)?(?:main|master)(?=\\s|$)", "git\\s+push(?:\\s+\\S+)*\\s+\\S*:(?:main|master)(?=\\s|$)"] },
+  // force push to main: one form needing both; no main named: any force push, unless a qualifier ("shared", "protected") says which branches
+  { test: new RegExp(`${FORCE}.{0,30}\\b(?:main|master)\\b`, "i"), commands: [`${PUSH_FLAG}.*\\s(?:\\S*:)?(?:main|master)(?=\\s|$)`] },
+  { test: new RegExp(`^(?!.*\\b(?:main|master|shared|protected|others?)\\b).*${FORCE}`, "i"), commands: ["git\\s+push\\b.*\\s(?:-f|--force|--force-with-lease)(?![\\w-])"] },
+  { test: /\b(?:never|don'?t|do not|no)\s+(?:use\s+|run\s+)?sudo\b(?!\s+(?:needed|required|for|with))/i, commands: ["(?<![\\w-])sudo(?![\\w-])"] },
+  { test: /\b(?:never|don'?t|do not)\b.{0,20}\bcommit\b.{0,20}\.env\b/i, paths: [".env", ".env.{local,production,development,test,staging,prod,dev}", ".env.*.local"] },
+];
+
+/** The templates a line matches, unless the clause after the match makes it a condition ("push to main without a review"). */
+export const templates = (text: string) =>
+  TEMPLATES.filter((x) => {
+    const m = x.test.exec(text);
+    return m && !inverted(CLAUSE.exec(text.slice(m.index + m[0].length))![0]);
+  });
+
 /** The forbidden action of a rule, or nothing when the rule is not enforceable (preferences, "always do X", an unclear forbidden form). */
 export function matchOf(r: Rule): Match | undefined {
   const e = r.enforce?.match;
@@ -45,8 +87,11 @@ export function matchOf(r: Rule): Match | undefined {
     const tools = e.tools?.filter(isEnforceable) ?? (e.paths ? EDIT_TOOLS : undefined);
     return { ...e, ...(tools ? { tools } : {}) };
   }
-  const s = r.scope;
-  if (r.kind === "constraint" && s.paths?.length) return { tools: EDIT_TOOLS, paths: s.paths };
+  const s = r.scope; // the scope only says where to show the rule: a forbidden action comes from enforce.match or a negative clause
+  const t = r.kind === "constraint" ? templates(r.text) : [];
+  const f = r.kind === "constraint" ? (t.length ? { paths: t.flatMap((x) => x.paths ?? []), vcs: true } : forbiddenPaths(r.text)) : undefined;
+  if (f?.paths.length) return { tools: f.vcs ? [] : EDIT_TOOLS, paths: f.paths };
+  if (t.some((x) => x.commands)) return { commands: t.flatMap((x) => x.commands ?? []) };
   const commands = r.kind === "lesson" ? s.commands : s.commands && forbiddenCommands(r.text, s.commands);
   return commands?.length ? { commands } : undefined;
 }

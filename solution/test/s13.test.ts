@@ -230,7 +230,7 @@ test("S13 T6 probation: learned rules start on it, never block, and leave it by 
     const a = cmd("npm i");
     assert.match(a.post!.json.systemMessage, /⚠ broke a rule: Use pnpm, not npm \(\d×; on probation: not blocking\)/);
   }
-  assert.equal(load(root).rules.find((r) => r.id === id)!.enforce, undefined);
+  assert.notEqual(load(root).rules.find((r) => r.id === id)!.enforce?.mode, "block"); // S16: enforce now holds the derived form, in remind
   assert.equal(cmd("npm i").pre.json?.hookSpecificOutput?.permissionDecision, undefined);
   // confirm, status active, a user saying it again
   call("update_rule", { id, confirm: true }, root);
