@@ -80,3 +80,16 @@ test("S20 a ReDoS pattern is refused on write and disabled on load", () => {
   assert.equal(out.code, 0);
   assert.notEqual(out.json?.hookSpecificOutput?.permissionDecision, "deny");
 });
+
+test("S20.1 H4: recall and the prompt hook run patterns on capped pieces: a long command or prompt is cut at separators and clipped", async () => {
+  const { testCapped, MAX_SUBJECT } = await import("../src/enforce/saferegex.ts");
+  const re = safeRegex("npm\\s+install")!;
+  assert.equal(testCapped(re, "x".repeat(MAX_SUBJECT * 3) + "; npm install"), true, "a piece after a separator is still seen");
+  assert.equal(testCapped(re, "x".repeat(MAX_SUBJECT * 3) + " npm install"), false, "text past the clip in one piece is not");
+  const { select } = await import("../src/recall/select.ts");
+  const r = rule({ kind: "constraint", scope: { commands: ["\\bgit\\b.*\\bpush\\b.*--force"] } });
+  const t = Date.now();
+  assert.equal(select([r], { tool: "Bash", command: "git push x ".repeat(20_000) }).length, 0);
+  assert.equal(select([r], { tool: "Bash", command: "git push x ".repeat(20_000) + "; git push --force" }).length, 1);
+  assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
+});
