@@ -182,6 +182,21 @@ Both are plugin options (`userConfig`). Precedence is environment variable, then
 
 Values: `true/false`, `auto/ask`, `1/0`, `yes/no`, `on/off`. `NSIT_NODE` points the launcher at a node binary.
 
+## Hook speed
+
+A hook is one Node process (about 25 ms bare startup, 55-60 ms with the plugin loaded). A PreToolUse reads the rules once, writes the session file once (call count, Bash sample, pass use, shown rules and the context meter in one locked write), and waits for locks only within a shared 1.2 s budget (at most 300 ms per wait); a deny never depends on a write, and a pass is only given when its use is written. Commands over 8 KB are matched on their first 8 KB and never get a pass; a rule is read from at most 2 KB of text and 32 command patterns, and at most 500 rules (newest first) are evaluated per call. Command patterns must be a safe regex subset (at most 200 characters, no backreferences, no long lookbehind, no nested quantifiers, at most 6 quantified groups, at most 3 open-ended `.*`); an unsafe stored pattern is switched off and `list_rules` says so.
+
+`node scripts/bench.mjs [runs] [fixtures]` measures the launcher and hooks, sequentially and with 8 parallel agents. Ordinary fixture (30 rules, 100-line CLAUDE.md, 2k files), 24 runs, AMD Ryzen 7 3800X (8 cores), Linux 7.0, Node 26.14, p50 / p95 in ms:
+
+| hook | sequential | 8 parallel |
+|---|---|---|
+| SessionStart | 93 / 123 | 125 / 148 |
+| UserPromptSubmit | 73 / 77 | 90 / 118 |
+| PreToolUse | 83 / 115 | 99 / 127 |
+| PostToolUse | 69 / 83 | 94 / 119 |
+
+The target of a warm PreToolUse p95 under 100 ms is reported, not enforced: on this machine it is met on the empty project (77 ms) and on the ordinary fixture only some runs (95-115 ms), because most of it is process startup. The large fixture (500 rules, 1k-line CLAUDE.md, 20k files) is about 135 ms p50 for PreToolUse.
+
 ## Limits
 
 - Capture is phrase-based and heuristic. A decision stated in an unusual way may be missed; the `Stop` hook gives one second chance, and `/remember` always works.
