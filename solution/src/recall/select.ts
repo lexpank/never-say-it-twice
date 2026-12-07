@@ -3,7 +3,7 @@ import type { Kind, Rule } from "../store/schema.ts";
 import { normPath, pathsIn, tokenMatchesAny } from "./glob.ts";
 import { stem, words } from "./topics.ts";
 import { safeRegex, testCapped } from "../enforce/saferegex.ts";
-import { matchOf } from "../enforce/match.ts";
+import { inWithin, matchOf } from "../enforce/match.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
@@ -60,7 +60,7 @@ export function isProjectWide(r: Rule): boolean {
 }
 
 /** Rules not tied to a folder are about how to work in general (use pnpm, never push to main): brief them at session start. */
-export const isBriefed = (r: Rule) => !r.scope.paths?.length && !r.backedBy; // a rule backed by a check is not briefed: the check carries it
+export const isBriefed = (r: Rule) => !r.scope.paths?.length && !r.scope.within?.length && !r.backedBy; // a rule backed by a check is not briefed: the check carries it
 
 function commandMatches(command: string, patterns: string[] | undefined): boolean {
   return !!patterns?.some((p) => { const re = safeRegex(p); return !!re && testCapped(re, command); });
@@ -69,7 +69,7 @@ function commandMatches(command: string, patterns: string[] | undefined): boolea
 /** Does this rule apply to an action (a tool about to run)? Every scope the rule names must fit. */
 function actionMatch(r: Rule, s: Situation): How | null {
   const sc = r.scope;
-  if (isProjectWide(r)) return null;
+  if (isProjectWide(r) || !inWithin(r, { tool: s.tool ?? "", path: s.path, command: s.command, root: s.root })) return null;
   let how: How | null = null;
   if (sc.paths?.length) {
     const targets = s.path ? [normPath(s.path)] : s.command ? pathsIn(s.command) : [];

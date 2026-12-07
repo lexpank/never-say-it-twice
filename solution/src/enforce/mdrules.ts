@@ -77,7 +77,7 @@ function derive(root: string): Rule[] {
       /* the file went away: the rule dies with the next scan */
     }
     const front = frontPaths(root, l.file);
-    const only = front?.length ? front : undefined; // a rules file with `paths:` holds only inside them: they become the rule's scope and gate its forbidden form
+    const only = front?.length ? front : undefined; // a rules file with `paths:` holds only inside them: they gate the rule (scope.within), the paths in its own line stay its scope
     rules.push({
       id: "md_" + lineHash(text).slice(0, 8), // from the words only: a move keeps the id and its count
       text,
@@ -85,7 +85,7 @@ function derive(root: string): Rule[] {
       who: "user",
       when,
       kind: "constraint",
-      scope: commands.length ? { commands, ...(only ? { paths: only } : {}) } : { paths: only ?? paths },
+      scope: { ...(commands.length ? { commands } : { paths }), ...(only ? { within: only } : {}) },
       // explicit where the generic reading of the text would not find the form again (a template) or Edit must stay free (commit/add)
       ...(commands.length && tpl ? { enforce: { mode: "remind" as const, match: { commands }, derived: true } } : !commands.length && vcs ? { enforce: { mode: "remind" as const, match: { paths, tools: [] }, derived: true } } : {}),
       source: { file: l.file, line: l.line, hash: lineHash(text) },

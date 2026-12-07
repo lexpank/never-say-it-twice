@@ -11,6 +11,8 @@ export type Scope = {
   tools?: string[];
   commands?: string[];
   topics?: string[];
+  /** Globs a rules file's `paths:` gives a CLAUDE.md rule: it holds only for actions inside them. Not where the rule is about (paths). */
+  within?: string[];
 };
 
 export type Expiry =
@@ -80,7 +82,7 @@ export function ruleProblem(r: unknown): string | null {
   if (!isStr(r.status) || !STATUS.includes(r.status)) return "bad status";
   if (!isObj(r.scope)) return "missing scope";
   const s = r.scope;
-  if (!optStrArr(s.paths) || !optStrArr(s.tools) || !optStrArr(s.commands) || !optStrArr(s.topics)) return "bad scope";
+  if (!optStrArr(s.paths) || !optStrArr(s.tools) || !optStrArr(s.commands) || !optStrArr(s.topics) || !optStrArr(s.within)) return "bad scope";
   if (r.expires !== undefined && (!isObj(r.expires) || !isStr(r.expires.type) || !EXPIRY.includes(r.expires.type)))
     return "bad expires";
   if (r.ended !== undefined && (!isObj(r.ended) || !isStr(r.ended.at) || !isStr(r.ended.why))) return "bad ended";

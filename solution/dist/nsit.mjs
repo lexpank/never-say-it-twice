@@ -26,7 +26,7 @@ function ruleProblem(r) {
   if (!isStr(r.status) || !STATUS.includes(r.status)) return "bad status";
   if (!isObj(r.scope)) return "missing scope";
   const s = r.scope;
-  if (!optStrArr(s.paths) || !optStrArr(s.tools) || !optStrArr(s.commands) || !optStrArr(s.topics)) return "bad scope";
+  if (!optStrArr(s.paths) || !optStrArr(s.tools) || !optStrArr(s.commands) || !optStrArr(s.topics) || !optStrArr(s.within)) return "bad scope";
   if (r.expires !== void 0 && (!isObj(r.expires) || !isStr(r.expires.type) || !EXPIRY.includes(r.expires.type)))
     return "bad expires";
   if (r.ended !== void 0 && (!isObj(r.ended) || !isStr(r.ended.at) || !isStr(r.ended.why))) return "bad ended";
@@ -945,12 +945,18 @@ function loadedLines(root) {
 }
 var sourceGoneWhy = (r) => `source line in ${r.source.file} changed or was removed`;
 function overlaySource(root, rules) {
-  let hashes;
+  let lines;
   for (const r of rules) {
     if (!r.source || r.status !== "active") continue;
     try {
-      hashes ??= new Set(loadedLines(root).map((l) => l.hash));
-      if (!hashes.has(r.source.hash)) r.status = "retired", r.ended = { at: (/* @__PURE__ */ new Date()).toISOString(), why: sourceGoneWhy(r) };
+      lines ??= new Map(loadedLines(root).map((l2) => [l2.hash, l2]));
+      const l = lines.get(r.source.hash);
+      if (!l) r.status = "retired", r.ended = { at: (/* @__PURE__ */ new Date()).toISOString(), why: sourceGoneWhy(r) };
+      else if (r.id.startsWith("md_")) {
+        const { within: _, ...scope2 } = r.scope;
+        const now = frontPaths(root, l.file);
+        r.scope = now?.length ? { ...scope2, within: now } : scope2;
+      }
     } catch {
     }
   }
@@ -1753,14 +1759,14 @@ function projectPath(t, root) {
   return p.startsWith("/") ? root ? relativeTo(root, p) : void 0 : normPath(p);
 }
 var unchecked = (command) => segments(command).some((s) => text(s.words).length > MAX_SUBJECT);
-function outsideScope(r, a) {
-  if (!r.id.startsWith("md_") || !r.scope.paths?.length) return false;
+function inWithin(r, a) {
+  if (!r.scope.within?.length) return true;
   const targets = a.tool === "Bash" ? segments(a.command ?? "").flatMap((s) => [...s.words.map((w) => w.s), ...s.writes]).map((t) => projectPath(t, a.root)) : [a.path && normPath(a.path)];
-  return !targets.some((p) => !!p && tokenMatchesAny(p, r.scope.paths));
+  return targets.some((p) => !!p && tokenMatchesAny(p, r.scope.within));
 }
 function hits(r, a) {
   const m2 = matchOf(r);
-  if (!m2 || outsideScope(r, a)) return false;
+  if (!m2 || !inWithin(r, a)) return false;
   if (a.tool === "Bash") {
     const segs = segments(a.command ?? "");
     if (m2.commands?.some((p) => {
@@ -1848,7 +1854,7 @@ function derive(root) {
       who: "user",
       when,
       kind: "constraint",
-      scope: commands.length ? { commands, ...only ? { paths: only } : {} } : { paths: only ?? paths },
+      scope: { ...commands.length ? { commands } : { paths }, ...only ? { within: only } : {} },
       // explicit where the generic reading of the text would not find the form again (a template) or Edit must stay free (commit/add)
       ...commands.length && tpl ? { enforce: { mode: "remind", match: { commands }, derived: true } } : !commands.length && vcs ? { enforce: { mode: "remind", match: { paths, tools: [] }, derived: true } } : {},
       source: { file: l.file, line: l.line, hash: lineHash(text3) },
@@ -1903,7 +1909,7 @@ function isProjectWide(r) {
   const s = r.scope;
   return !s.paths?.length && !s.tools?.length && !s.commands?.length;
 }
-var isBriefed = (r) => !r.scope.paths?.length && !r.backedBy;
+var isBriefed = (r) => !r.scope.paths?.length && !r.scope.within?.length && !r.backedBy;
 function commandMatches(command, patterns) {
   return !!patterns?.some((p) => {
     const re = safeRegex(p);
@@ -1912,7 +1918,7 @@ function commandMatches(command, patterns) {
 }
 function actionMatch(r, s) {
   const sc = r.scope;
-  if (isProjectWide(r)) return null;
+  if (isProjectWide(r) || !inWithin(r, { tool: s.tool ?? "", path: s.path, command: s.command, root: s.root })) return null;
   let how = null;
   if (sc.paths?.length) {
     const targets = s.path ? [normPath(s.path)] : s.command ? pathsIn(s.command) : [];

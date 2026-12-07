@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { mutate } from "../src/store/store.ts";
+import { load, mutate } from "../src/store/store.ts";
 import { readSession, updateSession } from "../src/state/session.ts";
 import { namedPaths, select } from "../src/recall/select.ts";
 import { mdRules } from "../src/enforce/mdrules.ts";
@@ -94,34 +94,61 @@ test("S21 a long forbidding rule is never dropped for a shorter positive one", (
   assert.deepEqual(seen(data), ["r_big"]);
 });
 
-test("S21 a .claude/rules file with paths: reminds and blocks only inside those paths; an unscoped rules file applies everywhere", () => {
-  const { root, turn, act } = session();
-  mkdirSync(join(root, ".claude/rules"), { recursive: true });
-  writeFileSync(join(root, ".claude/rules/web.md"), '---\npaths:\n  - "web/**"\n---\n\n- Never edit `web/legacy.js`\n- Do not use `npm install`\n');
-  writeFileSync(join(root, ".claude/rules/all.md"), "- Never edit `vendor/lib.js`\n");
-  turn();
-  const edit = (file: string) => act("Edit", { file_path: join(root, file), old_string: "a", new_string: "b" }).pre;
-  assert.match(ctx(edit("web/legacy.js")), /web\/legacy\.js/, "inside web/: the reminder");
-  assert.equal(edit("other/legacy.js").json, null, "outside web/: nothing");
-  assert.match(ctx(edit("vendor/lib.js")), /vendor\/lib\.js/, "an unscoped file applies to the whole project");
-  assert.equal(edit("web/other.js").json, null, "inside web/ but not the forbidden file");
-  const cmd = (c: string) => act("Bash", { command: c }).pre;
-  assert.match(ctx(cmd("cd web && npm install")) + ctx(cmd("npm install web/x")), /npm install/, "a command naming a path inside web/");
-  assert.equal(cmd("npm install left-pad").json, null, "no path in web/: the rule does not apply");
+const webRules = (front = '---\npaths:\n  - "web/**"\n---\n', extra = "") => {
+  const s = session();
+  mkdirSync(join(s.root, ".claude/rules"), { recursive: true });
+  writeFileSync(join(s.root, ".claude/rules/web.md"), front + "\n- Never edit `web/legacy.js`\n- Do not use `npm install`\n" + extra);
+  writeFileSync(join(s.root, ".claude/rules/all.md"), "- Never edit `vendor/lib.js`\n");
+  s.turn();
+  return s;
+};
+// each check has its own session: a rule shown once is not shown again, which would hide a miss
+const edited = (file: string) => { const s = webRules(); return s.act("Edit", { file_path: join(s.root, file), old_string: "a", new_string: "b" }).pre; };
+const ran = (command: string) => webRules().act("Bash", { command }).pre;
+
+test("S21 a .claude/rules file with paths: reminds only inside its paths; an unscoped rules file applies everywhere", () => {
+  assert.match(ctx(edited("web/legacy.js")), /web\/legacy\.js/, "inside web/: the reminder");
+  assert.equal(edited("other/legacy.js").json, null, "outside web/: nothing");
+  assert.match(ctx(edited("vendor/lib.js")), /vendor\/lib\.js/, "an unscoped file applies to the whole project");
+});
+
+test("S21.1 M1 a path line in a paths: file is about its own path, the front matter only gates it", () => {
+  assert.equal(edited("web/other.js").json, null, "inside web/ but not the forbidden file");
+  const md = mdRules(webRules().root, []);
+  const path = md.find((r) => r.text.includes("legacy"))!;
+  assert.deepEqual([path.scope.paths, path.scope.within], [["web/legacy.js"], ["web/**"]]);
+});
+
+test("S21.1 M2 the reminder and the guard read the same targets: cd web && npm install", () => {
+  assert.match(ctx(ran("cd web && npm install")), /npm install/, "bare web after cd");
+  assert.match(ctx(ran("npm install web/x")), /npm install/, "a path in web/");
+  assert.equal(ran("npm install left-pad").json, null, "no path in web/: the rule does not apply");
 });
 
 test("S21 a blocking rule from a paths: rules file denies only inside its paths", () => {
-  const { root } = session();
-  mkdirSync(join(root, ".claude/rules"), { recursive: true });
-  writeFileSync(join(root, ".claude/rules/web.md"), "---\npaths: web/**\n---\n- Never edit `web/legacy.js`\n- Do not use `npm install`\n");
+  const { root } = webRules();
   const blocks = mdRules(root, []).map((r) => ({ ...r, enforce: { ...r.enforce, mode: "block" as const } }));
-  assert.equal(blocks.length, 2);
-  assert.deepEqual(blocks.map((r) => r.scope.paths), [["web/**"], ["web/**"]]);
   const denied = (a: Action) => blockedBy(blocks, a).length;
   assert.equal(denied({ tool: "Edit", path: "web/legacy.js", root }), 1);
   assert.equal(denied({ tool: "Edit", path: "legacy.js", root }), 0);
   assert.equal(denied({ tool: "Bash", command: "npm install web/x", root }), 1);
+  assert.equal(denied({ tool: "Bash", command: "cd web && npm install", root }), 1, "the guard and the reminder agree");
   assert.equal(denied({ tool: "Bash", command: "npm install", root }), 0);
+});
+
+test("S21.1 M3 a stored md rule holds where its rules file's paths: say now", () => {
+  const { root } = webRules();
+  const stored = mdRules(root, []).filter((r) => r.text.includes("npm install")).map((r) => ({ ...r, enforce: { mode: "block" as const } }));
+  add(root, ...stored);
+  const denies = (command: string) => {
+    const all = load(root).rules;
+    return blockedBy([...all, ...mdRules(root, all)], { tool: "Bash", command, root }).length;
+  };
+  assert.deepEqual([denies("npm install web/x"), denies("npm install api/x")], [1, 0]);
+  writeFileSync(join(root, ".claude/rules/web.md"), "---\npaths: api/**\n---\n\n- Never edit `web/legacy.js`\n- Do not use `npm install`\n");
+  assert.deepEqual([denies("npm install web/x"), denies("npm install api/x")], [0, 1], "the new paths");
+  writeFileSync(join(root, ".claude/rules/web.md"), "- Never edit `web/legacy.js`\n- Do not use `npm install`\n");
+  assert.equal(denies("npm install"), 1, "paths: removed: the rule holds everywhere");
 });
 
 test("S21.1 L3 frontPaths: braces keep their commas, comment lines are skipped, an empty list means everywhere", () => {

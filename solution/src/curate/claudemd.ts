@@ -171,14 +171,21 @@ function loadedLines(root: string): (Line & { hash: string })[] {
 /** What a rule laid over by its source says when the source went. */
 export const sourceGoneWhy = (r: Rule) => `source line in ${r.source!.file} changed or was removed`;
 
-/** A promoted CLAUDE.md rule whose line is not in this checkout reads as retired here: it denies and counts nothing. rules.json is never changed for it (another branch may still have the line). */
+/** A promoted CLAUDE.md rule whose line is not in this checkout reads as retired here: it denies and counts nothing; one from a rules file holds where that file's `paths:` say now. rules.json is never changed for it (another branch may still have the line). */
 export function overlaySource(root: string, rules: Rule[]): Rule[] {
-  let hashes: Set<string> | undefined;
+  let lines: Map<string, Line> | undefined;
   for (const r of rules) {
     if (!r.source || r.status !== "active") continue;
     try {
-      hashes ??= new Set(loadedLines(root).map((l) => l.hash));
-      if (!hashes.has(r.source.hash)) (r.status = "retired"), (r.ended = { at: new Date().toISOString(), why: sourceGoneWhy(r) });
+      lines ??= new Map(loadedLines(root).map((l) => [l.hash, l]));
+      const l = lines.get(r.source.hash);
+      if (!l) (r.status = "retired"), (r.ended = { at: new Date().toISOString(), why: sourceGoneWhy(r) });
+      else if (r.id.startsWith("md_")) {
+        // the line's rules file as it is now: a changed or removed `paths:` changes where the stored rule holds
+        const { within: _, ...scope } = r.scope;
+        const now = frontPaths(root, l.file);
+        r.scope = now?.length ? { ...scope, within: now } : scope;
+      }
     } catch {
       /* cannot tell: the rule stays */
     }
