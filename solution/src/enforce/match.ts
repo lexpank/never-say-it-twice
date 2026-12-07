@@ -246,10 +246,17 @@ function projectPath(t: string, root?: string): string | undefined {
 /** A command with a simple command too long to check against patterns: a block rule cannot vouch for it (S20.1). Quoted text counts as nothing, a heredoc body is skipped. */
 export const unchecked = (command: string): boolean => segments(command).some((s) => text(s.words).length > MAX_SUBJECT);
 
+/** A rule from a `.claude/rules` file with `paths:` (md_ id, paths in its scope) holds only for actions inside those paths: the file edited, or a path a command names. */
+function outsideScope(r: Rule, a: Action): boolean {
+  if (!r.id.startsWith("md_") || !r.scope.paths?.length) return false;
+  const targets = a.tool === "Bash" ? segments(a.command ?? "").flatMap((s) => [...s.words.map((w) => w.s), ...s.writes]).map((t) => projectPath(t, a.root)) : [a.path && normPath(a.path)];
+  return !targets.some((p) => !!p && tokenMatchesAny(p, r.scope.paths));
+}
+
 /** Is this action the forbidden one? */
 export function hits(r: Rule, a: Action): boolean {
   const m = matchOf(r);
-  if (!m) return false;
+  if (!m || outsideScope(r, a)) return false;
   if (a.tool === "Bash") {
     const segs = segments(a.command ?? "");
     if (m.commands?.some((p) => { const re = regex(p); return segs.some((s) => commandStarts(s.words).some((i) => { const w = s.words.slice(i); const bare = w[0] && !w[0].q ? [{ ...w[0], s: w[0].s.replace(/^.*\//, "") }, ...w.slice(1)] : w; return [w, bare].some((x) => re.exec(text(x).slice(0, MAX_SUBJECT))?.index === 0); })); })) return true;

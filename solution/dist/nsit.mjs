@@ -913,9 +913,25 @@ var lineHash = (text3) => createHash("sha1").update(text3.split(/(`[^`]*`)/).map
 function sourceLine(root, r) {
   return r.source ? loadedLines(root).find((l) => l.hash === r.source.hash) : void 0;
 }
+function frontPaths(root, file3) {
+  if (!file3.startsWith(".claude/rules/")) return void 0;
+  try {
+    const m2 = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync5(join4(root, file3), "utf8"));
+    const lines = m2?.[1].split(/\r?\n/) ?? [];
+    const at2 = lines.findIndex((l) => /^paths\s*:/.test(l));
+    if (at2 < 0) return void 0;
+    const inline = lines[at2].replace(/^paths\s*:/, "").trim();
+    const items = inline ? inline.replace(/^\[|\]$/g, "").split(",") : lines.slice(at2 + 1).filter((l, i, a) => a.slice(0, i + 1).every((x) => /^\s*-\s/.test(x))).map((l) => l.replace(/^\s*-\s*/, ""));
+    const out = items.map((x) => x.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+    return out.length ? out : void 0;
+  } catch {
+    return void 0;
+  }
+}
+var appliesHere = (root, file3) => loadedAtStart(root, file3) || !!frontPaths(root, file3);
 function loadedLines(root) {
   const ok2 = /* @__PURE__ */ new Map();
-  return scan(root).lines.filter((l) => ok2.get(l.file) ?? (ok2.set(l.file, loadedAtStart(root, l.file)), ok2.get(l.file))).map((l) => ({ ...l, hash: lineHash(l.part ?? l.text) }));
+  return scan(root).lines.filter((l) => ok2.get(l.file) ?? (ok2.set(l.file, appliesHere(root, l.file)), ok2.get(l.file))).map((l) => ({ ...l, hash: lineHash(l.part ?? l.text) }));
 }
 var sourceGoneWhy = (r) => `source line in ${r.source.file} changed or was removed`;
 function overlaySource(root, rules) {
@@ -1727,9 +1743,14 @@ function projectPath(t, root) {
   return p.startsWith("/") ? root ? relativeTo(root, p) : void 0 : normPath(p);
 }
 var unchecked = (command) => segments(command).some((s) => text(s.words).length > MAX_SUBJECT);
+function outsideScope(r, a) {
+  if (!r.id.startsWith("md_") || !r.scope.paths?.length) return false;
+  const targets = a.tool === "Bash" ? segments(a.command ?? "").flatMap((s) => [...s.words.map((w) => w.s), ...s.writes]).map((t) => projectPath(t, a.root)) : [a.path && normPath(a.path)];
+  return !targets.some((p) => !!p && tokenMatchesAny(p, r.scope.paths));
+}
 function hits(r, a) {
   const m2 = matchOf(r);
-  if (!m2) return false;
+  if (!m2 || outsideScope(r, a)) return false;
   if (a.tool === "Bash") {
     const segs = segments(a.command ?? "");
     if (m2.commands?.some((p) => {
@@ -1798,7 +1819,7 @@ function derive(root) {
   const rules = [];
   const ctx = contextFor(root);
   for (const l of scan(root).lines) {
-    if (!loadedAtStart(root, l.file) || scrub(l.file, ctx).text !== l.file) continue;
+    if (!appliesHere(root, l.file) || scrub(l.file, ctx).text !== l.file) continue;
     const text3 = l.part ?? l.text;
     const { commands, paths, vcs, tpl } = forbidden(text3);
     if (!commands.length && !paths.length) continue;
@@ -1807,6 +1828,7 @@ function derive(root) {
       when = statSync6(join6(root, l.file)).mtime.toISOString();
     } catch {
     }
+    const only = frontPaths(root, l.file);
     rules.push({
       id: "md_" + lineHash(text3).slice(0, 8),
       // from the words only: a move keeps the id and its count
@@ -1815,7 +1837,7 @@ function derive(root) {
       who: "user",
       when,
       kind: "constraint",
-      scope: commands.length ? { commands } : { paths },
+      scope: commands.length ? { commands, ...only ? { paths: only } : {} } : { paths: only ?? paths },
       // explicit where the generic reading of the text would not find the form again (a template) or Edit must stay free (commit/add)
       ...commands.length && tpl ? { enforce: { mode: "remind", match: { commands }, derived: true } } : !commands.length && vcs ? { enforce: { mode: "remind", match: { paths, tools: [] }, derived: true } } : {},
       source: { file: l.file, line: l.line, hash: lineHash(text3) },

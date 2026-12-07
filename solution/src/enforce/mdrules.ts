@@ -2,7 +2,7 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import type { Rule } from "../store/schema.ts";
-import { lineHash, loadedAtStart, readCache, scan, sourceGoneWhy, updateCache } from "../curate/claudemd.ts";
+import { appliesHere, frontPaths, lineHash, readCache, scan, sourceGoneWhy, updateCache } from "../curate/claudemd.ts";
 import { contextFor, scrub } from "../secrets/scrub.ts";
 import { compare, prep } from "../curate/compare.ts";
 import { CLAUSE, FORBID, forbiddenCommands, forbiddenPaths, inverted, templates } from "./match.ts";
@@ -66,7 +66,7 @@ function derive(root: string): Rule[] {
   const rules: Rule[] = [];
   const ctx = contextFor(root);
   for (const l of scan(root).lines) {
-    if (!loadedAtStart(root, l.file) || scrub(l.file, ctx).text !== l.file) continue; // a secret in the file name: no rule from that file
+    if (!appliesHere(root, l.file) || scrub(l.file, ctx).text !== l.file) continue; // a secret in the file name: no rule from that file
     const text = l.part ?? l.text;
     const { commands, paths, vcs, tpl } = forbidden(text);
     if (!commands.length && !paths.length) continue;
@@ -76,6 +76,7 @@ function derive(root: string): Rule[] {
     } catch {
       /* the file went away: the rule dies with the next scan */
     }
+    const only = frontPaths(root, l.file); // a rules file with `paths:` holds only inside them: they become the rule's scope and gate its forbidden form
     rules.push({
       id: "md_" + lineHash(text).slice(0, 8), // from the words only: a move keeps the id and its count
       text,
@@ -83,7 +84,7 @@ function derive(root: string): Rule[] {
       who: "user",
       when,
       kind: "constraint",
-      scope: commands.length ? { commands } : { paths },
+      scope: commands.length ? { commands, ...(only ? { paths: only } : {}) } : { paths: only ?? paths },
       // explicit where the generic reading of the text would not find the form again (a template) or Edit must stay free (commit/add)
       ...(commands.length && tpl ? { enforce: { mode: "remind" as const, match: { commands }, derived: true } } : !commands.length && vcs ? { enforce: { mode: "remind" as const, match: { paths, tools: [] }, derived: true } } : {}),
       source: { file: l.file, line: l.line, hash: lineHash(text) },

@@ -233,6 +233,12 @@ A rule can only enforce these actions (one table in `src/enforce/actions.ts`; re
 - A blocking `CLAUDE.md` rule says which line it came from, and is tied to it: `rules.json` keeps `source` (`file`, `line`, `hash` of the line's words). If the line is reworded or removed the rule stops applying at once, in this checkout only: `rules.json` is not changed (a branch that still has the line keeps its rule), the next session says so once, and the rule's count is forgotten, so a line that comes back starts with none. If the line only moves, even to another loaded file, the rule, its id and its count stay.
 - `/forget <id>` retires a rule that was read wrongly.
 
+### Recall: ranking, budget, project instructions (S21)
+- **What is shown first:** rules that forbid something, then lessons, then rules that matched by path, by command, by topic; ties go to the rule broken more often, then the newest. One renderer serves the briefing, prompt recall and `PreToolUse` recall: it adds only whole entries that fit (at most 3 per tool call or prompt, 12 in the briefing, about 4,000 characters per message). A forbidding rule is never skipped for a shorter positive one.
+- **Seen means shown:** only rules that were rendered are marked as seen. The rest stay unseen and are named in one line, `+3 more rules apply here (r_ab12, r_cd34, r_ef56): list_rules for the text.` (also for what the 6,000-character session cap holds back; forbidding rules and lessons still speak past it). A resumed session is briefed with what did not fit before.
+- **A prompt that names a path:** a backticked token that looks like a path or exists in the project, or a word with a `/` or a file extension that exists in the project. A rule scoped to paths is then recalled by topic only if a named path is in its scope; unscoped rules keep topic recall, and a prompt with no path is unchanged.
+- **Project instructions, supported subset:** the root `CLAUDE.md` and `.claude/CLAUDE.md` apply to the whole project. A `.claude/rules/*.md` file with `paths:` in its front matter (a list, an inline list or one comma-separated line) applies only to those paths: its forbidding lines get them as scope, so they remind there and, once blocking, deny only there (an edit inside the paths, or a command that names a path inside them). Not supported: nested `CLAUDE.md` files in subfolders, `@imports`, `CLAUDE.local.md` (not read at all), and YAML in `paths:` beyond a flat list.
+
 ## Development
 
 ```

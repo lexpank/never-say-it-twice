@@ -127,10 +127,33 @@ export function sourceLine(root: string, r: Rule): Line | undefined {
   return r.source ? loadedLines(root).find((l) => l.hash === r.source!.hash) : undefined;
 }
 
+/**
+ * The `paths:` globs in a .claude/rules/*.md front matter (a list, an inline list or a comma-separated line), or undefined without any.
+ * shortcut: a flat `paths:` key only (no nested YAML), upgrade if rules files need more.
+ */
+export function frontPaths(root: string, file: string): string[] | undefined {
+  if (!file.startsWith(".claude/rules/")) return undefined;
+  try {
+    const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(join(root, file), "utf8"));
+    const lines = m?.[1]!.split(/\r?\n/) ?? [];
+    const at = lines.findIndex((l) => /^paths\s*:/.test(l));
+    if (at < 0) return undefined;
+    const inline = lines[at]!.replace(/^paths\s*:/, "").trim();
+    const items = inline ? inline.replace(/^\[|\]$/g, "").split(",") : lines.slice(at + 1).filter((l, i, a) => a.slice(0, i + 1).every((x) => /^\s*-\s/.test(x))).map((l) => l.replace(/^\s*-\s*/, ""));
+    const out = items.map((x) => x.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+    return out.length ? out : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Lines whose rules apply: those Claude loads at the start, and those of a rules file scoped by `paths:` (scoped to those paths). */
+export const appliesHere = (root: string, file: string) => loadedAtStart(root, file) || !!frontPaths(root, file);
+
 /** The loaded instruction lines with their hashes: one scan, each file's `paths:` check once. */
 function loadedLines(root: string): (Line & { hash: string })[] {
   const ok = new Map<string, boolean>();
-  return scan(root).lines.filter((l) => ok.get(l.file) ?? (ok.set(l.file, loadedAtStart(root, l.file)), ok.get(l.file))).map((l) => ({ ...l, hash: lineHash(l.part ?? l.text) }));
+  return scan(root).lines.filter((l) => ok.get(l.file) ?? (ok.set(l.file, appliesHere(root, l.file)), ok.get(l.file))).map((l) => ({ ...l, hash: lineHash(l.part ?? l.text) }));
 }
 
 /** What a rule laid over by its source says when the source went. */
