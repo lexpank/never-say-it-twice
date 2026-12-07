@@ -1,5 +1,6 @@
 // MCP tools: the structured way to write and read project memory. Each returns short plain text.
 import { load, mutate, newId, writeLife } from "../store/store.ts";
+import { MAX_PATTERN, patternProblem, safeRegex } from "../enforce/saferegex.ts";
 import { audit } from "../util/log.ts";
 import { readLife } from "../store/lifestate.ts";
 import type { Enforce, Expiry, Kind, Rule, Scope, Who } from "../store/schema.ts";
@@ -78,11 +79,8 @@ function cleanPaths(paths: string[] | undefined, root: string): string[] | undef
 
 function checkRegexes(list: string[] | undefined): string[] | undefined {
   for (const c of list ?? []) {
-    try {
-      new RegExp(c);
-    } catch (e) {
-      throw new InputError(`command pattern ${JSON.stringify(c)} is not a valid regular expression: ${(e as Error).message}`);
-    }
+    const why = patternProblem(c);
+    if (why) throw new InputError(`command pattern ${JSON.stringify(c.slice(0, 80))} is refused: ${why}. Use a plain, simple regular expression (at most ${MAX_PATTERN} characters, no backreferences, no nested quantifiers like (a+)+).`);
   }
   return list;
 }
@@ -341,13 +339,7 @@ const remember: Tool = {
 function linkFailure(root: string, lesson: Rule, failureCommand: string | undefined): void {
   try {
     const wanted = failureCommand && cleanCommand(root, failureCommand);
-    const regexes = (lesson.scope.commands ?? []).flatMap((c) => {
-      try {
-        return [new RegExp(c)];
-      } catch {
-        return [];
-      }
-    });
+    const regexes = (lesson.scope.commands ?? []).flatMap((c) => safeRegex(c) ?? []);
     updateLog(root, (log) => {
       // One failure is the lesson's: the named command's, else the latest the regexes match.
       const latest = (es: [string, FailureEntry][]) => es.sort(([, a], [, b]) => (a.lastAt < b.lastAt ? 1 : -1))[0]?.[1];
@@ -601,6 +593,12 @@ export function scorecard(root: string, stored: Rule[]): string {
   return lines.join("\n");
 }
 
+/** A stored command pattern outside the safe subset is switched off (S20): say so, with the reason. */
+const unsafeNote = (r: Rule) => {
+  const bad = [...(r.scope.commands ?? []), ...(r.enforce?.match?.commands ?? [])].map(patternProblem).find(Boolean);
+  return bad ? `⛔ command pattern disabled (${bad}): fix it with update_rule` : "";
+};
+
 const listRules: Tool = {
   name: "list_rules",
   description: "List this project's remembered rules (decisions, constraints, lessons, preferences), with who said them, when and why.",
@@ -637,7 +635,7 @@ const listRules: Tool = {
     const stats = readStats(root);
     const lines = rules.map((r) => {
       const n = violationCount(stats[r.id]);
-      const meta = [r.probation ? "🌱 learned, unconfirmed" : "", r.enforce?.mode === "block" ? "⛔ block" : "", notEnforceable(r.enforce?.match?.tools).length ? `not enforceable: ${notEnforceable(r.enforce?.match?.tools).join(", ")}` : "", n ? `⚠ broken ${n}×` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
+      const meta = [r.probation ? "🌱 learned, unconfirmed" : "", r.enforce?.mode === "block" ? "⛔ block" : "", notEnforceable(r.enforce?.match?.tools).length ? `not enforceable: ${notEnforceable(r.enforce?.match?.tools).join(", ")}` : "", n ? `⚠ broken ${n}×` : "", unsafeNote(r), `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
       return `- [${r.id}] ${r.text}${r.why ? ` (why: ${r.why})` : ""} — ${meta.join(" · ")}`;
     });
     return text(lines.join("\n"));

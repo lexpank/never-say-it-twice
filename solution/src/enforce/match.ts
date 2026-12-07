@@ -4,6 +4,7 @@ import type { Rule } from "../store/schema.ts";
 import { normPath, tokenMatchesAny } from "../recall/glob.ts";
 import { relativeTo } from "../store/paths.ts";
 import { EDIT_TOOLS, isEnforceable } from "./actions.ts";
+import { safeRegex } from "./saferegex.ts";
 
 /** root: the project folder, to turn absolute paths in a command into project paths. */
 export type Action = { tool: string; path?: string; command?: string; root?: string };
@@ -14,13 +15,8 @@ export const FORBID = /\b(?:not(?!\s+(?:every|all|always|only|just|necessarily|e
 /** A forbid clause runs to the next , ; dash, ": ", "(" or sentence end: a "." inside a name (deploy.sh) or a backtick span does not end it. */
 export const CLAUSE = /^(?:`[^`]*`|(?! [-–—] |[—–]|: |\()[^.;,\n`]|\.(?=\S))*/;
 
-const regex = (p: string) => {
-  try {
-    return new RegExp(p);
-  } catch {
-    return /(?!)/;
-  }
-};
+/** A pattern outside the safe subset (or invalid) never matches. */
+const regex = (p: string) => safeRegex(p) ?? /(?!)/;
 
 /** A clause that says what to do, not what to avoid: "forget to run X", "push without running X", "outside src/". */
 export const inverted = (clause: string) => /^\s*(?:ever\s+)?(?:forget|skip|miss|omit)\b/i.test(clause) || /\b(?:without|outside|other than|unless|except)\b/i.test(clause);

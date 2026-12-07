@@ -2,6 +2,7 @@
 import type { Kind, Rule } from "../store/schema.ts";
 import { normPath, pathsIn, tokenMatchesAny } from "./glob.ts";
 import { stem, words } from "./topics.ts";
+import { safeRegex } from "../enforce/saferegex.ts";
 
 export type Situation = {
   /** Project-relative path of the file the tool is about to touch. */
@@ -36,13 +37,7 @@ export function isProjectWide(r: Rule): boolean {
 export const isBriefed = (r: Rule) => !r.scope.paths?.length && !r.backedBy; // a rule backed by a check is not briefed: the check carries it
 
 function commandMatches(command: string, patterns: string[] | undefined): boolean {
-  return !!patterns?.some((p) => {
-    try {
-      return new RegExp(p).test(command);
-    } catch {
-      return false;
-    }
-  });
+  return !!patterns?.some((p) => safeRegex(p)?.test(command));
 }
 
 /** Does this rule apply to an action (a tool about to run)? Every scope the rule names must fit. */

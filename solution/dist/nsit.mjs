@@ -1428,16 +1428,72 @@ var isEnforceable = (tool2) => ENFORCE_TOOLS.some((t) => t.toLowerCase() === too
 var notEnforceable = (tools) => (tools ?? []).filter((t) => !isEnforceable(t));
 var renderTable = () => ["| Action | Tools | Matched by | What counts |", "|---|---|---|---|", ...ENFORCEABLE.map((a) => `| ${a.action} | ${a.tools.map((t) => `\`${t}\``).join(", ")} | ${a.matcher} | ${a.how} |`)].join("\n");
 
+// src/enforce/saferegex.ts
+var MAX_PATTERN = 200;
+var MAX_LOOKBEHIND = 20;
+var MAX_QUANTIFIED_GROUPS = 6;
+var MAX_DOT_STARS = 3;
+var WORDS_TAIL = String.raw`(?:\s+\S+)*`;
+var WRAPPER_PREFIX = `(?:^|&&|\\|\\||[;|\\n])\\s*(?:(?:sudo|time|env|[A-Za-z_]\\w*=(?:'[^']*'|"[^"]*"|\\S*))\\s+)*(?:\\S*\\/)?`;
+function patternProblem(pattern) {
+  let p = pattern.split(WORDS_TAIL).join("").split(WRAPPER_PREFIX).join("");
+  if (p.length > MAX_PATTERN) return `longer than ${MAX_PATTERN} characters`;
+  try {
+    new RegExp(pattern);
+  } catch (e) {
+    return `not a valid regular expression: ${e.message}`;
+  }
+  const stack = [{ q: false, alt: false, start: 0, behind: false }];
+  let quantified = 0, dots = 0, last = "";
+  const quant = (at2) => {
+    const c = p[at2];
+    if (c === "*" || c === "+") return 1;
+    if (c === "?") return -1;
+    const m2 = c === "{" ? /^\{(\d+)(,(\d*))?\}/.exec(p.slice(at2)) : null;
+    return m2 ? m2[2] || Number(m2[1]) > 1 ? 1 : -1 : 0;
+  };
+  for (let i = 0; i < p.length; i++) {
+    const c = p[i];
+    if (c === "\\") {
+      if (/[1-9k]/.test(p[i + 1] ?? "")) return "uses a backreference";
+      last = p.slice(i, i + 2);
+      i++;
+    } else if (c === "[") {
+      for (i++; i < p.length && p[i] !== "]"; i++) if (p[i] === "\\") i++;
+      last = "[]";
+    } else if (c === "(") {
+      stack.push({ q: false, alt: false, start: i, behind: p.startsWith("(?<=", i) || p.startsWith("(?<!", i) });
+      last = "";
+    } else if (c === "|") stack.at(-1).alt = true;
+    else if (c === ")") {
+      const g = stack.pop();
+      if (!g || !stack.length) return "unbalanced parentheses";
+      if (g.behind && i - g.start - 4 > MAX_LOOKBEHIND) return `a lookbehind longer than ${MAX_LOOKBEHIND} characters`;
+      const k = quant(i + 1);
+      if (k) quantified++;
+      if (k > 0 && (g.q || g.alt)) return "a repeated group that holds a quantifier or alternatives (nested quantifiers)";
+      stack.at(-1).q ||= g.q;
+      stack.at(-1).alt ||= g.alt;
+      last = ")";
+    } else if (c === "*" || c === "+" || c === "{" && quant(i) !== 0) {
+      if (last === "." && ++dots > MAX_DOT_STARS) return `more than ${MAX_DOT_STARS} open-ended .* or .+`;
+      if (last !== ")") stack.at(-1).q = true;
+      if (c === "{") i = p.indexOf("}", i);
+      last = "";
+    } else last = c;
+  }
+  return quantified > MAX_QUANTIFIED_GROUPS ? `more than ${MAX_QUANTIFIED_GROUPS} quantified groups` : void 0;
+}
+var cache3 = /* @__PURE__ */ new Map();
+function safeRegex(pattern) {
+  if (!cache3.has(pattern)) cache3.set(pattern, patternProblem(pattern) ? void 0 : new RegExp(pattern));
+  return cache3.get(pattern);
+}
+
 // src/enforce/match.ts
 var FORBID = /\b(?:not(?!\s+(?:every|all|always|only|just|necessarily|each)\b)|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
 var CLAUSE = /^(?:`[^`]*`|(?! [-–—] |[—–]|: |\()[^.;,\n`]|\.(?=\S))*/;
-var regex = (p) => {
-  try {
-    return new RegExp(p);
-  } catch {
-    return /(?!)/;
-  }
-};
+var regex = (p) => safeRegex(p) ?? /(?!)/;
 var inverted = (clause) => /^\s*(?:ever\s+)?(?:forget|skip|miss|omit)\b/i.test(clause) || /\b(?:without|outside|other than|unless|except)\b/i.test(clause);
 function forbiddenCommands(text3, commands) {
   return commands.filter((p) => {
@@ -1748,13 +1804,7 @@ function isProjectWide(r) {
 }
 var isBriefed = (r) => !r.scope.paths?.length && !r.backedBy;
 function commandMatches(command, patterns) {
-  return !!patterns?.some((p) => {
-    try {
-      return new RegExp(p).test(command);
-    } catch {
-      return false;
-    }
-  });
+  return !!patterns?.some((p) => safeRegex(p)?.test(command));
 }
 function actionMatch(r, s) {
   const sc = r.scope;
@@ -2884,7 +2934,7 @@ function parseCommand(command, error = "") {
   const pick = x ?? found2.at(-1);
   if (!pick) return void 0;
   const program = pick.words.join(" ");
-  const prefix = `(?:^|&&|\\|\\||[;|\\n])\\s*(?:(?:sudo|time|env|[A-Za-z_]\\w*=(?:'[^']*'|"[^"]*"|\\S*))\\s+)*(?:\\S*\\/)?`;
+  const prefix = WRAPPER_PREFIX;
   const regex2 = x && prefix + [...pick.lead, ...pick.words].map(esc3).join("\\s+") + "(?=\\s|$)";
   const script = PACKAGE_MANAGERS.has(pick.base) && pick.words[1] === "run" ? pick.words[2] : void 0;
   return { program, base: pick.base, family: FAMILY.get(pick.base) ?? pick.base, filtered: pick.filtered, ...regex2 ? { regex: regex2 } : {}, ...script ? { script } : {} };
@@ -3302,13 +3352,7 @@ function asked(prompt, rules) {
     const m2 = isLive(r) && r.enforce?.mode !== "block" ? matchOf(r) : void 0;
     if (!m2) return false;
     const prefix = (g) => g.split(/[*?{]/)[0].replace(/\/$/, "");
-    return !!m2.commands?.some((c) => {
-      try {
-        return new RegExp(c).test(prompt);
-      } catch {
-        return false;
-      }
-    }) || !!m2.paths?.some((g) => prefix(g) && prompt.includes(prefix(g)));
+    return !!m2.commands?.some((c) => safeRegex(c)?.test(prompt)) || !!m2.paths?.some((g) => prefix(g) && prompt.includes(prefix(g)));
   }).map((r) => r.id);
 }
 var AFFIRM = /^\s*(yes|yep|yeah|y|ok(ay)?|sure|go ahead|do it|proceed|fine|please do|confirmed?)\b/i;
@@ -3656,7 +3700,7 @@ function succeeded(payload, root) {
   if (worked.filtered && !f.how) return;
   const failedCmd = parseCommand(f.command, f.error);
   if (!failedCmd || isTypo(failedCmd.base, worked.base) || isTransient(f.error)) return;
-  const overlap = !!failedCmd.regex && new RegExp(failedCmd.regex).test(cleaned);
+  const overlap = !!failedCmd.regex && !!safeRegex(failedCmd.regex)?.test(cleaned);
   if (!f.how && (f.count < 2 || overlap)) return;
   const regex2 = failedCmd.regex && overlap ? distinguish(failedCmd.regex, cleaned) : failedCmd.regex;
   let known = false;
@@ -3869,11 +3913,8 @@ function cleanPaths(paths, root) {
 }
 function checkRegexes(list) {
   for (const c of list ?? []) {
-    try {
-      new RegExp(c);
-    } catch (e) {
-      throw new InputError(`command pattern ${JSON.stringify(c)} is not a valid regular expression: ${e.message}`);
-    }
+    const why = patternProblem(c);
+    if (why) throw new InputError(`command pattern ${JSON.stringify(c.slice(0, 80))} is refused: ${why}. Use a plain, simple regular expression (at most ${MAX_PATTERN} characters, no backreferences, no nested quantifiers like (a+)+).`);
   }
   return list;
 }
@@ -4098,13 +4139,7 @@ var remember = {
 function linkFailure(root, lesson, failureCommand) {
   try {
     const wanted = failureCommand && cleanCommand(root, failureCommand);
-    const regexes = (lesson.scope.commands ?? []).flatMap((c) => {
-      try {
-        return [new RegExp(c)];
-      } catch {
-        return [];
-      }
-    });
+    const regexes = (lesson.scope.commands ?? []).flatMap((c) => safeRegex(c) ?? []);
     updateLog(root, (log) => {
       const latest = (es) => es.sort(([, a], [, b]) => a.lastAt < b.lastAt ? 1 : -1)[0]?.[1];
       const all = Object.entries(log);
@@ -4332,6 +4367,10 @@ function scorecard(root, stored) {
   if (inj) lines.push(`Context used: this session ~${kchars(inj.latest.chars)} (${inj.latest.events} message${inj.latest.events === 1 ? "" : "s"} added) \xB7 avg ~${kchars(inj.avg)}/session (cap ${kchars(MAX_SESSION_CHARS)})`);
   return lines.join("\n");
 }
+var unsafeNote = (r) => {
+  const bad = [...r.scope.commands ?? [], ...r.enforce?.match?.commands ?? []].map(patternProblem).find(Boolean);
+  return bad ? `\u26D4 command pattern disabled (${bad}): fix it with update_rule` : "";
+};
 var listRules = {
   name: "list_rules",
   description: "List this project's remembered rules (decisions, constraints, lessons, preferences), with who said them, when and why.",
@@ -4368,7 +4407,7 @@ var listRules = {
     const stats = readStats(root);
     const lines = rules.map((r) => {
       const n = violationCount(stats[r.id]);
-      const meta = [r.probation ? "\u{1F331} learned, unconfirmed" : "", r.enforce?.mode === "block" ? "\u26D4 block" : "", notEnforceable(r.enforce?.match?.tools).length ? `not enforceable: ${notEnforceable(r.enforce?.match?.tools).join(", ")}` : "", n ? `\u26A0 broken ${n}\xD7` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
+      const meta = [r.probation ? "\u{1F331} learned, unconfirmed" : "", r.enforce?.mode === "block" ? "\u26D4 block" : "", notEnforceable(r.enforce?.match?.tools).length ? `not enforceable: ${notEnforceable(r.enforce?.match?.tools).join(", ")}` : "", n ? `\u26A0 broken ${n}\xD7` : "", unsafeNote(r), `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
       return `- [${r.id}] ${r.text}${r.why ? ` (why: ${r.why})` : ""} \u2014 ${meta.join(" \xB7 ")}`;
     });
     return text2(lines.join("\n"));

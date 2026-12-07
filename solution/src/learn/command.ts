@@ -1,6 +1,7 @@
 // Reading a shell command: which program ran, which family of alternatives it belongs to, and a regex
 // that a lesson about it can use. Plain string work, no real shell parsing.
 import { basename } from "node:path";
+import { WRAPPER_PREFIX } from "../enforce/saferegex.ts";
 
 // Programs that are alternatives to each other: a failure of one pairs with a success of another.
 const FAMILIES: Record<string, string[]> = {
@@ -92,7 +93,7 @@ export function parseCommand(command: string, error = ""): Parsed | undefined {
   const pick = x ?? found.at(-1);
   if (!pick) return undefined;
   const program = pick.words.join(" ");
-  const prefix = "(?:^|&&|\\|\\||[;|\\n])\\s*(?:(?:sudo|time|env|[A-Za-z_]\\w*=(?:'[^']*'|\"[^\"]*\"|\\S*))\\s+)*(?:\\S*\\/)?";
+  const prefix = WRAPPER_PREFIX;
   const regex = x && prefix + [...pick.lead, ...pick.words].map(esc).join("\\s+") + "(?=\\s|$)";
   const script = PACKAGE_MANAGERS.has(pick.base) && pick.words[1] === "run" ? pick.words[2] : undefined;
   return { program, base: pick.base, family: FAMILY.get(pick.base) ?? pick.base, filtered: pick.filtered, ...(regex ? { regex } : {}), ...(script ? { script } : {}) };
