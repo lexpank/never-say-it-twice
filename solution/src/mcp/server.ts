@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import { TOOLS, runTool, text, type Tool } from "./tools.ts";
 import { projectRoot } from "../store/paths.ts";
 import { audit } from "../util/log.ts";
-import { contextFor, scrubDeep } from "../secrets/scrub.ts";
+import { contextFor, scrubClip, scrubDeep } from "../secrets/scrub.ts";
 
 /** Every reply is scrubbed with the project's known values, whatever built it. Claude still gets the message. */
 function clean<T>(reply: T, root: string): T {
@@ -50,18 +50,18 @@ export function dispatch(req: Req, root: string, tools: Tool[] = TOOLS): Res | n
     case "tools/call": {
       const name = req.params?.name;
       const tool = tools.find((t) => t.name === name);
-      if (!tool) return fail(-32602, `unknown tool: ${String(name)}`);
+      if (!tool) return fail(-32602, `unknown tool: ${scrubClip(String(name), 100, root)}`);
       const args = (req.params?.arguments ?? {}) as Record<string, unknown>;
       try {
         return ok(clean(runTool(tool, args, root), root));
       } catch (e) {
-        const msg = String((e as Error)?.message ?? e).slice(0, 300);
+        const msg = scrubClip(String((e as Error)?.message ?? e), 300, root, "");
         audit(root, { event: "tool-error", tool: tool.name, error: msg });
         return ok(clean(text(`${tool.name} failed: ${msg}`, true), root));
       }
     }
     default:
-      return isNotification ? null : fail(-32601, `method not found: ${req.method}`);
+      return isNotification ? null : fail(-32601, `method not found: ${scrubClip(String(req.method), 100, root)}`);
   }
 }
 

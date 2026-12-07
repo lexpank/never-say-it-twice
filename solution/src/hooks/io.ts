@@ -3,7 +3,7 @@
 import { audit } from "../util/log.ts";
 import { projectRoot } from "../store/paths.ts";
 import { updateSession } from "../state/session.ts";
-import { contextFor, scrubDeep } from "../secrets/scrub.ts";
+import { contextFor, scrubClip, scrubDeep } from "../secrets/scrub.ts";
 
 export type HookPayload = {
   session_id?: string;
@@ -22,7 +22,7 @@ export type Handler = (payload: HookPayload, root: string) => HookOutput | void 
 export const CONTEXT_CAP = 4_000;
 
 export function context(event: string, text: string): HookOutput {
-  const t = text.length > CONTEXT_CAP ? text.slice(0, CONTEXT_CAP - 20) + "\n…(more omitted)" : text;
+  const t = scrubClip(text, CONTEXT_CAP, projectRoot(), "\n…(more omitted)");
   return { hookSpecificOutput: { hookEventName: event, additionalContext: t } };
 }
 
@@ -63,7 +63,7 @@ export async function handle(raw: string, handler: Handler): Promise<string> {
     if (out) meter(root, payload, out);
     return out ? JSON.stringify(out) : "";
   } catch (e) {
-    audit(root, { event: "hook-error", hook: payload.hook_event_name, error: String((e as Error)?.message ?? e).slice(0, 300) });
+    audit(root, { event: "hook-error", hook: payload.hook_event_name, error: scrubClip(String((e as Error)?.message ?? e), 300, root, "") });
     return "";
   }
 }

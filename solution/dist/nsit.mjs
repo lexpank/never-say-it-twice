@@ -450,6 +450,10 @@ function scrubDeep(value, ctx, out = [], strict = false, key) {
   }
   return value;
 }
+function scrubClip(text3, n, root, tail = "...") {
+  const t = scrub(text3, contextFor(root)).text;
+  return t.length > n ? t.slice(0, n - tail.length) + tail : t;
+}
 function mostlySecret(scrubbed) {
   const words3 = scrubbed.split(MARK).join(" ").match(/[A-Za-z]{2,}/g) ?? [];
   return words3.length < 3;
@@ -945,7 +949,7 @@ function cleanupSessions(root) {
 // src/hooks/io.ts
 var CONTEXT_CAP = 4e3;
 function context(event, text3) {
-  const t = text3.length > CONTEXT_CAP ? text3.slice(0, CONTEXT_CAP - 20) + "\n\u2026(more omitted)" : text3;
+  const t = scrubClip(text3, CONTEXT_CAP, projectRoot(), "\n\u2026(more omitted)");
   return { hookSpecificOutput: { hookEventName: event, additionalContext: t } };
 }
 async function readStdin() {
@@ -979,7 +983,7 @@ async function handle(raw, handler) {
     if (out) meter(root, payload, out);
     return out ? JSON.stringify(out) : "";
   } catch (e) {
-    audit(root, { event: "hook-error", hook: payload.hook_event_name, error: String(e?.message ?? e).slice(0, 300) });
+    audit(root, { event: "hook-error", hook: payload.hook_event_name, error: scrubClip(String(e?.message ?? e), 300, root, "") });
     return "";
   }
 }
@@ -1729,7 +1733,7 @@ import { basename as basename2 } from "node:path";
 var DAY = 864e5;
 var RETIRE_AFTER_DAYS = 60;
 var PRUNE_AFTER_DAYS = 90;
-var q = (t) => `"${t.length > 120 ? t.slice(0, 117) + "..." : t}"`;
+var q = (t) => `"${scrubClip(t, 120, projectRoot())}"`;
 var lineRef = (l) => ({ ref: `${l.file}:${l.line}`, text: l.text });
 var ruleRef = (r, ctx) => ({ ref: `[${r.id}]`, text: scrub(r.text, ctx).text, rule: r.id });
 var live = (r) => r.status === "active" || r.status === "stale";
@@ -2346,7 +2350,7 @@ function checkAnchors(r, c) {
       gone.push(`${a} is gone${to ? `; git shows it renamed to ${to}` : ""}`);
     }
   }
-  if (gone.length) return { status: "stale", why: gone.join("; ").slice(0, 300) };
+  if (gone.length) return { status: "stale", why: scrubClip(gone.join("; "), 300, c.root, "") };
   return unknown ? "unknown" : "ok";
 }
 function evaluate(r, c) {
@@ -2428,7 +2432,7 @@ function commandFilter(command, root) {
   };
   return { only, moves };
 }
-var short = (t) => t.length > 90 ? t.slice(0, 87) + "..." : t;
+var short = (t) => scrubClip(t, 90, projectRoot());
 function staleBlock(items) {
   if (!items.length) return "";
   const lines = items.slice(0, 5).map((x) => `- ${short(x.text)} [${x.id}] (${x.why})`);
@@ -4209,18 +4213,18 @@ function dispatch(req, root, tools = TOOLS) {
     case "tools/call": {
       const name = req.params?.name;
       const tool2 = tools.find((t) => t.name === name);
-      if (!tool2) return fail(-32602, `unknown tool: ${String(name)}`);
+      if (!tool2) return fail(-32602, `unknown tool: ${scrubClip(String(name), 100, root)}`);
       const args = req.params?.arguments ?? {};
       try {
         return ok2(clean2(runTool(tool2, args, root), root));
       } catch (e) {
-        const msg = String(e?.message ?? e).slice(0, 300);
+        const msg = scrubClip(String(e?.message ?? e), 300, root, "");
         audit(root, { event: "tool-error", tool: tool2.name, error: msg });
         return ok2(clean2(text2(`${tool2.name} failed: ${msg}`, true), root));
       }
     }
     default:
-      return isNotification ? null : fail(-32601, `method not found: ${req.method}`);
+      return isNotification ? null : fail(-32601, `method not found: ${scrubClip(String(req.method), 100, root)}`);
   }
 }
 function serve() {

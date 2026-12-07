@@ -392,6 +392,12 @@ export function scrubDeep<T>(value: T, ctx: ScrubContext, out: Redaction[] = [],
   return value;
 }
 
+/** Scrub first, then clip to n chars (a clipped secret no longer matches its shape or literal). Appends "..." when it cuts. */
+export function scrubClip(text: string, n: number, root?: string, tail = "..."): string {
+  const t = scrub(text, contextFor(root)).text;
+  return t.length > n ? t.slice(0, n - tail.length) + tail : t;
+}
+
 /**
  * True when what is left after scrubbing is not worth keeping: fewer than three real words
  * outside the removed parts. "Use the staging key: [secret removed]" is kept; a bare key is not.

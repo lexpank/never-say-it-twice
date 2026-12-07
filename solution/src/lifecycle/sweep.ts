@@ -6,10 +6,10 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { load, mutate, writeLife } from "../store/store.ts";
 import { readLife, type Life } from "../store/lifestate.ts";
-import { relInside } from "../store/paths.ts";
+import { projectRoot, relInside } from "../store/paths.ts";
 import type { Expiry, Rule, Status } from "../store/schema.ts";
 import { matchesGlob } from "../recall/glob.ts";
-import { contextFor, scrub } from "../secrets/scrub.ts";
+import { contextFor, scrub, scrubClip } from "../secrets/scrub.ts";
 import { audit } from "../util/log.ts";
 import { anchorMissing } from "./anchors.ts";
 import { branchTips, defaultBranch, hasGit, holdsWork, isAncestor, lsFiles, mergedInto, newG, reflogTip, renamedTo, renames, type G, type Tip } from "./git.ts";
@@ -155,7 +155,7 @@ function checkAnchors(r: Rule, c: Ctx): Verdict | "ok" | "unknown" {
       gone.push(`${a} is gone${to ? `; git shows it renamed to ${to}` : ""}`);
     }
   }
-  if (gone.length) return { status: "stale", why: gone.join("; ").slice(0, 300) };
+  if (gone.length) return { status: "stale", why: scrubClip(gone.join("; "), 300, c.root, "") };
   return unknown ? "unknown" : "ok";
 }
 
@@ -259,7 +259,7 @@ export function commandFilter(command: string, root: string): { only: (r: Rule) 
   return { only, moves };
 }
 
-const short = (t: string) => (t.length > 90 ? t.slice(0, 87) + "..." : t);
+const short = (t: string) => scrubClip(t, 90, projectRoot());
 
 /** Rules that point at things that are gone: what Claude is told, so it can ask the user. At most 5 are shown. */
 export function staleBlock(items: { id: string; text: string; why: string }[]): string {

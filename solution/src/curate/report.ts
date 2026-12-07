@@ -8,11 +8,11 @@ import { isInstructionFile, MAX_LINES, parseLines, readCache, scan, updateCache,
 import { load, mutate } from "../store/store.ts";
 import type { Rule } from "../store/schema.ts";
 import { readStats, violationCount } from "../state/stats.ts";
-import { contextFor, scrub, type ScrubContext } from "../secrets/scrub.ts";
+import { contextFor, scrub, scrubClip, type ScrubContext } from "../secrets/scrub.ts";
 import { pathsIn } from "../recall/glob.ts";
 import { anchorMissing, fixedPrefix } from "../lifecycle/anchors.ts";
 import { git, hasGit, lsFiles, newG, renamedTo, renames } from "../lifecycle/git.ts";
-import { memoryPaths, relInside } from "../store/paths.ts";
+import { memoryPaths, projectRoot, relInside } from "../store/paths.ts";
 import { audit } from "../util/log.ts";
 import { context, type HookOutput } from "../hooks/io.ts";
 import { basename } from "node:path";
@@ -25,7 +25,7 @@ export const PRUNE_AFTER_DAYS = 90;
 export type Ref = { ref: string; text: string; rule?: string };
 export type Hit = { kind: "duplicate" | "conflict"; other: Ref };
 
-const q = (t: string) => `"${t.length > 120 ? t.slice(0, 117) + "..." : t}"`;
+const q = (t: string) => `"${scrubClip(t, 120, projectRoot())}"`;
 const lineRef = (l: Line): Ref => ({ ref: `${l.file}:${l.line}`, text: l.text });
 const ruleRef = (r: Rule, ctx: ScrubContext): Ref => ({ ref: `[${r.id}]`, text: scrub(r.text, ctx).text, rule: r.id });
 const live = (r: Rule) => r.status === "active" || r.status === "stale";
