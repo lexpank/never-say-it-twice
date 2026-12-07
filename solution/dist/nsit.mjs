@@ -3669,8 +3669,12 @@ function recordViolations(root, payload, failed2 = false) {
       if (s.alts) {
         const ok2 = (al) => al.agent === agent && now - al.call > 0 && now - al.call <= ALT_WINDOW && !!key && al.key === key && !ran.includes(al.rule);
         const worked = !failed2 && !payload.is_interrupt && a && SAVE_TOOLS.has(a.tool);
-        for (const al of s.alts.filter(ok2)) if (worked) evidence.push({ id: al.rule, kind: "alternative", of: al.id });
-        s.alts = s.alts.filter((al) => al.agent !== agent || now - al.call <= ALT_WINDOW && !(worked && ok2(al)));
+        const used = /* @__PURE__ */ new Set();
+        const rules = /* @__PURE__ */ new Set();
+        if (worked) {
+          for (const al of s.alts.filter(ok2)) if (!rules.has(al.rule)) rules.add(al.rule), used.add(al.id), evidence.push({ id: al.rule, kind: "alternative", of: al.id });
+        }
+        s.alts = s.alts.filter((al) => al.agent !== agent || now - al.call <= ALT_WINDOW && !used.has(al.id));
         if (!s.alts.length) delete s.alts;
       }
       if (!p) return [];

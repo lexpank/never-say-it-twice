@@ -267,3 +267,25 @@ test("S22.1 M3 two push rules share one generated hook: each is proven against i
   assert.match(out.split("\n").find((l) => l.includes("[r_force]"))!, /✔ backed by/);
   assert.doesNotMatch(brief(root), /force push|directly to main/);
 });
+
+test("S22.1 H2 one success answers one failure (or deny): two failures and one success lift nothing", () => {
+  const s = session();
+  add(s.root, rule({ id: "r_l", kind: "lesson", text: "Run `npm run test:unit`; `npm test` fails here", who: "failure", probation: true, scope: { commands: ["\\bnpm test\\b"] } }));
+  s.turn();
+  fail(s, "npm test", 1);
+  fail(s, "npm test", 2);
+  s.cmd("npm run test:unit");
+  assert.equal(alt(s.root, "r_l").length, 1);
+  assert.equal(load(s.root).rules[0]!.probation, true);
+  s.cmd("npm run test:unit"); // the second success answers the second failure
+  assert.equal(alt(s.root, "r_l").length, 2);
+  assert.equal(load(s.root).rules[0]!.probation, undefined);
+  // two denies of one rule, one success
+  const t = session();
+  add(t.root, block("r_p"));
+  t.turn();
+  t.cmd("npm install");
+  t.cmd("npm i");
+  t.cmd("pnpm install");
+  assert.equal(alt(t.root, "r_p").length, 1);
+});

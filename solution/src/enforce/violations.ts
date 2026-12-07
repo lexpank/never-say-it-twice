@@ -256,8 +256,11 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
       if (s.alts) {
         const ok = (al: Alt) => al.agent === agent && now - al.call > 0 && now - al.call <= ALT_WINDOW && !!key && al.key === key && !ran.includes(al.rule);
         const worked = !failed && !payload.is_interrupt && a && SAVE_TOOLS.has(a.tool);
-        for (const al of s.alts.filter(ok)) if (worked) evidence.push({ id: al.rule, kind: "alternative", of: al.id });
-        s.alts = s.alts.filter((al) => al.agent !== agent || (now - al.call <= ALT_WINDOW && !(worked && ok(al)))); // answered or out of window
+        // one success answers one deny or failure per rule (the oldest): two failures need two successes
+        const used = new Set<string>();
+        const rules = new Set<string>();
+        if (worked) for (const al of s.alts.filter(ok)) if (!rules.has(al.rule)) (rules.add(al.rule), used.add(al.id), evidence.push({ id: al.rule, kind: "alternative", of: al.id }));
+        s.alts = s.alts.filter((al) => al.agent !== agent || (now - al.call <= ALT_WINDOW && !used.has(al.id))); // answered or out of window
         if (!s.alts.length) delete s.alts;
       }
       if (!p) return [];
