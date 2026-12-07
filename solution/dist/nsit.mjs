@@ -1845,11 +1845,20 @@ function mdRules(root, rules) {
 }
 
 // src/hooks/session-start.ts
-import { existsSync as existsSync9 } from "node:fs";
+import { existsSync as existsSync10 } from "node:fs";
 
 // src/recall/select.ts
-var KIND_RANK = { constraint: 0, decision: 1, lesson: 2, preference: 3 };
-var HOW_RANK = { path: 0, command: 0, tool: 1, topic: 2 };
+import { existsSync as existsSync7 } from "node:fs";
+import { join as join7 } from "node:path";
+var HOW_RANK = { path: 2, command: 3, tool: 3, topic: 4 };
+function namedPaths(root, prompt) {
+  const ticked = [...prompt.matchAll(/`([^`\s]+)`/g)].map((m2) => m2[1]);
+  return [.../* @__PURE__ */ new Set([...pathsIn(ticked.join(" ")), ...ticked.filter((t) => existsSync7(join7(root, normPath(t)))).map(normPath), ...pathsIn(prompt).filter((p) => !/[*?{[]/.test(p) && existsSync7(join7(root, p)))])];
+}
+var tier = (r, how) => r.enforce?.mode === "block" || matchOf(r) ? 0 : r.kind === "lesson" ? 1 : HOW_RANK[how];
+function ranked(ms, broken = () => 0) {
+  return ms.sort((a, b) => tier(a.rule, a.how) - tier(b.rule, b.how) || broken(b.rule.id) - broken(a.rule.id) || (a.rule.when < b.rule.when ? 1 : a.rule.when > b.rule.when ? -1 : 0));
+}
 function isLive(r, now = /* @__PURE__ */ new Date()) {
   if (r.status !== "active") return false;
   if (r.expires?.type === "date" && Date.parse(r.expires.at) < now.getTime()) return false;
@@ -1886,8 +1895,9 @@ function actionMatch(r, s) {
   }
   return how;
 }
-function promptMatch(r, prompt, promptWords) {
+function promptMatch(r, prompt, promptWords, named = []) {
   if (r.scope.paths?.length && pathsIn(prompt).some((p) => tokenMatchesAny(p, r.scope.paths))) return "path";
+  if (named.length && r.scope.paths?.length) return null;
   if (r.scope.topics?.some((t) => promptWords.has(stem(t.toLowerCase())))) return "topic";
   return null;
 }
@@ -1897,25 +1907,17 @@ function select(rules, s, opts = {}) {
   const out = [];
   for (const r of rules) {
     if (!isLive(r, now) || opts.exclude?.has(r.id)) continue;
-    const how = s.prompt !== void 0 ? promptMatch(r, s.prompt, promptWords) : actionMatch(r, s);
+    const how = s.prompt !== void 0 ? promptMatch(r, s.prompt, promptWords, s.named) : actionMatch(r, s);
     if (how) out.push({ rule: r, how });
   }
-  out.sort(
-    (a, b) => HOW_RANK[a.how] - HOW_RANK[b.how] || KIND_RANK[a.rule.kind] - KIND_RANK[b.rule.kind] || (a.rule.when < b.rule.when ? 1 : a.rule.when > b.rule.when ? -1 : 0)
-  );
-  return out.slice(0, opts.limit ?? 3);
+  return ranked(out, opts.broken).slice(0, opts.limit ?? 3);
 }
-
-// src/curate/report.ts
-import { createHash as createHash3 } from "node:crypto";
-import { existsSync as existsSync7, statSync as statSync7 } from "node:fs";
-import { dirname as dirname4, join as join9 } from "node:path";
 
 // src/state/stats.ts
 import { mkdirSync as mkdirSync5, readFileSync as readFileSync8 } from "node:fs";
-import { join as join7 } from "node:path";
+import { join as join8 } from "node:path";
 var violationCount = (s) => s?.violations?.length ?? 0;
-var file2 = (root) => join7(memoryPaths(root).state, "stats.json");
+var file2 = (root) => join8(memoryPaths(root).state, "stats.json");
 function readStats(root) {
   try {
     return JSON.parse(readFileSync8(file2(root), "utf8"));
@@ -1950,9 +1952,14 @@ function countSurfaced(root, ids) {
   });
 }
 
+// src/curate/report.ts
+import { createHash as createHash3 } from "node:crypto";
+import { existsSync as existsSync8, statSync as statSync7 } from "node:fs";
+import { dirname as dirname4, join as join10 } from "node:path";
+
 // src/lifecycle/anchors.ts
 import { lstatSync, readFileSync as readFileSync9 } from "node:fs";
-import { join as join8 } from "node:path";
+import { join as join9 } from "node:path";
 
 // src/lifecycle/git.ts
 import { spawnSync } from "node:child_process";
@@ -2074,11 +2081,11 @@ function anchorMissing(root, anchor) {
   const [file3, frag] = [anchor.split("#")[0], anchor.includes("#") ? anchor.slice(anchor.indexOf("#") + 1) : void 0];
   const rel = relInside(root, fixedPrefix(file3) || file3);
   if (rel === void 0 || !rel) return void 0;
-  const gone = pathGone(join8(root, rel));
+  const gone = pathGone(join9(root, rel));
   if (gone !== false) return gone;
   if (frag === void 0) return false;
   try {
-    const obj = JSON.parse(readFileSync9(join8(root, rel), "utf8"));
+    const obj = JSON.parse(readFileSync9(join9(root, rel), "utf8"));
     const [key, ...rest] = frag.split(".");
     return obj?.[key]?.[rest.join(".")] === void 0;
   } catch {
@@ -2248,14 +2255,14 @@ function analyze(root) {
       if (!p.includes("/") && !wasTracked(p)) continue;
       const firm = /\.\w{1,5}$/.test(p) || p.endsWith("/");
       const rel = fixedPrefix(p);
-      const near = join9(dirname4(l.file), rel).replace(/^\.\//, "");
+      const near = join10(dirname4(l.file), rel).replace(/^\.\//, "");
       if (firm && anchorMissing(root, rel) && anchorMissing(root, near)) {
         if (NEG_LINE.test(l.text)) continue;
         ren ??= hasGit(g) ? renames(g) : [];
         stale.push({ l, path: p, to: renamedTo(ren, rel) });
       } else if (rel.includes("/") && (!l.file.includes("/") || l.file === ".claude/CLAUDE.md")) {
         try {
-          if (anchorMissing(root, rel) === false && statSync7(join9(root, rel)).isDirectory()) dirs.push(rel);
+          if (anchorMissing(root, rel) === false && statSync7(join10(root, rel)).isDirectory()) dirs.push(rel);
         } catch {
         }
       }
@@ -2271,7 +2278,7 @@ function analyze(root) {
   return { files: files.length, lines: lines.length, pairs, stale, scoped, temp: lines.filter((l) => TEMP.test(l.text)), retire };
 }
 function hint(root) {
-  if (!existsSync7(memoryPaths(root).dir)) return "";
+  if (!existsSync8(memoryPaths(root).dir)) return "";
   const c = readCache(root);
   if (c.hintAt && Date.now() - Date.parse(c.hintAt) < DAY) return "";
   const a = analyze(root);
@@ -2329,14 +2336,14 @@ function prune(root) {
 }
 
 // src/hooks/recall.ts
-function recall(root, payload, rules, situation, channel, limit = 3, state = readSession(root, payload.session_id ?? "unknown")) {
+function recall(root, payload, rules, situation, channel, state = readSession(root, payload.session_id ?? "unknown"), stats = readStats(root)) {
   const constraints = new Set(rules.filter((r) => r.kind === "constraint").map((r) => r.id));
   const seen = surfacedIn(state, agentKey(payload.agent_id), channel, constraints);
   if (channel === "action" && situation.command) {
     for (const r of rules) if (r.kind === "lesson" && r.scope.commands?.length) seen.delete(r.id);
   }
   if (channel === "talk") for (const id of inClaudeMd(root, rules)) seen.add(id);
-  return select(rules, situation, { limit, exclude: seen }).map((m2) => m2.rule);
+  return select(rules, situation, { limit: Infinity, exclude: seen, broken: (id) => violationCount(stats[id]) }).map((m2) => m2.rule);
 }
 var shownOp = (agent, ids, channel) => (s) => {
   for (const id of ids) {
@@ -2360,6 +2367,19 @@ function markShown(root, payload, ids, channel) {
   } catch {
   }
 }
+var overflowLine = (ids) => ids.length ? `+${ids.length} more rule${ids.length === 1 ? "" : "s"} ${ids.length === 1 ? "applies" : "apply"} here (${ids.slice(0, 6).join(", ")}${ids.length > 6 ? ", \u2026" : ""}): list_rules for the text.` : "";
+function renderRules(title, rules, budgetChars, max = Infinity, line = contextLine) {
+  const fit = (budget) => {
+    let used = title.length;
+    const n2 = rules.findIndex((r, i) => i >= max || (used += line(r).length + 1) > budget);
+    return n2 < 0 ? rules.length : n2;
+  };
+  let n = fit(budgetChars);
+  if (n < rules.length) n = fit(budgetChars - 180);
+  const included = rules.slice(0, n);
+  return { text: included.length ? [title, ...included.map(line)].join("\n") : "", included: included.map((r) => r.id), left: rules.slice(n).map((r) => r.id) };
+}
+var roomFor = (otherChars) => CONTEXT_CAP - otherChars - 40;
 function ruleBlock(title, rules) {
   return [title, ...rules.map(contextLine)].join("\n");
 }
@@ -2449,13 +2469,13 @@ function decayProbation(root, now = Date.now()) {
 }
 
 // src/lifecycle/sweep.ts
-import { existsSync as existsSync8, readdirSync as readdirSync4, statSync as statSync8 } from "node:fs";
-import { join as join10 } from "node:path";
+import { existsSync as existsSync9, readdirSync as readdirSync4, statSync as statSync8 } from "node:fs";
+import { join as join11 } from "node:path";
 var hasWild = (p) => /[*?{[]/.test(p);
 function walk(root, dir = "", depth = 0, out = { files: [], complete: true }) {
   if (depth > 6 || out.files.length > 2e4) return out.complete = false, out;
   try {
-    for (const e of readdirSync4(join10(root, dir), { withFileTypes: true })) {
+    for (const e of readdirSync4(join11(root, dir), { withFileTypes: true })) {
       if (e.name === "node_modules" || e.name === ".git") continue;
       const rel = dir ? `${dir}/${e.name}` : e.name;
       if (e.isDirectory()) walk(root, rel, depth + 1, out);
@@ -2477,10 +2497,10 @@ function filesOf(c) {
 function fileGone(c, path) {
   const fixed = fixedPrefix(path);
   if (fixed && relInside(c.root, fixed) === void 0) return "unknown";
-  if (!hasWild(path)) return pathGone(join10(c.root, path)) ?? "unknown";
+  if (!hasWild(path)) return pathGone(join11(c.root, path)) ?? "unknown";
   const l = filesOf(c);
   if (!l) return "unknown";
-  const there = (fs) => fs.some((f) => matchesGlob(f, path) && existsSync8(join10(c.root, f)));
+  const there = (fs) => fs.some((f) => matchesGlob(f, path) && existsSync9(join11(c.root, f)));
   if (there(l.files)) return false;
   if (l.skipped?.some((f) => matchesGlob(f, path))) return "unknown";
   const fp = fixedPrefix(path);
@@ -2493,7 +2513,7 @@ function fileGone(c, path) {
   }
   const folder = (f) => {
     try {
-      return statSync8(join10(c.root, f)).isDirectory();
+      return statSync8(join11(c.root, f)).isDirectory();
     } catch {
       return false;
     }
@@ -2789,7 +2809,7 @@ var sessionStart = (payload, root) => {
   }
   try {
     const md = memoryPaths(root).rulesmd;
-    if (store.rules.some((r) => r.status === "active") && !existsSync9(md)) persist(root, "rulesmd", md, store.rules);
+    if (store.rules.some((r) => r.status === "active") && !existsSync10(md)) persist(root, "rulesmd", md, store.rules);
   } catch {
   }
   const live2 = store.rules.filter((r) => isLive(r));
@@ -2825,19 +2845,19 @@ var sessionStart = (payload, root) => {
     );
   }
   const dup = inClaudeMd(root, live2);
-  const wide = live2.filter((r) => isBriefed(r) && !dup.has(r.id)).sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind] || (a.when < b.when ? 1 : -1)).slice(0, MAX_BRIEF);
+  const seen = payload.source === "resume" ? surfacedIn(readSession(root, payload.session_id ?? "unknown"), agentKey(payload.agent_id), "talk") : /* @__PURE__ */ new Set();
+  const stats = readStats(root);
+  const pool = ranked(live2.filter((r) => isBriefed(r) && !dup.has(r.id) && !seen.has(r.id)).map((rule) => ({ rule, how: "topic" })), (id) => violationCount(stats[id])).map((m2) => m2.rule);
   const scoped = live2.filter((r) => !isBriefed(r)).length;
-  const lines = [
-    `Project memory (never-say-it-twice). To keep a new lasting rule: ${tool("remember")}.`
-  ];
-  if (wide.length) lines.push(ruleBlock("Rules for this project:", wide.map(withScope)));
-  const more = live2.filter((r) => isBriefed(r) && !dup.has(r.id)).length - wide.length;
-  if (more > 0) lines.push(`${more} more rule${more === 1 ? "" : "s"} like these: see list_rules.`);
-  if (scoped > 0) lines.push(`${scoped} more rule${scoped === 1 ? " applies" : "s apply"} to specific folders; ${scoped === 1 ? "it" : "they"} will be shown when those files are touched.`);
+  const head = `Project memory (never-say-it-twice). To keep a new lasting rule: ${tool("remember")}.`;
+  const tail = [];
+  if (scoped > 0) tail.push(`${scoped} more rule${scoped === 1 ? " applies" : "s apply"} to specific folders; ${scoped === 1 ? "it" : "they"} will be shown when those files are touched.`);
   const total = store.rules.length + mdRules(root, store.rules).length;
-  if (total > MAX_RULES) lines.push(`${total - MAX_RULES} rule${total - MAX_RULES === 1 ? " is" : "s are"} over the ${MAX_RULES} checked on each tool call (newest first), so the oldest are neither enforced nor recalled: retire the ones no longer needed (${tool("forget")}).`);
+  if (total > MAX_RULES) tail.push(`${total - MAX_RULES} rule${total - MAX_RULES === 1 ? " is" : "s are"} over the ${MAX_RULES} checked on each tool call (newest first), so the oldest are neither enforced nor recalled: retire the ones no longer needed (${tool("forget")}).`);
+  const rendered = renderRules("Rules for this project:", pool, roomFor([head, ...tail, ...notes].join("\n").length), MAX_BRIEF, (r) => contextLine(withScope(r)));
+  const lines = [head, rendered.text, overflowLine(rendered.left), ...tail].filter(Boolean);
   const out = finish(lines);
-  markShown(root, payload, wide.map((r) => r.id), "talk");
+  markShown(root, payload, rendered.included, "talk");
   return out;
 };
 
@@ -2911,9 +2931,9 @@ function detect(prompt) {
   const text3 = prompt.slice(0, 4e3);
   const short2 = HABIT.some((r) => r.test(text3)) && !/\?/.test(text3) && text3.length < 120 && !TASK.test(text3);
   const habit = HABIT.some((r) => r.test(text3)) || HABIT_STRICT.some((r) => r.test(text3));
-  let tier = STRONG.some((r) => r.test(text3)) || strongDont(text3) || short2 || habit && NORMATIVE.test(text3) ? "strong" : habit || isWeak(text3) ? "weak" : null;
-  if (tier && QUESTION.test(text3.trim())) tier = tier === "strong" ? "weak" : null;
-  return tier;
+  let tier2 = STRONG.some((r) => r.test(text3)) || strongDont(text3) || short2 || habit && NORMATIVE.test(text3) ? "strong" : habit || isWeak(text3) ? "weak" : null;
+  if (tier2 && QUESTION.test(text3.trim())) tier2 = tier2 === "strong" ? "weak" : null;
+  return tier2;
 }
 
 // src/enforce/violations.ts
@@ -2921,12 +2941,12 @@ import { createHash as createHash5 } from "node:crypto";
 
 // src/learn/failure.ts
 import { createHash as createHash4 } from "node:crypto";
-import { existsSync as existsSync10, mkdirSync as mkdirSync6, readFileSync as readFileSync12 } from "node:fs";
-import { join as join12 } from "node:path";
+import { existsSync as existsSync11, mkdirSync as mkdirSync6, readFileSync as readFileSync12 } from "node:fs";
+import { join as join13 } from "node:path";
 
 // src/config.ts
 import { readFileSync as readFileSync11 } from "node:fs";
-import { join as join11 } from "node:path";
+import { join as join12 } from "node:path";
 function parse2(v) {
   if (typeof v === "boolean") return v ? "auto" : "ask";
   if (typeof v !== "string") return null;
@@ -2939,7 +2959,7 @@ function setting(root, envName, key, optionName) {
   const fromEnv = parse2(process.env[envName]);
   if (fromEnv) return fromEnv;
   try {
-    const cfg = JSON.parse(readFileSync11(join11(memoryPaths(root).dir, "config.json"), "utf8"));
+    const cfg = JSON.parse(readFileSync11(join12(memoryPaths(root).dir, "config.json"), "utf8"));
     const fromFile = parse2(cfg[key]);
     if (fromFile) return fromFile;
   } catch {
@@ -3073,7 +3093,7 @@ var MAX_SIGS = 200;
 var MAX_AGE_MS2 = 30 * 24 * 3600 * 1e3;
 function logFiles(root) {
   const p = memoryPaths(root);
-  return { local: join12(p.state, "failures.json"), shared: join12(p.dir, "failures.json") };
+  return { local: join13(p.state, "failures.json"), shared: join13(p.dir, "failures.json") };
 }
 function readFile(file3) {
   try {
@@ -3108,7 +3128,7 @@ function updateLog(root, fn) {
   mkdirSync6(paths.state, { recursive: true });
   const files = logFiles(root);
   return withLock(
-    join12(paths.state, "failures.lock"),
+    join13(paths.state, "failures.lock"),
     () => {
       const log = readLog(root);
       const value = fn(log);
@@ -3121,7 +3141,7 @@ function updateLog(root, fn) {
         persist(root, "failures", file3, part);
       };
       write(files.local, mine);
-      if (share && (Object.keys(team).length || existsSync10(files.shared))) write(files.shared, team);
+      if (share && (Object.keys(team).length || existsSync11(files.shared))) write(files.shared, team);
       return value;
     },
     waitBudget(800)
@@ -3137,8 +3157,8 @@ function recordFailure(root, sig, command, error) {
 }
 
 // src/enforce/checks.ts
-import { existsSync as existsSync11, readFileSync as readFileSync13 } from "node:fs";
-import { join as join13 } from "node:path";
+import { existsSync as existsSync12, readFileSync as readFileSync13 } from "node:fs";
+import { join as join14 } from "node:path";
 var PMS = ["npm", "yarn", "pnpm", "bun"];
 var bash = (r, command) => hits(r, { tool: "Bash", command });
 function packageManager(root, r) {
@@ -3147,8 +3167,8 @@ function packageManager(root, r) {
   if (!banned.length || !use) return [];
   const file3 = "package.json";
   const manual = (explain) => [{ file: file3, kind: "manual", explain }];
-  if (!existsSync11(join13(root, file3))) return manual(`There is no package.json, so there is nowhere to put a preinstall check for ${use}.`);
-  const src = readFileSync13(join13(root, file3), "utf8");
+  if (!existsSync12(join14(root, file3))) return manual(`There is no package.json, so there is nowhere to put a preinstall check for ${use}.`);
+  const src = readFileSync13(join14(root, file3), "utf8");
   const script = `node -e "if(!/^${use}\\//.test(process.env.npm_config_user_agent||'')){console.error('Use ${use} in this project (never-say-it-twice rule ${r.id})');process.exit(1)}"`;
   if (/"preinstall"\s*:/.test(src)) return manual(`package.json already has a preinstall script. Add this check to it by hand: ${script}`);
   let isPrivate = false;
@@ -3171,12 +3191,12 @@ var pushKinds = (r) => ({
   forceMain: !bash(r, "git push --force origin feature-x") && bash(r, "git push --force origin main")
 });
 function hasOwnHooks(root) {
-  if (existsSync11(join13(root, ".husky"))) return ".husky/ (husky)";
+  if (existsSync12(join14(root, ".husky"))) return ".husky/ (husky)";
   try {
-    if (/hooksPath/i.test(readFileSync13(join13(root, ".git", "config"), "utf8"))) return "core.hooksPath (a hooks folder is already set)";
+    if (/hooksPath/i.test(readFileSync13(join14(root, ".git", "config"), "utf8"))) return "core.hooksPath (a hooks folder is already set)";
   } catch {
   }
-  if (existsSync11(join13(root, ".git", "hooks", "pre-push"))) return ".git/hooks/pre-push";
+  if (existsSync12(join14(root, ".git", "hooks", "pre-push"))) return ".git/hooks/pre-push";
   return void 0;
 }
 function pushHook(root, r, all) {
@@ -3200,7 +3220,7 @@ function pushHook(root, r, all) {
   ];
   const content = ["#!/bin/sh", `# never-say-it-twice rules ${ids}: ${group.map((x) => x.text.replace(/\s+/g, " ")).join(" | ")}`, ...body, "exit 0", ""].join("\n");
   const file3 = ".githooks/pre-push";
-  const own = hasOwnHooks(root) ?? (existsSync11(join13(root, file3)) ? `${file3}` : void 0);
+  const own = hasOwnHooks(root) ?? (existsSync12(join14(root, file3)) ? `${file3}` : void 0);
   if (own) return [{ file: file3, kind: "manual", explain: `This project already has its own git hooks (${own}), so nothing is written over them. Add this check to your pre-push hook by hand (it reads the push list from stdin):
 ${body.join("\n")}` }];
   return [{ file: file3, kind: "create", content, explain: `refuses the push before it leaves the machine${group.length > 1 ? `; one hook for ${group.length} rules (${ids}): set backed_by on each` : ""}`, run: "chmod +x .githooks/pre-push && git config core.hooksPath .githooks" }];
@@ -3211,7 +3231,7 @@ function envIgnore(root, r) {
   const add = ".env\n.env.local\n.env.*.local";
   const file3 = ".gitignore";
   const explain = "keeps env files (with secrets) out of every commit, for everyone; .env.example stays committable";
-  const src = existsSync11(join13(root, file3)) ? readFileSync13(join13(root, file3), "utf8") : void 0;
+  const src = existsSync12(join14(root, file3)) ? readFileSync13(join14(root, file3), "utf8") : void 0;
   if (src === void 0 || !src.trim()) return [{ file: file3, kind: "create", content: add + "\n", explain }];
   if (src.split("\n").some((l) => /^\/?\.env\*?$/.test(l.trim()))) return [{ file: file3, kind: "manual", explain: ".gitignore already ignores .env: nothing to add." }];
   const last = src.trimEnd().split("\n").pop();
@@ -3489,7 +3509,7 @@ function askedQuestion(file3, prompt) {
 var NUDGE = `never-say-it-twice: if this message sets a lasting rule or decision, save it with ${tool("remember")} (narrowest scope; "until \u2026" goes in expires; include why). Also when you edit CLAUDE.md. Ignore if it only concerns this task.`;
 var userPromptSubmit = (payload, root) => {
   const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
-  const tier = detect(prompt);
+  const tier2 = detect(prompt);
   const sid = payload.session_id ?? "unknown";
   const last = readSession(root, sid).turn;
   const store = load(root);
@@ -3507,10 +3527,10 @@ var userPromptSubmit = (payload, root) => {
     }
   } catch {
   }
-  if (tier || last.signal || last.broken.length || last.ran?.length || last.asked?.length || last.shown?.length || last.denied?.length || last.reminded?.length || last.saved?.length || broken.length || askedIds.length) {
+  if (tier2 || last.signal || last.broken.length || last.ran?.length || last.asked?.length || last.shown?.length || last.denied?.length || last.reminded?.length || last.saved?.length || broken.length || askedIds.length) {
     try {
       updateSession(root, sid, (s) => {
-        s.turn = tier ? { signal: tier, captured: false, broken, asked: askedIds } : { signal: null, captured: false, broken, asked: askedIds };
+        s.turn = tier2 ? { signal: tier2, captured: false, broken, asked: askedIds } : { signal: null, captured: false, broken, asked: askedIds };
       });
     } catch {
     }
@@ -3531,17 +3551,21 @@ var userPromptSubmit = (payload, root) => {
   } catch {
   }
   if (lines.length) parts.push(lines.join("\n"));
-  if (tier === "strong") parts.push(NUDGE);
+  if (tier2 === "strong") parts.push(NUDGE);
   let shown = [];
   if (!store.readOnly && prompt) {
-    const rules = recall(root, payload, store.rules, { prompt }, "talk");
-    if (rules.length && overBudget(root, sid)) {
+    const found2 = recall(root, payload, store.rules, { prompt, named: namedPaths(root, prompt) }, "talk");
+    const capped2 = found2.length > 0 && overBudget(root, sid);
+    if (capped2) {
       const paused = capNote(root, sid);
       if (paused) parts.push(paused);
-      rules.length = 0;
     }
-    if (rules.length) parts.push(ruleBlock("never-say-it-twice: project rules related to this request:", rules));
-    shown = rules.map((r) => r.id);
+    const speak = capped2 ? found2.filter((x) => x.kind === "lesson" || matchOf(x)) : found2;
+    const r = renderRules("never-say-it-twice: project rules related to this request:", speak, roomFor(parts.join("\n\n").length), 3);
+    if (r.text) parts.push(r.text);
+    const more = overflowLine([...r.left, ...found2.filter((x) => !speak.includes(x)).map((x) => x.id)]);
+    if (more) parts.push(more);
+    shown = r.included;
   }
   const user = [...lines, ...saved].join("\n");
   const out = parts.length ? { ...context("UserPromptSubmit", parts.join("\n\n")), ...user ? { systemMessage: user } : {} } : user ? { systemMessage: user } : void 0;
@@ -3550,13 +3574,13 @@ var userPromptSubmit = (payload, root) => {
 };
 
 // src/hooks/pre-tool.ts
-import { join as join14, resolve as resolve2, sep as sep2 } from "node:path";
+import { join as join15, resolve as resolve2, sep as sep2 } from "node:path";
 var FILE_TOOLS = new Set(ENFORCE_TOOLS.filter((t) => t !== "Bash"));
 function isState(root, file3) {
   const data = process.env.CLAUDE_PLUGIN_DATA;
   const f = file3.replace(/^\$\{?CLAUDE_PLUGIN_DATA\}?(?=\/|$)/, data ?? "\0").replace(/^\$\{?CLAUDE_PROJECT_DIR\}?(?=\/|$)/, root);
   const rel = relInside(root, f);
-  return rel !== void 0 && (rel === ".claude/memory" || rel.startsWith(".claude/memory/")) || !!data && (resolve2(root, f) + sep2).startsWith(join14(resolve2(data), "sessions") + sep2);
+  return rel !== void 0 && (rel === ".claude/memory" || rel.startsWith(".claude/memory/")) || !!data && (resolve2(root, f) + sep2).startsWith(join15(resolve2(data), "sessions") + sep2);
 }
 var STATE_DENIED = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "never-say-it-twice: plugin state: change it through the memory tools" } };
 var preToolUse = (payload, root) => {
@@ -3630,16 +3654,16 @@ var preToolUse = (payload, root) => {
   const passed = blocked.map((r) => r.id);
   const sticky = stickyRules(all, action, stats).filter((r) => !passed.includes(r.id));
   const stickyIds = new Set(sticky.map((r) => r.id));
-  const found2 = recall(root, payload, all, situation, "action", 3, snap).filter((r) => !stickyIds.has(r.id));
-  const rules = snap.injected.chars >= MAX_SESSION_CHARS ? found2.filter((r) => r.kind === "lesson" || matchOf(r)) : found2;
-  const first = rules.length < found2.length && !snap.injected.capped;
+  const found2 = recall(root, payload, all, situation, "action", snap, stats).filter((r) => !stickyIds.has(r.id));
+  const speak = snap.injected.chars >= MAX_SESSION_CHARS ? found2.filter((r) => r.kind === "lesson" || matchOf(r)) : found2;
+  const held = found2.filter((r) => !speak.includes(r)).map((r) => r.id);
+  const first = held.length > 0 && !snap.injected.capped;
   const paused = first ? CAP_NOTE : "";
-  const ids = [...stickyIds, ...rules.map((r) => r.id)];
-  const text3 = [
-    paused,
-    sticky.length ? ruleBlock("never-say-it-twice: You broke this rule before, do not do it again:", sticky) : "",
-    rules.length ? ruleBlock(`never-say-it-twice: project rules for ${label}:`, rules) : ""
-  ].filter(Boolean).join("\n");
+  const stickyText = sticky.length ? ruleBlock("never-say-it-twice: You broke this rule before, do not do it again:", sticky) : "";
+  const shownNow = renderRules(`never-say-it-twice: project rules for ${label}:`, speak, roomFor(paused.length + stickyText.length), 3);
+  const rules = speak.filter((r) => shownNow.included.includes(r.id));
+  const ids = [...stickyIds, ...shownNow.included];
+  const text3 = [paused, stickyText, shownNow.text, overflowLine([...shownNow.left, ...held])].filter(Boolean).join("\n");
   const out = text3 ? context("PreToolUse", text3) : void 0;
   const injected = out ? /* @__PURE__ */ ((c) => (s) => void (s.injected.chars += c.length, s.injected.events++))(out.hookSpecificOutput.additionalContext) : void 0;
   const ops = [
@@ -3699,10 +3723,12 @@ function searchRecall(root, payload, tool2, input) {
   const sid = payload.session_id ?? "unknown";
   const snap = readSession(root, sid);
   if (snap.injected.chars >= MAX_SESSION_CHARS) return;
-  const rules = recall(root, payload, [...store.rules, ...mdRules(root, store.rules)], { tool: tool2, path: dir }, "action", 3, snap);
-  if (!rules.length) return;
-  const out = context("PreToolUse", ruleBlock(`never-say-it-twice: project rules for ${dir}:`, rules));
-  const ids = rules.map((r) => r.id);
+  const found2 = recall(root, payload, [...store.rules, ...mdRules(root, store.rules)], { tool: tool2, path: dir }, "action", snap);
+  if (!found2.length) return;
+  const shownNow = renderRules(`never-say-it-twice: project rules for ${dir}:`, found2, roomFor(0), 3);
+  const rules = found2.filter((r) => shownNow.included.includes(r.id));
+  const out = context("PreToolUse", [shownNow.text, overflowLine(shownNow.left)].filter(Boolean).join("\n"));
+  const ids = shownNow.included;
   try {
     updateSession(root, sid, (s) => {
       shownOp(agentKey(payload.agent_id), ids, "action")(s);
@@ -3971,8 +3997,8 @@ var stop = (payload, root) => {
 import { createInterface } from "node:readline";
 
 // src/mcp/tools.ts
-import { existsSync as existsSync12 } from "node:fs";
-import { isAbsolute as isAbsolute2, join as join15 } from "node:path";
+import { existsSync as existsSync13 } from "node:fs";
+import { isAbsolute as isAbsolute2, join as join16 } from "node:path";
 
 // src/enforce/dryrun.ts
 var prog = (c) => c.split(/\s+/)[0].replace(/^.*\//, "");
@@ -4352,7 +4378,7 @@ var updateRule = {
     const enf = parseEnforce(args.enforce, root);
     const status = args.status;
     const backedBy = str(args.backed_by, "backed_by") && cleanPaths([str(args.backed_by, "backed_by")], root)[0];
-    if (backedBy && !existsSync12(join15(root, backedBy))) throw new InputError(`${backedBy} does not exist yet: apply the proposed check first, then call update_rule again.`);
+    if (backedBy && !existsSync13(join16(root, backedBy))) throw new InputError(`${backedBy} does not exist yet: apply the proposed check first, then call update_rule again.`);
     if (status !== void 0 && status !== "active" && status !== "retired") throw new InputError("status must be active or retired");
     const anchorsIn = cleanAnchors(strList(args.anchors, "anchors"), root);
     const wasStale = !!readLife(root).stale[id];

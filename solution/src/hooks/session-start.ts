@@ -6,11 +6,12 @@ import { load, writeLife } from "../store/store.ts";
 import { persist } from "../store/persist.ts";
 import { memoryPaths } from "../store/paths.ts";
 import { readLife } from "../store/lifestate.ts";
-import { isBriefed, isLive, KIND_RANK } from "../recall/select.ts";
+import { isBriefed, isLive, ranked } from "../recall/select.ts";
+import { readStats, violationCount } from "../state/stats.ts";
 import type { Rule } from "../store/schema.ts";
-import { cleanupSessions, updateSession } from "../state/session.ts";
-import { readable } from "../recall/format.ts";
-import { markShown, ruleBlock } from "./recall.ts";
+import { agentKey, cleanupSessions, readSession, surfacedIn, updateSession } from "../state/session.ts";
+import { contextLine, readable } from "../recall/format.ts";
+import { markShown, overflowLine, renderRules, roomFor } from "./recall.ts";
 import { tool } from "./names.ts";
 import { MAX_RULES } from "./ctx.ts";
 import { hint, inClaudeMd, prune } from "../curate/report.ts";
@@ -115,21 +116,19 @@ export const sessionStart: Handler = (payload, root) => {
   }
 
   const dup = inClaudeMd(root, live);
-  const wide = live
-    .filter((r) => isBriefed(r) && !dup.has(r.id))
-    .sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind] || (a.when < b.when ? 1 : -1))
-    .slice(0, MAX_BRIEF);
+  // a resumed session keeps what it was already told: only the rest (what did not fit before) is briefed now
+  const seen = payload.source === "resume" ? surfacedIn(readSession(root, payload.session_id ?? "unknown"), agentKey(payload.agent_id), "talk") : new Set<string>();
+  const stats = readStats(root);
+  const pool = ranked(live.filter((r) => isBriefed(r) && !dup.has(r.id) && !seen.has(r.id)).map((rule) => ({ rule, how: "topic" as const })), (id) => violationCount(stats[id])).map((m) => m.rule);
   const scoped = live.filter((r) => !isBriefed(r)).length;
-  const lines = [
-    `Project memory (never-say-it-twice). To keep a new lasting rule: ${tool("remember")}.`,
-  ];
-  if (wide.length) lines.push(ruleBlock("Rules for this project:", wide.map(withScope)));
-  const more = live.filter((r) => isBriefed(r) && !dup.has(r.id)).length - wide.length;
-  if (more > 0) lines.push(`${more} more rule${more === 1 ? "" : "s"} like these: see list_rules.`);
-  if (scoped > 0) lines.push(`${scoped} more rule${scoped === 1 ? " applies" : "s apply"} to specific folders; ${scoped === 1 ? "it" : "they"} will be shown when those files are touched.`);
+  const head = `Project memory (never-say-it-twice). To keep a new lasting rule: ${tool("remember")}.`;
+  const tail: string[] = [];
+  if (scoped > 0) tail.push(`${scoped} more rule${scoped === 1 ? " applies" : "s apply"} to specific folders; ${scoped === 1 ? "it" : "they"} will be shown when those files are touched.`);
   const total = store.rules.length + mdRules(root, store.rules).length;
-  if (total > MAX_RULES) lines.push(`${total - MAX_RULES} rule${total - MAX_RULES === 1 ? " is" : "s are"} over the ${MAX_RULES} checked on each tool call (newest first), so the oldest are neither enforced nor recalled: retire the ones no longer needed (${tool("forget")}).`);
+  if (total > MAX_RULES) tail.push(`${total - MAX_RULES} rule${total - MAX_RULES === 1 ? " is" : "s are"} over the ${MAX_RULES} checked on each tool call (newest first), so the oldest are neither enforced nor recalled: retire the ones no longer needed (${tool("forget")}).`);
+  const rendered = renderRules("Rules for this project:", pool, roomFor([head, ...tail, ...notes].join("\n").length), MAX_BRIEF, (r) => contextLine(withScope(r)));
+  const lines = [head, rendered.text, overflowLine(rendered.left), ...tail].filter(Boolean);
   const out = finish(lines);
-  markShown(root, payload, wide.map((r) => r.id), "talk");
+  markShown(root, payload, rendered.included, "talk");
   return out;
 };

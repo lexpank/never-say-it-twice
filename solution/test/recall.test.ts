@@ -107,5 +107,5 @@ test("exclusions, expiry, status, limit and ranking", () => {
   const many = Array.from({ length: 6 }, (_, i) =>
     rule({ id: `r_${i}`, kind: i === 4 ? "constraint" : "preference", when: `2026-12-0${i + 1}T00:00:00Z`, scope: { topics: ["deploy"] } }),
   );
-  assert.deepEqual(ids(select(many, { prompt: "deploy" })), ["r_4", "r_5", "r_3"], "constraint first, then newest");
+  assert.deepEqual(ids(select(many, { prompt: "deploy" })), ["r_5", "r_4", "r_3"], "newest first (kind no longer ranks)");
 });

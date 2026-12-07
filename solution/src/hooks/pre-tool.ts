@@ -6,7 +6,7 @@ import type { Rule } from "../store/schema.ts";
 import { load } from "../store/store.ts";
 import { words } from "../recall/topics.ts";
 import { isLive } from "../recall/select.ts";
-import { recall, ruleBlock, shownOp } from "./recall.ts";
+import { overflowLine, recall, renderRules, roomFor, ruleBlock, shownOp } from "./recall.ts";
 import { agentKey, CAP_NOTE, countOp, MAX_SESSION_CHARS, readSession, updateSession, type Op, type SessionState } from "../state/session.ts";
 import { readStats } from "../state/stats.ts";
 import { loadRules } from "./ctx.ts";
@@ -113,15 +113,16 @@ export const preToolUse: Handler = (payload, root) => {
   // A rule broken before is shown every time, whatever this context has seen.
   const stickyIds = new Set(sticky.map((r) => r.id));
   // Over the session's budget only rules with a forbidden form speak (a break can only be counted for a rule that was shown); the plain reminders wait.
-  const found = recall(root, payload, all, situation, "action", 3, snap).filter((r) => !stickyIds.has(r.id));
-  const rules = snap.injected.chars >= MAX_SESSION_CHARS ? found.filter((r) => r.kind === "lesson" || matchOf(r)) : found;
-  const first = rules.length < found.length && !snap.injected.capped;
+  const found = recall(root, payload, all, situation, "action", snap, stats).filter((r) => !stickyIds.has(r.id));
+  const speak = snap.injected.chars >= MAX_SESSION_CHARS ? found.filter((r) => r.kind === "lesson" || matchOf(r)) : found;
+  const held = found.filter((r) => !speak.includes(r)).map((r) => r.id); // the cap keeps these back: named, not marked as seen
+  const first = held.length > 0 && !snap.injected.capped;
   const paused = first ? CAP_NOTE : "";
-  const ids = [...stickyIds, ...rules.map((r) => r.id)];
-  const text = [paused,
-    sticky.length ? ruleBlock("never-say-it-twice: You broke this rule before, do not do it again:", sticky) : "",
-    rules.length ? ruleBlock(`never-say-it-twice: project rules for ${label}:`, rules) : "",
-  ].filter(Boolean).join("\n");
+  const stickyText = sticky.length ? ruleBlock("never-say-it-twice: You broke this rule before, do not do it again:", sticky) : "";
+  const shownNow = renderRules(`never-say-it-twice: project rules for ${label}:`, speak, roomFor(paused.length + stickyText.length), 3);
+  const rules = speak.filter((r) => shownNow.included.includes(r.id));
+  const ids = [...stickyIds, ...shownNow.included];
+  const text = [paused, stickyText, shownNow.text, overflowLine([...shownNow.left, ...held])].filter(Boolean).join("\n");
   const out = text ? context("PreToolUse", text) : undefined;
   const injected = out ? ((c: string) => (s: SessionState) => void ((s.injected.chars += c.length), s.injected.events++))((out.hookSpecificOutput as { additionalContext: string }).additionalContext) : undefined;
   const ops: (Op | undefined)[] = [
@@ -186,10 +187,12 @@ function searchRecall(root: string, payload: Parameters<Handler>[0], tool: strin
   const sid = payload.session_id ?? "unknown";
   const snap = readSession(root, sid); // one read for the budget and the recall, one write for everything the call records
   if (snap.injected.chars >= MAX_SESSION_CHARS) return;
-  const rules = recall(root, payload, [...store.rules, ...mdRules(root, store.rules)], { tool, path: dir }, "action", 3, snap);
-  if (!rules.length) return;
-  const out = context("PreToolUse", ruleBlock(`never-say-it-twice: project rules for ${dir}:`, rules));
-  const ids = rules.map((r) => r.id);
+  const found = recall(root, payload, [...store.rules, ...mdRules(root, store.rules)], { tool, path: dir }, "action", snap);
+  if (!found.length) return;
+  const shownNow = renderRules(`never-say-it-twice: project rules for ${dir}:`, found, roomFor(0), 3);
+  const rules = found.filter((r) => shownNow.included.includes(r.id));
+  const out = context("PreToolUse", [shownNow.text, overflowLine(shownNow.left)].filter(Boolean).join("\n"));
+  const ids = shownNow.included;
   try {
     updateSession(root, sid, (s) => {
       shownOp(agentKey(payload.agent_id), ids, "action")(s);

@@ -1,0 +1,91 @@
+// S21: ranked recall, scope constrains topics, only rendered rules count as seen, overflow is named.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { mutate } from "../src/store/store.ts";
+import { readSession, updateSession } from "../src/state/session.ts";
+import { select } from "../src/recall/select.ts";
+import { rule } from "./helpers/project.ts";
+import { session } from "./helpers/session.ts";
+
+const add = (root: string, ...rs: ReturnType<typeof rule>[]) => mutate(root, (rules) => ({ rules: [...rules, ...rs], value: 0 }));
+const ctx = (r: { json: any }) => (r.json?.hookSpecificOutput?.additionalContext ?? "") as string;
+const seen = (data: string, sid = "s1") => {
+  process.env.CLAUDE_PLUGIN_DATA = data; // the in-process read looks where the hooks wrote
+  try {
+    return Object.keys(Object.values(readSession("", sid).surfaced)[0] ?? {});
+  } finally {
+    delete process.env.CLAUDE_PLUGIN_DATA;
+  }
+};
+
+test("S21 a prompt that names another file does not recall a path-scoped rule by a shared topic word", () => {
+  const { root, turn } = session();
+  mkdirSync(join(root, "src/other"), { recursive: true });
+  writeFileSync(join(root, "src/other/a.ts"), "x");
+  add(root, rule({ id: "r_co", text: "Checkout totals are in cents", scope: { paths: ["src/checkout/**"], topics: ["checkout"] } }), rule({ id: "r_all", text: "Checkout copy is British English", scope: { topics: ["checkout"] } }));
+  const other = ctx(turn("fix the checkout summary in `src/other/a.ts`"));
+  assert.doesNotMatch(other, /r_co/);
+  assert.match(other, /r_all/, "an unscoped rule keeps topic recall");
+  assert.match(ctx(turn("fix the checkout summary")), /r_co/, "no path named: unchanged");
+  const again = session("s2");
+  add(again.root, rule({ id: "r_co", text: "Checkout totals are in cents", scope: { paths: ["src/checkout/**"], topics: ["checkout"] } }));
+  assert.match(ctx(again.turn("fix the checkout summary in `src/other/a.ts` and `src/checkout/x.ts`")), /r_co/, "a named path inside the scope still recalls it");
+});
+
+test("S21 ranking: forbidding, then lessons, then path, command, topic; then broken count, then newest", () => {
+  const mk = (id: string, over: object = {}) => rule({ id, kind: "preference", scope: { topics: ["deploy"] }, ...over });
+  const rs = [
+    mk("r_topic_new", { when: "2026-12-05T00:00:00Z" }),
+    mk("r_topic_old", { when: "2026-12-01T00:00:00Z" }),
+    mk("r_lesson", { kind: "lesson", when: "2026-12-01T00:00:00Z" }),
+    mk("r_path", { scope: { paths: ["deploy/**"], topics: ["deploy"] } }),
+    mk("r_forbid", { kind: "constraint", text: "Never run `npm publish`", scope: { commands: ["npm publish"], topics: ["deploy"] } }),
+  ];
+  const ids = (broken?: (id: string) => number) => select(rs, { prompt: "deploy deploy/x.sh", named: ["deploy/x.sh"] }, { limit: 9, broken }).map((m) => m.rule.id);
+  assert.deepEqual(ids(), ["r_forbid", "r_lesson", "r_path", "r_topic_new", "r_topic_old"]);
+  assert.deepEqual(ids((id) => (id === "r_topic_old" ? 2 : 0)).slice(3), ["r_topic_old", "r_topic_new"], "broken count before recency");
+});
+
+const long = (i: number) => `Rule number ${i}: ` + "word ".repeat(120); // ~600 chars: only some fit in the briefing
+
+test("S21 briefing: only the rules that were rendered count as seen, the overflow line names the rest, a resume brings them", () => {
+  const { root, data, run } = session();
+  add(root, ...Array.from({ length: 8 }, (_, i) => rule({ id: `r_l${i}`, text: long(i), when: `2026-12-0${i + 1}T00:00:00Z` })));
+  const first = ctx(run("session-start", { source: "startup" }));
+  const shown = [...first.matchAll(/\[(r_l\d)\]/g)].map((m) => m[1]!);
+  assert.ok(shown.length >= 3 && shown.length < 8, `some fit: ${shown.length}`);
+  assert.ok(!first.includes("…(more omitted)"), "no entry is cut in half");
+  const left = ["r_l7", "r_l6", "r_l5", "r_l4", "r_l3", "r_l2", "r_l1", "r_l0"].filter((id) => !shown.includes(id));
+  assert.match(first, new RegExp(`\\+${left.length} more rules? apply here \\(${left.slice(0, 6).join(", ")}`));
+  assert.deepEqual(seen(data).sort(), [...shown].sort(), "left-out rules are not marked as seen");
+  const next = ctx(run("session-start", { source: "resume" }));
+  for (const id of left) assert.match(next, new RegExp(`\\[${id}\\]`), `${id} comes back`);
+  for (const id of shown) assert.doesNotMatch(next, new RegExp(`\\[${id}\\]`));
+});
+
+test("S21 cap reached: rules that forbid something still speak, held rules are named, not marked seen", () => {
+  const { root, data, turn, cmd } = session();
+  process.env.CLAUDE_PLUGIN_DATA = data;
+  add(root, rule({ id: "r_f", text: "Never run npm install here", kind: "constraint", scope: { commands: ["\\bnpm install\\b"] } }), rule({ id: "r_p1", text: "Prefer short commits", scope: { commands: ["\\bnpm install\\b"] } }), rule({ id: "r_p2", text: "Log installs", scope: { commands: ["\\bnpm install\\b"] } }));
+  turn();
+  updateSession(root, "s1", (s) => void (s.injected.chars = 6000));
+  const out = ctx(cmd("npm install").pre);
+  assert.match(out, /Never run npm install here/);
+  assert.doesNotMatch(out, /Prefer short commits/);
+  assert.match(out, /\+2 more rules apply here \(r_p[12], r_p[12]\): list_rules/);
+  const acted = readSession(root, "s1").acted;
+  assert.deepEqual(Object.keys(Object.values(acted)[0] ?? {}), ["r_f"]);
+  delete process.env.CLAUDE_PLUGIN_DATA;
+});
+
+test("S21 a long forbidding rule is never dropped for a shorter positive one", () => {
+  const { root, data, turn } = session();
+  add(root, rule({ id: "r_big", text: "Never run deploy on friday " + "because ".repeat(375), kind: "constraint", when: "2020-01-01T00:00:00Z", scope: { commands: ["\\bdeploy\\b"], topics: ["deploy"] } }), rule({ id: "r_s1", when: "2026-12-01T00:00:00Z", text: "Deploy notes go in the wiki" + " and so on".repeat(100), scope: { topics: ["deploy"] } }));
+  const out = ctx(turn("deploy"));
+  assert.match(out, /\[r_big\]/);
+  assert.doesNotMatch(out, /Deploy notes/);
+  assert.match(out, /\+1 more rule applies here \(r_s1\)/);
+  assert.deepEqual(seen(data), ["r_big"]);
+});

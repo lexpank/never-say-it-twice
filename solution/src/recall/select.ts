@@ -3,6 +3,9 @@ import type { Kind, Rule } from "../store/schema.ts";
 import { normPath, pathsIn, tokenMatchesAny } from "./glob.ts";
 import { stem, words } from "./topics.ts";
 import { safeRegex, testCapped } from "../enforce/saferegex.ts";
+import { matchOf } from "../enforce/match.ts";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 
 export type Situation = {
   /** Project-relative path of the file the tool is about to touch. */
@@ -12,6 +15,8 @@ export type Situation = {
   command?: string;
   /** The user's prompt. */
   prompt?: string;
+  /** Paths the prompt names (see namedPaths): a rule scoped to paths is then recalled by topic only if one of them is in its scope. */
+  named?: string[];
   now?: Date;
 };
 
@@ -19,7 +24,22 @@ export type How = "path" | "command" | "tool" | "topic";
 export type Match = { rule: Rule; how: How };
 
 export const KIND_RANK: Record<Kind, number> = { constraint: 0, decision: 1, lesson: 2, preference: 3 };
-const HOW_RANK: Record<How, number> = { path: 0, command: 0, tool: 1, topic: 2 };
+// after forbidding rules (0) and lessons (1): where the rule matched
+const HOW_RANK: Record<How, number> = { path: 2, command: 3, tool: 3, topic: 4 };
+
+/** Paths a prompt names: a backticked token that looks like a path, or a token with a "/" or a file extension that exists in the project. */
+export function namedPaths(root: string, prompt: string): string[] {
+  const ticked = [...prompt.matchAll(/`([^`\s]+)`/g)].map((m) => m[1]!);
+  return [...new Set([...pathsIn(ticked.join(" ")), ...ticked.filter((t) => existsSync(join(root, normPath(t)))).map(normPath), ...pathsIn(prompt).filter((p) => !/[*?{[]/.test(p) && existsSync(join(root, p)))])];
+}
+
+/** Rank of a rule among those that apply: forbidding first, then lessons, then how it matched. */
+export const tier = (r: Rule, how: How): number => (r.enforce?.mode === "block" || matchOf(r) ? 0 : r.kind === "lesson" ? 1 : HOW_RANK[how]);
+
+/** Best first: tier, then times broken, then newest. */
+export function ranked<T extends { rule: Rule; how: How }>(ms: T[], broken: (id: string) => number = () => 0): T[] {
+  return ms.sort((a, b) => tier(a.rule, a.how) - tier(b.rule, b.how) || broken(b.rule.id) - broken(a.rule.id) || (a.rule.when < b.rule.when ? 1 : a.rule.when > b.rule.when ? -1 : 0));
+}
 
 export function isLive(r: Rule, now: Date = new Date()): boolean {
   if (r.status !== "active") return false;
@@ -64,26 +84,21 @@ function actionMatch(r: Rule, s: Situation): How | null {
 }
 
 /** Does the prompt talk about this rule's subject? */
-function promptMatch(r: Rule, prompt: string, promptWords: Set<string>): How | null {
+function promptMatch(r: Rule, prompt: string, promptWords: Set<string>, named: string[] = []): How | null {
   if (r.scope.paths?.length && pathsIn(prompt).some((p) => tokenMatchesAny(p, r.scope.paths))) return "path";
+  if (named.length && r.scope.paths?.length) return null; // the prompt is about other files: a shared topic word is not enough
   if (r.scope.topics?.some((t) => promptWords.has(stem(t.toLowerCase())))) return "topic";
   return null;
 }
 
-export function select(rules: Rule[], s: Situation, opts: { limit?: number; exclude?: Set<string> } = {}): Match[] {
+export function select(rules: Rule[], s: Situation, opts: { limit?: number; exclude?: Set<string>; broken?: (id: string) => number } = {}): Match[] {
   const now = s.now ?? new Date();
   const promptWords = s.prompt ? words(s.prompt) : new Set<string>();
   const out: Match[] = [];
   for (const r of rules) {
     if (!isLive(r, now) || opts.exclude?.has(r.id)) continue;
-    const how = s.prompt !== undefined ? promptMatch(r, s.prompt, promptWords) : actionMatch(r, s);
+    const how = s.prompt !== undefined ? promptMatch(r, s.prompt, promptWords, s.named) : actionMatch(r, s);
     if (how) out.push({ rule: r, how });
   }
-  out.sort(
-    (a, b) =>
-      HOW_RANK[a.how] - HOW_RANK[b.how] ||
-      KIND_RANK[a.rule.kind] - KIND_RANK[b.rule.kind] ||
-      (a.rule.when < b.rule.when ? 1 : a.rule.when > b.rule.when ? -1 : 0),
-  );
-  return out.slice(0, opts.limit ?? 3);
+  return ranked(out, opts.broken).slice(0, opts.limit ?? 3);
 }

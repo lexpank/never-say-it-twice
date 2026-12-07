@@ -58,7 +58,7 @@ test("L2 cap: over the budget a rule with a forbidden form is still shown (so a 
   const lint = cmd("git commit -m x").pre.json.hookSpecificOutput.additionalContext as string;
   assert.match(lint, /reminders are paused/);
   assert.doesNotMatch(lint, /Run lint/);
-  assert.equal(cmd("git commit -m y").pre.json, null, "the note comes once");
+  assert.equal(cmd("git commit -m y").pre.json.hookSpecificOutput.additionalContext, "+1 more rule applies here (r_x): list_rules for the text.", "the note comes once; the held rule stays named");
   assert.match(cmd("npm i").pre.json.hookSpecificOutput.additionalContext, /Use pnpm/);
   turn();
   assert.match(cmd("npm i").post!.json.systemMessage, /⚠ broke a rule: Use pnpm/);

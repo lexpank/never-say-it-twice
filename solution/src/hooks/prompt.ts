@@ -5,9 +5,9 @@ import { detect } from "../capture/phrases.ts";
 import { capNote, overBudget, readSession, updateSession } from "../state/session.ts";
 import type { Rule } from "../store/schema.ts";
 import { load } from "../store/store.ts";
-import { markShown, recall, ruleBlock } from "./recall.ts";
+import { markShown, overflowLine, recall, renderRules, roomFor } from "./recall.ts";
 import { tool } from "./names.ts";
-import { isLive } from "../recall/select.ts";
+import { isLive, namedPaths } from "../recall/select.ts";
 import { words } from "../recall/topics.ts";
 import { mdRules } from "../enforce/mdrules.ts";
 import { matchOf } from "../enforce/match.ts";
@@ -141,14 +141,19 @@ export const userPromptSubmit: Handler = (payload, root) => {
   if (tier === "strong") parts.push(NUDGE);
   let shown: string[] = [];
   if (!store.readOnly && prompt) {
-    const rules = recall(root, payload, store.rules, { prompt }, "talk");
-    if (rules.length && overBudget(root, sid)) {
+    const found = recall(root, payload, store.rules, { prompt, named: namedPaths(root, prompt) }, "talk");
+    const capped = found.length > 0 && overBudget(root, sid);
+    if (capped) {
       const paused = capNote(root, sid);
       if (paused) parts.push(paused);
-      rules.length = 0;
     }
-    if (rules.length) parts.push(ruleBlock("never-say-it-twice: project rules related to this request:", rules));
-    shown = rules.map((r) => r.id);
+    // over the session cap only rules that forbid something (and lessons) speak; the rest are named, not marked as seen
+    const speak = capped ? found.filter((x) => x.kind === "lesson" || matchOf(x)) : found;
+    const r = renderRules("never-say-it-twice: project rules related to this request:", speak, roomFor(parts.join("\n\n").length), 3);
+    if (r.text) parts.push(r.text);
+    const more = overflowLine([...r.left, ...found.filter((x) => !speak.includes(x)).map((x) => x.id)]);
+    if (more) parts.push(more);
+    shown = r.included;
   }
   const user = [...lines, ...saved].join("\n");
   const out = parts.length ? { ...context("UserPromptSubmit", parts.join("\n\n")), ...(user ? { systemMessage: user } : {}) } : user ? { systemMessage: user } : undefined;

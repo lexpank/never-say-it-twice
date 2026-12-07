@@ -134,7 +134,7 @@ test("S13 T3 budget: injected chars are counted; over the cap ordinary reminders
   // fill the budget, then a rule not shown yet stays quiet
   updateSession(root, "s1", (s) => void (s.injected.chars = 6000));
   updateSession(root, "s1", (s) => void (s.surfaced = {}, s.acted = {}, s.delivered = {}));
-  assert.match(pre("Bash", { command: "git commit -m y" }, { tool_use_id: "t9" }).json.hookSpecificOutput.additionalContext, /^never-say-it-twice: reminders are paused[^\n]*$/); // the note, not the rule
+  assert.match(pre("Bash", { command: "git commit -m y" }, { tool_use_id: "t9" }).json.hookSpecificOutput.additionalContext, /^never-say-it-twice: reminders are paused[^\n]*\n\+1 more rule applies here \(r_x\)/); // the note and the held rule's id, not its text
   // a block still denies
   assert.equal(cmd("npm i").pre.json.hookSpecificOutput.permissionDecision, "deny");
   // a compact starts a new context with an empty meter, and the briefing counts again
