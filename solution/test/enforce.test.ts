@@ -87,7 +87,7 @@ test("S6.1 row 1: a commands match is derived only from the forbidden form", () 
     ["Run the tests with npm run test:unit", "npm run test"],
   ] as const) assert.equal(derive(text, [re]), undefined, text);
   // a lesson is about the failing command itself
-  assert.deepEqual(derive("Run `pnpm test:unit`; `pnpm test` fails here", ["^pnpm test(?!:)"], "lesson"), ["^pnpm test(?!:)"]);
+  assert.deepEqual(derive("Run `pnpm test:unit`; `pnpm test` fails here", ["^pnpm test(?:[^:]|$)"], "lesson"), ["^pnpm test(?:[^:]|$)"]);
   const push = rule({ text: "Don't push without running the tests first", scope: { commands: ["\\bgit push\\b"] } });
   check([[push, bash("git push"), false]]);
 });
@@ -278,7 +278,7 @@ test("S6.1 never denied: Read, expired and stale rules, an explicit path rule wi
 
 test("S6.1 row 12: a lesson's refusal names the working form", () => {
   const { root, pre } = session();
-  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_l", kind: "lesson", text: "Run tests with `pnpm test:unit`; `pnpm test` fails here", scope: { commands: ["^pnpm test(?!:)"] }, enforce: { mode: "block" } })], value: 0 }));
+  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_l", kind: "lesson", text: "Run tests with `pnpm test:unit`; `pnpm test` fails here", scope: { commands: ["^pnpm test(?:[^:]|$)"] }, enforce: { mode: "block" } })], value: 0 }));
   const why = pre("Bash", { command: "pnpm test" }).json.hookSpecificOutput.permissionDecisionReason;
   assert.match(why, /works: `pnpm test:unit` \(user,/);
   assert.equal(pre("Bash", { command: "pnpm test:unit" }).json, null);

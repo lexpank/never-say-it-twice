@@ -1,7 +1,7 @@
 // Reading a shell command: which program ran, which family of alternatives it belongs to, and a regex
 // that a lesson about it can use. Plain string work, no real shell parsing.
 import { basename } from "node:path";
-import { WRAPPER_PREFIX } from "../enforce/saferegex.ts";
+import { patternProblem, WRAPPER_PREFIX } from "../enforce/saferegex.ts";
 
 // Programs that are alternatives to each other: a failure of one pairs with a success of another.
 const FAMILIES: Record<string, string[]> = {
@@ -94,7 +94,7 @@ export function parseCommand(command: string, error = ""): Parsed | undefined {
   if (!pick) return undefined;
   const program = pick.words.join(" ");
   const prefix = WRAPPER_PREFIX;
-  const regex = x && prefix + [...pick.lead, ...pick.words].map(esc).join("\\s+") + "(?=\\s|$)";
+  const regex = x && prefix + [...pick.lead, ...pick.words].map(esc).join("\\s+") + "(?:\\s|$)";
   const script = PACKAGE_MANAGERS.has(pick.base) && pick.words[1] === "run" ? pick.words[2] : undefined;
   return { program, base: pick.base, family: FAMILY.get(pick.base) ?? pick.base, filtered: pick.filtered, ...(regex ? { regex } : {}), ...(script ? { script } : {}) };
 }
@@ -108,8 +108,12 @@ export function distinguish(regex: string, working: string): string | undefined 
   if (!m) return regex;
   const next = (working.slice(m.index + m[0].length).match(TOKEN) ?? [])[0];
   if (!next || /^(?:&&|\|\||[;|\n])$/.test(next)) return undefined;
-  const out = `${regex}(?!\\s+${esc(next)}(?=\\s|$))`;
-  return new RegExp(out).test(working) ? undefined : out;
+  // no lookahead (it cannot run in linear time): "end, or a word other than `next`", spelled out letter by letter
+  const ch = (c: string) => (/\w/.test(c) ? c : `\\${c}`);
+  const alts = [`[^\\s${ch(next[0]!)}]\\S*`];
+  for (let k = 1; k <= next.length; k++) alts.push([...next.slice(0, k)].map(ch).join("") + (k < next.length ? `(?:[^\\s${ch(next[k]!)}]\\S*|\\s|$)` : "\\S+"));
+  const out = `${regex}(?:$|\\s*(?:${alts.join("|")}))`;
+  return next.length > 12 || patternProblem(out) || new RegExp(out).test(working) ? undefined : out;
 }
 
 /** Commands that only look at things: their failure teaches nothing, and their success is no way round a failure. */

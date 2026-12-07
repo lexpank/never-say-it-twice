@@ -1453,64 +1453,78 @@ var notEnforceable = (tools) => (tools ?? []).filter((t) => !isEnforceable(t));
 var renderTable = () => ["| Action | Tools | Matched by | What counts |", "|---|---|---|---|", ...ENFORCEABLE.map((a) => `| ${a.action} | ${a.tools.map((t) => `\`${t}\``).join(", ")} | ${a.matcher} | ${a.how} |`)].join("\n");
 
 // src/enforce/saferegex.ts
+import { setFlagsFromString } from "node:v8";
+setFlagsFromString("--enable-experimental-regexp-engine");
+var LINEAR = (() => {
+  try {
+    new RegExp("a", "l");
+    return true;
+  } catch {
+    return false;
+  }
+})();
 var MAX_PATTERN = 200;
-var MAX_LOOKBEHIND = 20;
-var MAX_QUANTIFIED_GROUPS = 6;
-var MAX_DOT_STARS = 3;
+var MAX_OPEN_ENDED = 2;
 var WORDS_TAIL = String.raw`(?:\s+\S+)*`;
 var WRAPPER_PREFIX = `(?:^|&&|\\|\\||[;|\\n])\\s*(?:(?:sudo|time|env|[A-Za-z_]\\w*=(?:'[^']*'|"[^"]*"|\\S*))\\s+)*(?:\\S*\\/)?`;
 function patternProblem(pattern) {
-  let p = pattern.split(WORDS_TAIL).join("").split(WRAPPER_PREFIX).join("");
+  const p = pattern.split(WORDS_TAIL).join("").split(WRAPPER_PREFIX).join("");
   if (p.length > MAX_PATTERN) return `longer than ${MAX_PATTERN} characters`;
   try {
-    new RegExp(pattern);
+    new RegExp(pattern, LINEAR ? "l" : "");
   } catch (e) {
-    return `not a valid regular expression: ${e.message}`;
+    return /linear time/.test(e.message) ? "uses a lookahead or a backreference, which cannot be matched in linear time (a lookbehind or plain (?:\\s|$) forms are fine)" : `not a valid regular expression: ${e.message}`;
   }
-  const stack = [{ q: false, alt: false, start: 0, behind: false }];
-  let quantified = 0, dots = 0, last = "";
+  return LINEAR ? void 0 : heuristicProblem(p);
+}
+function heuristicProblem(p) {
+  const stack = [{ q: false, alt: false, start: 0 }];
+  let open = 0, worst = 0, last = "";
   const quant = (at2) => {
     const c = p[at2];
     if (c === "*" || c === "+") return 1;
     if (c === "?") return -1;
     const m2 = c === "{" ? /^\{(\d+)(,(\d*))?\}/.exec(p.slice(at2)) : null;
-    return m2 ? m2[2] || Number(m2[1]) > 1 ? 1 : -1 : 0;
+    return m2 ? m2[2] && !m2[3] ? 1 : -1 : 0;
   };
   for (let i = 0; i < p.length; i++) {
     const c = p[i];
     if (c === "\\") {
       if (/[1-9k]/.test(p[i + 1] ?? "")) return "uses a backreference";
-      last = p.slice(i, i + 2);
+      last = "a";
       i++;
     } else if (c === "[") {
       for (i++; i < p.length && p[i] !== "]"; i++) if (p[i] === "\\") i++;
-      last = "[]";
+      last = "a";
     } else if (c === "(") {
-      stack.push({ q: false, alt: false, start: i, behind: p.startsWith("(?<=", i) || p.startsWith("(?<!", i) });
+      stack.push({ q: false, alt: false, start: i });
+      last = "(";
+    } else if (c === "|") {
+      stack.at(-1).alt = true;
+      if (stack.length === 1) worst = Math.max(worst, open), open = 0;
       last = "";
-    } else if (c === "|") stack.at(-1).alt = true;
-    else if (c === ")") {
+    } else if (c === ")") {
       const g = stack.pop();
       if (!g || !stack.length) return "unbalanced parentheses";
-      if (g.behind && i - g.start - 4 > MAX_LOOKBEHIND) return `a lookbehind longer than ${MAX_LOOKBEHIND} characters`;
       const k = quant(i + 1);
-      if (k) quantified++;
-      if (k > 0 && (g.q || g.alt)) return "a repeated group that holds a quantifier or alternatives (nested quantifiers)";
-      stack.at(-1).q ||= g.q;
+      if (k > 0 && (g.q || g.alt)) return "a repeated group that holds a quantifier, an optional part or alternatives (nested quantifiers)";
+      if (k > 0) open++;
+      stack.at(-1).q ||= g.q || k !== 0;
       stack.at(-1).alt ||= g.alt;
       last = ")";
-    } else if (c === "*" || c === "+" || c === "{" && quant(i) !== 0) {
-      if (last === "." && ++dots > MAX_DOT_STARS) return `more than ${MAX_DOT_STARS} open-ended .* or .+`;
+    } else if ((c === "*" || c === "+" || c === "?" || c === "{" && quant(i) !== 0) && last !== "(" && last !== "q") {
+      if (last !== ")" && c !== "?") open++;
       if (last !== ")") stack.at(-1).q = true;
       if (c === "{") i = p.indexOf("}", i);
-      last = "";
-    } else last = c;
+      last = "q";
+    } else last = c === "?" || c === "*" || c === "+" ? last : c;
   }
-  return quantified > MAX_QUANTIFIED_GROUPS ? `more than ${MAX_QUANTIFIED_GROUPS} quantified groups` : void 0;
+  if (stack.length > 1) return "unbalanced parentheses";
+  return Math.max(worst, open) > MAX_OPEN_ENDED ? `more than ${MAX_OPEN_ENDED} open-ended quantifiers (* + {n,})` : void 0;
 }
 var cache3 = /* @__PURE__ */ new Map();
 function safeRegex(pattern) {
-  if (!cache3.has(pattern)) cache3.set(pattern, patternProblem(pattern) ? void 0 : new RegExp(pattern));
+  if (!cache3.has(pattern)) cache3.set(pattern, patternProblem(pattern) ? void 0 : new RegExp(pattern, LINEAR ? "l" : ""));
   return cache3.get(pattern);
 }
 var MAX_SUBJECT = 2048;
@@ -1558,13 +1572,15 @@ function forbiddenPaths(text3) {
   return { paths: out, vcs: vcs && out.length > 0 };
 }
 var FORCE = String.raw`\b(?:never|don'?t|do not|no)\b.{0,20}\bforce[- ]?push`;
-var PUSH_FLAG = String.raw`git\s+push\b(?=(?:\s+\S+)*\s+(?:-f|--force|--force-with-lease)(?![\w-]))`;
+var FLAG = String.raw`(?<=\s)(?:-f|--force|--force-with-lease)(?:[^\w-]|$)`;
+var BRANCH = String.raw`(?<=\s)(?:\S*:)?(?:main|master)(?:\s|$)`;
+var FORCE_MAIN = [`git\\s+push\\b.*${FLAG}.*${BRANCH}`, `git\\s+push\\b.*${BRANCH}.*${FLAG}`];
 var TEMPLATES = [
-  { test: /\b(?:never|don'?t|do not)\b.{0,30}(?<!\bforce[- ]?)\bpush\b.{0,30}\b(?:to|into|on)\s+(?:main|master)\b/i, commands: ["git\\s+push(?:\\s+\\S+)*\\s+(?:origin\\s+)?(?:main|master)(?=\\s|$)", "git\\s+push(?:\\s+\\S+)*\\s+\\S*:(?:main|master)(?=\\s|$)"] },
+  { test: /\b(?:never|don'?t|do not)\b.{0,30}(?<!\bforce[- ]?)\bpush\b.{0,30}\b(?:to|into|on)\s+(?:main|master)\b/i, commands: ["git\\s+push(?:\\s+\\S+)*\\s+(?:origin\\s+)?(?:main|master)(?:\\s|$)", "git\\s+push(?:\\s+\\S+)*\\s+\\S*:(?:main|master)(?:\\s|$)"] },
   // force push to main: one form needing both; no main named: any force push, unless a qualifier ("shared", "protected") says which branches
-  { test: new RegExp(`${FORCE}.{0,30}\\b(?:main|master)\\b`, "i"), commands: [`${PUSH_FLAG}.*\\s(?:\\S*:)?(?:main|master)(?=\\s|$)`] },
-  { test: new RegExp(`^(?!.*\\b(?:main|master|shared|protected|others?)\\b).*${FORCE}`, "i"), commands: ["git\\s+push\\b.*\\s(?:-f|--force|--force-with-lease)(?![\\w-])"] },
-  { test: /\b(?:never|don'?t|do not|no)\s+(?:use\s+|run\s+)?sudo\b(?!\s+(?:needed|required|for|with))/i, commands: ["(?<![\\w-])sudo(?![\\w-])"] },
+  { test: new RegExp(`${FORCE}.{0,30}\\b(?:main|master)\\b`, "i"), commands: FORCE_MAIN },
+  { test: new RegExp(`^(?!.*\\b(?:main|master|shared|protected|others?)\\b).*${FORCE}`, "i"), commands: ["git\\s+push\\b.*\\s(?:-f|--force|--force-with-lease)(?:[^\\w-]|$)"] },
+  { test: /\b(?:never|don'?t|do not|no)\s+(?:use\s+|run\s+)?sudo\b(?!\s+(?:needed|required|for|with))/i, commands: ["(?<![\\w-])sudo(?:[^\\w-]|$)"] },
   { test: /\b(?:never|don'?t|do not)\b.{0,20}\bcommit\b.{0,20}\.env\b/i, paths: [".env", ".env.{local,production,development,test,staging,prod,dev}", ".env.*.local"] }
 ];
 var templates = (text3) => TEMPLATES.filter((x) => {
@@ -1740,7 +1756,7 @@ var PROGRAMS = "npm yarn pnpm bun npx pip pip3 pipenv poetry uv conda jest vites
 var KNOWN = /* @__PURE__ */ new Set([...PROGRAMS, ..."git make go rm sudo kubectl terraform helm node python python3 ruby deno bash sh".split(" ")]);
 var isCommand = (t) => KNOWN.has(t.split(/\s/)[0]) || /^\.{0,2}\//.test(t) || /\s/.test(t) || /^[\w-]+\.(?:sh|bash)$/.test(t);
 var esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-var bound = (e) => e.endsWith("/") ? e + "(?=[\\s`]|$)" : /\w$/.test(e) ? e + "(?![\\w-])" : e;
+var bound = (e) => e.endsWith("/") ? e + "(?:[\\s`]|$)" : /\w$/.test(e) ? e + "(?:[^\\w-]|$)" : e;
 var STOP2 = new Set("with for in on to when unless because and or but use we it this that the a an".split(" "));
 function programForms(text3) {
   const out = /* @__PURE__ */ new Set();
@@ -1754,7 +1770,7 @@ function programForms(text3) {
       for (const x of plain) if (!STOP2.has(x) && rest.length < 3) rest.push(x);
       else break;
       if (rest.length === plain.length && /^\s+-/.test(clause.slice(at2.index + at2[0].length))) continue;
-      out.add(`(?<![\\w-])${[w, ...rest].map(esc).join("\\s+")}(?![\\w-])`);
+      out.add(`(?<![\\w-])${[w, ...rest].map(esc).join("\\s+")}(?:[^\\w-]|$)`);
     }
   }
   return [...out];
@@ -1776,7 +1792,7 @@ function forbidden(text3) {
   const found2 = paths.length ? [] : forbiddenCommands(text3, candidates);
   const commands = found2.filter((c) => ticked.includes(c) || !found2.some((t2) => ticked.includes(t2) && new RegExp(c).test(t2)));
   const use = recommended(text3);
-  return { commands: commands.filter((c) => !use.some((w) => c === `(?<![\\w-])${esc(w)}(?![\\w-])` || c === bound(esc(w)))), paths, vcs };
+  return { commands: commands.filter((c) => !use.some((w) => c === `(?<![\\w-])${esc(w)}(?:[^\\w-]|$)` || c === bound(esc(w)))), paths, vcs };
 }
 function derive(root) {
   const rules = [];
@@ -2360,7 +2376,7 @@ function usesRecommended(r, a) {
   if (!a.command || !matchOf(r)?.commands?.length) return false;
   const progs = recommended(r.text).filter((w) => a.command.includes(w));
   if (!progs.length || hits(r, a)) return false;
-  const re = progs.map((w) => `(?<![\\w-])${esc2(w)}(?![\\w-])`);
+  const re = progs.map((w) => `(?<![\\w-])${esc2(w)}(?:[^\\w-]|$)`);
   return hits({ ...r, enforce: { mode: "remind", match: { commands: re } } }, a);
 }
 function recordSaves(root, sid, saves, action) {
@@ -2979,7 +2995,7 @@ function parseCommand(command, error = "") {
   if (!pick) return void 0;
   const program = pick.words.join(" ");
   const prefix = WRAPPER_PREFIX;
-  const regex2 = x && prefix + [...pick.lead, ...pick.words].map(esc3).join("\\s+") + "(?=\\s|$)";
+  const regex2 = x && prefix + [...pick.lead, ...pick.words].map(esc3).join("\\s+") + "(?:\\s|$)";
   const script = PACKAGE_MANAGERS.has(pick.base) && pick.words[1] === "run" ? pick.words[2] : void 0;
   return { program, base: pick.base, family: FAMILY.get(pick.base) ?? pick.base, filtered: pick.filtered, ...regex2 ? { regex: regex2 } : {}, ...script ? { script } : {} };
 }
@@ -2988,8 +3004,11 @@ function distinguish(regex2, working) {
   if (!m2) return regex2;
   const next = (working.slice(m2.index + m2[0].length).match(TOKEN) ?? [])[0];
   if (!next || /^(?:&&|\|\||[;|\n])$/.test(next)) return void 0;
-  const out = `${regex2}(?!\\s+${esc3(next)}(?=\\s|$))`;
-  return new RegExp(out).test(working) ? void 0 : out;
+  const ch = (c) => /\w/.test(c) ? c : `\\${c}`;
+  const alts = [`[^\\s${ch(next[0])}]\\S*`];
+  for (let k = 1; k <= next.length; k++) alts.push([...next.slice(0, k)].map(ch).join("") + (k < next.length ? `(?:[^\\s${ch(next[k])}]\\S*|\\s|$)` : "\\S+"));
+  const out = `${regex2}(?:$|\\s*(?:${alts.join("|")}))`;
+  return next.length > 12 || patternProblem(out) || new RegExp(out).test(working) ? void 0 : out;
 }
 var isLookup = (p, command) => INSPECTION.has(p.base) || /(?:^|\s)(?:-v|-V|--version|-h|--help)(?:\s|$)/.test(command);
 function distance(a, b) {

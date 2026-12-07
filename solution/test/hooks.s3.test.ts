@@ -119,7 +119,7 @@ test("repeat failures: quiet at 1, noted once at 2 (even across sessions), a mat
   assert.match(note, /has failed 2 times in this project with the same error/);
   assert.equal(b.fail("npm test").stdout, "", "once per context");
 
-  const lesson = { text: "Run tests with npm run test:unit", commands: ["(?<![\\w-])npm\\s+test(?=\\s|$)"] };
+  const lesson = { text: "Run tests with npm run test:unit", commands: ["(?<![\\w-])npm\\s+test(?:\\s|$)"] };
   mutate(a.p, (rules) => ({ rules: [...rules, rule({ id: "r_les", kind: "lesson", ...lesson, scope: { commands: lesson.commands } })], value: 0 }));
   assert.doesNotMatch(a.ctx(a.fail("npm test")) ?? "", /saved lesson/, "a lesson the failure is not linked to does not remind");
   runTool(TOOLS.find((t) => t.name === "remember")!, { ...lesson, source: "failure", failure_command: "npm test" }, a.p);
@@ -131,7 +131,7 @@ test("remember with source failure: who failure, lesson by default, linked to th
   fail("npm test");
   const r = runTool(
     TOOLS.find((t) => t.name === "remember")!,
-    { text: "Run tests with `npm run test:unit`; `npm test` fails here", why: "no test specified", source: "failure", failure_command: "npm test", commands: ["(?<![\\w-])npm\\s+test(?=\\s|$)"] },
+    { text: "Run tests with `npm run test:unit`; `npm test` fails here", why: "no test specified", source: "failure", failure_command: "npm test", commands: ["(?<![\\w-])npm\\s+test(?:\\s|$)"] },
     p,
   );
   assert.ok(!r.isError, r.content[0]!.text);
@@ -156,7 +156,7 @@ test("PostToolUse: a failure-sourced remember is announced as learned from a fai
 
 test("a lesson about a command is shown every time that command is about to run", () => {
   const { p, pre, ctx } = session();
-  mutate(p, (rules) => ({ rules: [...rules, rule({ kind: "lesson", text: "Run tests with npm run test:unit", scope: { commands: ["(?<![\\w-])npm\\s+test(?=\\s|$)"] } })], value: 0 }));
+  mutate(p, (rules) => ({ rules: [...rules, rule({ kind: "lesson", text: "Run tests with npm run test:unit", scope: { commands: ["(?<![\\w-])npm\\s+test(?:\\s|$)"] } })], value: 0 }));
   for (let i = 0; i < 3; i++) assert.match(ctx(pre("npm test"))!, /npm run test:unit/, `showing ${i + 1}`);
   mutate(p, (rules) => ({ rules: [...rules, rule({ kind: "decision", text: "Use pnpm", scope: { commands: ["\\bpnpm\\b"] } })], value: 0 }));
   assert.match(ctx(pre("pnpm i"))!, /Use pnpm/);

@@ -62,13 +62,16 @@ export function forbiddenPaths(text: string): { paths: string[]; vcs: boolean } 
 
 /** Well-known rules with an exact form, tried before the generic reading. A plain `git push` on main can't be told from the command alone: left out. */
 const FORCE = String.raw`\b(?:never|don'?t|do not|no)\b.{0,20}\bforce[- ]?push`;
-const PUSH_FLAG = String.raw`git\s+push\b(?=(?:\s+\S+)*\s+(?:-f|--force|--force-with-lease)(?![\w-]))`;
+// the force flag and the branch, in either order, as one pattern without lookahead: each is checked by the one before it (lookbehind), so "--force main" shares its space
+const FLAG = String.raw`(?<=\s)(?:-f|--force|--force-with-lease)(?:[^\w-]|$)`;
+const BRANCH = String.raw`(?<=\s)(?:\S*:)?(?:main|master)(?:\s|$)`;
+const FORCE_MAIN = [`git\\s+push\\b.*${FLAG}.*${BRANCH}`, `git\\s+push\\b.*${BRANCH}.*${FLAG}`];
 const TEMPLATES: { test: RegExp; commands?: string[]; paths?: string[] }[] = [
-  { test: /\b(?:never|don'?t|do not)\b.{0,30}(?<!\bforce[- ]?)\bpush\b.{0,30}\b(?:to|into|on)\s+(?:main|master)\b/i, commands: ["git\\s+push(?:\\s+\\S+)*\\s+(?:origin\\s+)?(?:main|master)(?=\\s|$)", "git\\s+push(?:\\s+\\S+)*\\s+\\S*:(?:main|master)(?=\\s|$)"] },
+  { test: /\b(?:never|don'?t|do not)\b.{0,30}(?<!\bforce[- ]?)\bpush\b.{0,30}\b(?:to|into|on)\s+(?:main|master)\b/i, commands: ["git\\s+push(?:\\s+\\S+)*\\s+(?:origin\\s+)?(?:main|master)(?:\\s|$)", "git\\s+push(?:\\s+\\S+)*\\s+\\S*:(?:main|master)(?:\\s|$)"] },
   // force push to main: one form needing both; no main named: any force push, unless a qualifier ("shared", "protected") says which branches
-  { test: new RegExp(`${FORCE}.{0,30}\\b(?:main|master)\\b`, "i"), commands: [`${PUSH_FLAG}.*\\s(?:\\S*:)?(?:main|master)(?=\\s|$)`] },
-  { test: new RegExp(`^(?!.*\\b(?:main|master|shared|protected|others?)\\b).*${FORCE}`, "i"), commands: ["git\\s+push\\b.*\\s(?:-f|--force|--force-with-lease)(?![\\w-])"] },
-  { test: /\b(?:never|don'?t|do not|no)\s+(?:use\s+|run\s+)?sudo\b(?!\s+(?:needed|required|for|with))/i, commands: ["(?<![\\w-])sudo(?![\\w-])"] },
+  { test: new RegExp(`${FORCE}.{0,30}\\b(?:main|master)\\b`, "i"), commands: FORCE_MAIN },
+  { test: new RegExp(`^(?!.*\\b(?:main|master|shared|protected|others?)\\b).*${FORCE}`, "i"), commands: ["git\\s+push\\b.*\\s(?:-f|--force|--force-with-lease)(?:[^\\w-]|$)"] },
+  { test: /\b(?:never|don'?t|do not|no)\s+(?:use\s+|run\s+)?sudo\b(?!\s+(?:needed|required|for|with))/i, commands: ["(?<![\\w-])sudo(?:[^\\w-]|$)"] },
   { test: /\b(?:never|don'?t|do not)\b.{0,20}\bcommit\b.{0,20}\.env\b/i, paths: [".env", ".env.{local,production,development,test,staging,prod,dev}", ".env.*.local"] },
 ];
 

@@ -25,7 +25,7 @@ const project = (md: string) => {
 const derived = (md: string) => mdRules(project(md), []).map((r) => r.scope);
 
 test("S9.1 F1/F4 'do X' lines do not ban X", () => {
-  const npm = ["(?<![\\w-])npm(?![\\w-])"];
+  const npm = ["(?<![\\w-])npm(?:[^\\w-]|$)"];
   const pnpm = ["\\bpnpm\\b"];
   assert.deepEqual(forbiddenCommands("Don't forget to run `pnpm lint`", ["pnpm lint"]), []);
   assert.deepEqual(forbiddenCommands("Don't ever forget to run `pnpm lint`", ["pnpm lint"]), []);
@@ -39,11 +39,11 @@ test("S9.1 F1/F4 'do X' lines do not ban X", () => {
   assert.deepEqual(derived("- Never skip `npm test`\n"), []);
   assert.deepEqual(derived("- Don't touch anything outside src/\n"), []);
   assert.deepEqual(derived("- Don't change src/api/ without updating docs\n"), []);
-  assert.deepEqual(derived("- Use pnpm, never npm\n"), [{ commands: ["(?<![\\w-])npm(?![\\w-])"] }]);
+  assert.deepEqual(derived("- Use pnpm, never npm\n"), [{ commands: ["(?<![\\w-])npm(?:[^\\w-]|$)"] }]);
 });
 
 test("S9.1 F1 a bare program word loses to a backticked form in the same clause", () => {
-  assert.deepEqual(derived("- Never run `npm ci` in CI\n"), [{ commands: ["npm ci(?![\\w-])"] }]);
+  assert.deepEqual(derived("- Never run `npm ci` in CI\n"), [{ commands: ["npm ci(?:[^\\w-]|$)"] }]);
 });
 
 test("S9.1 F5 docker-compose is not docker", () => {
@@ -69,7 +69,7 @@ test("S9.1 F2 forget on a CLAUDE.md rule retires it for good", () => {
 });
 
 test("S9.1 F3 a phrase that is not a correction counts nothing", () => {
-  const r = rule({ id: "r_n", kind: "constraint", text: "Use pnpm, not npm", scope: { commands: ["(?<![\\w-])npm(?![\\w-])"] } });
+  const r = rule({ id: "r_n", kind: "constraint", text: "Use pnpm, not npm", scope: { commands: ["(?<![\\w-])npm(?:[^\\w-]|$)"] } });
   const last = { ran: ["r_n"], broken: [] as string[] };
   for (const p of ["No problem, thanks", "No worries", "don't worry about it", "don't forget to add a test", "stop, let me think", "Try again", "do it again", "as I said in the README, it is fine", "I told you the build is slow"]) {
     assert.deepEqual(corrected(p, last, [r]), [], p);
@@ -84,7 +84,7 @@ test("S9.1 F3 an action that went through on a pass is not blamed", () => {
   const root = tempProject();
   const data = tmpDir("nsit-data-");
   const run = (event: string, payload: Record<string, unknown>) => runHook(event, { session_id: "p1", cwd: root, ...payload }, root, { CLAUDE_PLUGIN_DATA: data });
-  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_b", kind: "constraint", text: "Use pnpm, not npm", scope: { commands: ["(?<![\\w-])npm(?![\\w-])"] }, enforce: { mode: "block" } })], value: 0 }));
+  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_b", kind: "constraint", text: "Use pnpm, not npm", scope: { commands: ["(?<![\\w-])npm(?:[^\\w-]|$)"] }, enforce: { mode: "block" } })], value: 0 }));
   run("user-prompt-submit", { prompt: "go" });
   // S17: a denial first, then the approved allow_once (PreToolUse asks, PostToolUse with the same tool_use_id)
   run("pre-tool-use", { hook_event_name: "PreToolUse", tool_use_id: "d0", tool_name: "Bash", tool_input: { command: "npm install" } });
@@ -117,7 +117,7 @@ test("S9.3 G1 a dotted name or backtick span stays inside the forbid clause", ()
   assert.deepEqual(forbiddenCommands("Never run deploy.sh", ["deploy\\.sh"]), ["deploy\\.sh"]);
   assert.deepEqual(forbiddenCommands("Never touch yarn.lock with npm", ["\\bnpm\\b"]), ["\\bnpm\\b"]);
   assert.deepEqual(forbiddenCommands("Use pnpm. Never npm.", ["\\bpnpm\\b", "\\bnpm\\b"]), ["\\bnpm\\b"]);
-  assert.deepEqual(derived("- Never run `./deploy.sh`\n"), [{ commands: ["\\./deploy\\.sh(?![\\w-])"] }]);
+  assert.deepEqual(derived("- Never run `./deploy.sh`\n"), [{ commands: ["\\./deploy\\.sh(?:[^\\w-]|$)"] }]);
 });
 
 /** A session against a CLAUDE.md "never use npm" rule: ask(prompt), then bash(cmd) runs the hooks and returns the violation count. */
@@ -166,7 +166,7 @@ test("S9.3 G3 an action the prompt asks for is not a break", () => {
 
 test("S9.3 G3 asked(): commands and path prefixes, not a rule already blocking", async () => {
   const { asked } = await import("../src/hooks/prompt.ts");
-  const cmd = rule({ id: "r_c", kind: "constraint", text: "Use pnpm, not npm", scope: { commands: ["(?<![\\w-])npm(?![\\w-])"] } });
+  const cmd = rule({ id: "r_c", kind: "constraint", text: "Use pnpm, not npm", scope: { commands: ["(?<![\\w-])npm(?:[^\\w-]|$)"] } });
   const path = rule({ id: "r_p", kind: "constraint", text: "Never touch src/legacy/", scope: { paths: ["src/legacy", "src/legacy/**"] } });
   assert.deepEqual(asked("edit src/legacy/old.js please", [cmd, path]), ["r_p"]);
   assert.deepEqual(asked("run npm install", [cmd, path]), ["r_c"]);
@@ -177,7 +177,7 @@ test("S9.3 G4 a call that used a pass is not told it broke the rule before", () 
   const root = tempProject();
   const data = tmpDir("nsit-data-");
   const run = (event: string, payload: Record<string, unknown>) => runHook(event, { session_id: "p4", cwd: root, ...payload }, root, { CLAUDE_PLUGIN_DATA: data });
-  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_b", kind: "constraint", text: "Use pnpm, not npm", scope: { commands: ["(?<![\\w-])npm(?![\\w-])"] }, enforce: { mode: "block" } })], value: 0 }));
+  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_b", kind: "constraint", text: "Use pnpm, not npm", scope: { commands: ["(?<![\\w-])npm(?:[^\\w-]|$)"] }, enforce: { mode: "block" } })], value: 0 }));
   updateStats(root, (st) => {
     st["r_b"] = { surfaced: 0, violations: [{ at: "2026-01-01T00:00:00Z", session: "x", action: "npm i" }] };
   });

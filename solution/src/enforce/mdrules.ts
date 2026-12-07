@@ -14,7 +14,7 @@ const KNOWN = new Set([...PROGRAMS, ..."git make go rm sudo kubectl terraform he
 const isCommand = (t: string) => KNOWN.has(t.split(/\s/)[0]!) || /^\.{0,2}\//.test(t) || /\s/.test(t) || /^[\w-]+\.(?:sh|bash)$/.test(t);
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** A backticked form must end where a word ends: `npm i` is not npm init, `rm -rf /` is not rm -rf /tmp. */
-const bound = (e: string) => (e.endsWith("/") ? e + "(?=[\\s`]|$)" : /\w$/.test(e) ? e + "(?![\\w-])" : e);
+const bound = (e: string) => (e.endsWith("/") ? e + "(?:[\\s`]|$)" : /\w$/.test(e) ? e + "(?:[^\\w-]|$)" : e);
 
 const STOP = new Set("with for in on to when unless because and or but use we it this that the a an".split(" "));
 
@@ -31,7 +31,7 @@ function programForms(text: string): string[] {
       for (const x of plain) if (!STOP.has(x) && rest.length < 3) rest.push(x); else break;
       // "npm install -g": a flag right after the words narrows the form to something we can't match: no rule
       if (rest.length === plain.length && /^\s+-/.test(clause.slice(at.index + at[0].length))) continue;
-      out.add(`(?<![\\w-])${[w, ...rest].map(esc).join("\\s+")}(?![\\w-])`);
+      out.add(`(?<![\\w-])${[w, ...rest].map(esc).join("\\s+")}(?:[^\\w-]|$)`);
     }
   }
   return [...out];
@@ -59,7 +59,7 @@ function forbidden(text: string): { commands: string[]; paths: string[]; vcs: bo
   const commands = found.filter((c) => ticked.includes(c) || !found.some((t) => ticked.includes(t) && new RegExp(c).test(t)));
   // safety net: the bare program a line says to use is never banned, whatever the wording
   const use = recommended(text);
-  return { commands: commands.filter((c) => !use.some((w) => c === `(?<![\\w-])${esc(w)}(?![\\w-])` || c === bound(esc(w)))), paths, vcs };
+  return { commands: commands.filter((c) => !use.some((w) => c === `(?<![\\w-])${esc(w)}(?:[^\\w-]|$)` || c === bound(esc(w)))), paths, vcs };
 }
 
 function derive(root: string): Rule[] {

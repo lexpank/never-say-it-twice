@@ -14,7 +14,7 @@ export function usesRecommended(r: Rule, a: Action): boolean {
   if (!a.command || !matchOf(r)?.commands?.length) return false;
   const progs = recommended(r.text).filter((w) => a.command!.includes(w));
   if (!progs.length || hits(r, a)) return false;
-  const re = progs.map((w) => `(?<![\\w-])${esc(w)}(?![\\w-])`);
+  const re = progs.map((w) => `(?<![\\w-])${esc(w)}(?:[^\\w-]|$)`);
   return hits({ ...r, enforce: { mode: "remind", match: { commands: re } } }, a);
 }
 

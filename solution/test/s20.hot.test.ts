@@ -115,3 +115,14 @@ test("S20.1 H3: a held curate-cache lock and failure-log lock cost the hook no w
   assert.equal(r.code, 0);
   assert.equal(r.json?.hookSpecificOutput?.permissionDecision, "deny");
 });
+
+test("S20.1 H2: the realistic pattern \\bgit\\b.*\\bpush\\b.*--force on an 8 KB command stays well under 500 ms", () => {
+  const { root, pre } = setup();
+  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_force", text: "Never force push", kind: "constraint", scope: { commands: ["\\bgit\\b.*\\bpush\\b.*--force"] }, enforce: { mode: "block" } })], value: 0 }));
+  const segment = "git push x ".repeat(160); // 1.7 KB, no --force: the worst case for the backtracking form
+  const t = Date.now();
+  const r = pre({ tool_input: { command: Array(5).fill(segment).join("; ") }, tool_use_id: "u1" }, "h2");
+  assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
+  assert.notEqual(r.json?.hookSpecificOutput?.permissionDecision, "deny");
+  assert.equal(pre({ tool_input: { command: `${segment}--force` }, tool_use_id: "u2" }, "h2").json?.hookSpecificOutput?.permissionDecision, "deny");
+});

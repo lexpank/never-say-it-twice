@@ -16,21 +16,21 @@ const derive = (line: string) => {
 };
 const scope = (line: string) => derive(line).map((r) => r.scope);
 const bash = (line: string, command: string) => derive(line).some((r) => hits(r, { tool: "Bash", command, root: "/x" }));
-const nre = (w: string) => `(?<![\\w-])${w}(?![\\w-])`;
+const nre = (w: string) => `(?<![\\w-])${w}(?:[^\\w-]|$)`;
 
 test("S11 U1 a clause ends at a dash, a colon or a bracket", () => {
   assert.deepEqual(scope("Don't use yarn — we use pnpm"), [{ commands: [nre("yarn")] }]);
   assert.deepEqual(scope("Never use npm - we use pnpm"), [{ commands: [nre("npm")] }]);
   assert.deepEqual(scope("Avoid npm: use pnpm"), [{ commands: [nre("npm")] }]);
-  assert.deepEqual(scope("Never `./deploy.sh` (it skips migrations)"), [{ commands: ["\\./deploy\\.sh(?![\\w-])"] }]);
+  assert.deepEqual(scope("Never `./deploy.sh` (it skips migrations)"), [{ commands: ["\\./deploy\\.sh(?:[^\\w-]|$)"] }]);
 });
 
 test("S11 U2 a program word keeps its subcommand", () => {
   const line = "Don't use npm run build, use make build";
-  assert.deepEqual(scope(line), [{ commands: ["(?<![\\w-])npm\\s+run\\s+build(?![\\w-])"] }]);
+  assert.deepEqual(scope(line), [{ commands: ["(?<![\\w-])npm\\s+run\\s+build(?:[^\\w-]|$)"] }]);
   assert.ok(bash(line, "npm run build"));
   assert.ok(!bash(line, "npm install"));
-  assert.deepEqual(scope("Never npm install in packages/"), [{ commands: ["(?<![\\w-])npm\\s+install(?![\\w-])"] }]);
+  assert.deepEqual(scope("Never npm install in packages/"), [{ commands: ["(?<![\\w-])npm\\s+install(?:[^\\w-]|$)"] }]);
   assert.deepEqual(scope("Never use npm"), [{ commands: [nre("npm")] }]);
   assert.deepEqual(scope("Don't run jest with --watch"), [{ commands: [nre("jest")] }]);
 });
@@ -50,7 +50,7 @@ test("S11 U3 a backticked span is a command, a path or nothing", () => {
   const [e] = derive("Don't edit `config/prod.yaml`");
   assert.deepEqual(e!.scope, { paths: ["config/prod.yaml"] });
   assert.ok(hits(e!, { tool: "Edit", path: "config/prod.yaml" }));
-  assert.deepEqual(scope("Never run `rm -rf`"), [{ commands: ["rm -rf(?![\\w-])"] }]);
+  assert.deepEqual(scope("Never run `rm -rf`"), [{ commands: ["rm -rf(?:[^\\w-]|$)"] }]);
 });
 
 test("S11 U4 templates for well-known rules", () => {
@@ -77,7 +77,7 @@ test("S11 U5 a line never bans the program it recommends", () => {
   assert.deepEqual(scope("Don't use yarn — we use pnpm"), [{ commands: [nre("yarn")] }]);
   assert.deepEqual(scope("Use uv, not pip"), [{ commands: [nre("pip")] }]);
   // the net drops a bare recommended program only: "pnpm dlx" is the forbidden form, so it stays
-  assert.deepEqual(scope("Use pnpm. Never pnpm dlx"), [{ commands: ["(?<![\\w-])pnpm\\s+dlx(?![\\w-])"] }]);
+  assert.deepEqual(scope("Use pnpm. Never pnpm dlx"), [{ commands: ["(?<![\\w-])pnpm\\s+dlx(?:[^\\w-]|$)"] }]);
   assert.ok(!bash("Use pnpm. Never pnpm dlx", "pnpm install"));
 });
 
