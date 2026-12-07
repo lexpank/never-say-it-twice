@@ -84,3 +84,12 @@ test("X2/X5: a symlinked folder or a submodule under the glob is unknown, not go
   sweep(d);
   assert.equal(get(d, "r_sub").status, "active");
 });
+
+test("X7: files listed but not checked out (sparse checkout) do not expire the rule", () => {
+  const d = tempRepo();
+  write(d, "big/a.ts"), write(d, "src/b.ts"), git(d, "add", "."), git(d, "commit", "-q", "-m", "x");
+  git(d, "sparse-checkout", "set", "src");
+  put(d, gone("r_sp", "big/*.ts"), gone("r_ok", "nothing/*.ts"));
+  sweep(d);
+  assert.deepEqual(["r_sp", "r_ok"].map((i) => get(d, i).status), ["active", "expired"]);
+});

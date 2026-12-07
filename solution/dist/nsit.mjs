@@ -2329,8 +2329,8 @@ function walk(root, dir = "", depth = 0, out = { files: [], complete: true }) {
 function filesOf(c) {
   if (!c.filesDone) {
     c.filesDone = true;
-    const l = c.git ? lsFiles(c.g) : void 0;
-    c.files = c.git ? l && { files: l, complete: true } : Date.now() >= c.g.deadline ? void 0 : walk(c.root);
+    const l = c.git ? lsFiles(c.g, ["-co", "-t"]) : void 0;
+    c.files = c.git ? l && { files: l.map((e) => e.slice(2)), skipped: l.filter((e) => e.startsWith("S ")).map((e) => e.slice(2)), complete: true } : Date.now() >= c.g.deadline ? void 0 : walk(c.root);
   }
   return c.files;
 }
@@ -2347,6 +2347,7 @@ function fileGone(c, path) {
   if (!l) return "unknown";
   const there = (fs) => fs.some((f) => matchesGlob(f, path) && existsSync9(join10(c.root, f)));
   if (there(l.files)) return false;
+  if (l.skipped?.some((f) => matchesGlob(f, path))) return "unknown";
   const fp = fixedPrefix(path);
   let all = l.files;
   if (c.git) {

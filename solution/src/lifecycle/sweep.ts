@@ -30,7 +30,7 @@ type Ctx = {
   notes: string[];
   def?: { name: string; sha: string } | undefined;
   defDone?: boolean;
-  files?: { files: string[]; complete: boolean } | undefined;
+  files?: { files: string[]; complete: boolean; skipped?: string[] } | undefined;
   filesDone?: boolean;
   ren?: [string, string][];
   tips?: Map<string, Tip> | undefined;
@@ -58,12 +58,12 @@ function walk(root: string, dir = "", depth = 0, out: { files: string[]; complet
   return out;
 }
 
-function filesOf(c: Ctx): { files: string[]; complete: boolean } | undefined {
+function filesOf(c: Ctx): Ctx["files"] {
   if (!c.filesDone) {
     c.filesDone = true;
-    const l = c.git ? lsFiles(c.g) : undefined;
+    const l = c.git ? lsFiles(c.g, ["-co", "-t"]) : undefined; // -t: "S" marks a sparse-checkout file that is not checked out
     // out of budget with git not answering is a timeout, not "no git": the walk would be a guess
-    c.files = c.git ? l && { files: l, complete: true } : Date.now() >= c.g.deadline ? undefined : walk(c.root);
+    c.files = c.git ? l && { files: l.map((e) => e.slice(2)), skipped: l.filter((e) => e.startsWith("S ")).map((e) => e.slice(2)), complete: true } : Date.now() >= c.g.deadline ? undefined : walk(c.root);
   }
   return c.files;
 }
@@ -82,6 +82,7 @@ function fileGone(c: Ctx, path: string): boolean | "unknown" {
   if (!l) return "unknown";
   const there = (fs: string[]) => fs.some((f) => matchesGlob(f, path) && existsSync(join(c.root, f)));
   if (there(l.files)) return false;
+  if (l.skipped?.some((f) => matchesGlob(f, path))) return "unknown"; // listed but not checked out (sparse checkout)
   const fp = fixedPrefix(path);
   let all = l.files;
   if (c.git) {
