@@ -136,7 +136,7 @@ function secretRun(run: string, before: string): boolean {
 // 3. Literal values: every value in the project's .env files (any depth, see walkEnv) and secret-named environment variables.
 const HARMLESS_ENV =
   /^(?:true|false|yes|no|on|off|null|none|development|production|staging|test|debug|info|warn|error|localhost|127\.0\.0\.1|0\.0\.0\.0)$/i;
-const SECRET_ENV_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIALS?|AUTH|PRIVATE)(?:_|$)/i;
+const SECRET_ENV_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|PIN|OTP|SALT|COOKIE|SIGNATURE|CREDENTIALS?|AUTH|PRIVATE)(?:_|\d|$)/i;
 const NOT_SECRET_ENV_NAME = /^(?:PWD|OLDPWD|SSH_AUTH_SOCK|XAUTHORITY|GPG_AGENT_INFO|KEYTIMEOUT|.*ASKPASS.*|.*_PATH|.*_DIR|.*_FILE)$/i;
 
 // 4+ chars, digits included; only config words are exempt. MARK's own words are too, or re-scrubbing would nest marks.

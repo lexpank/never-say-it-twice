@@ -220,7 +220,7 @@ function secretRun(run, before) {
   return entropy(run) > 4 || KEY_CONTEXT.test(before) && entropy(run) > 3.5;
 }
 var HARMLESS_ENV = /^(?:true|false|yes|no|on|off|null|none|development|production|staging|test|debug|info|warn|error|localhost|127\.0\.0\.1|0\.0\.0\.0)$/i;
-var SECRET_ENV_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIALS?|AUTH|PRIVATE)(?:_|$)/i;
+var SECRET_ENV_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|PIN|OTP|SALT|COOKIE|SIGNATURE|CREDENTIALS?|AUTH|PRIVATE)(?:_|\d|$)/i;
 var NOT_SECRET_ENV_NAME = /^(?:PWD|OLDPWD|SSH_AUTH_SOCK|XAUTHORITY|GPG_AGENT_INFO|KEYTIMEOUT|.*ASKPASS.*|.*_PATH|.*_DIR|.*_FILE)$/i;
 function usefulValue(v) {
   return v.length >= 4 && !HARMLESS_ENV.test(v) && !MARK.includes(v) && !v.includes(MARK);

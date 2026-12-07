@@ -225,3 +225,13 @@ test("D1: short non-secret-named values (GIT_BRANCH=main, PORT=3000, DB_USER=pos
   for (const x of ["main", "3000", "postgres", "db.internal.example", "/srv/app/data"]) assert.ok(!v.includes(x), x);
   for (const x of ["aB3dE5gH7k", "hunt3r", "Zq9x", "p4ss", "bobby"]) assert.ok(v.includes(x), x);
 });
+
+test("PIN, OTP and numbered KEY variables count as secret-named (short values)", () => {
+  const dir = tmpDir("nsit-pin-");
+  const pin = "W" + "v3k8", otp = "4" + "8213", k1 = "Kk" + "7q";
+  writeFileSync(join(dir, ".env"), `PIN=${pin}\nLOGIN_OTP=${otp}\nKEY1=${k1}x\nGIT_BRANCH=main\n`);
+  const values = readEnvValues(dir, {});
+  for (const v of [pin, otp, k1 + "x"]) assert.ok(values.includes(v), v);
+  assert.ok(!values.includes("main"));
+  assert.ok(!scrub(`./login --pin ${pin}`, { envValues: values }).text.includes(pin));
+});
