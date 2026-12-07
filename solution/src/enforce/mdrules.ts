@@ -3,6 +3,7 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import type { Rule } from "../store/schema.ts";
 import { lineHash, loadedAtStart, readCache, scan, sourceGoneWhy, updateCache } from "../curate/claudemd.ts";
+import { contextFor, scrub } from "../secrets/scrub.ts";
 import { compare, prep } from "../curate/compare.ts";
 import { CLAUSE, FORBID, forbiddenCommands, forbiddenPaths, inverted, templates } from "./match.ts";
 
@@ -63,8 +64,9 @@ function forbidden(text: string): { commands: string[]; paths: string[]; vcs: bo
 
 function derive(root: string): Rule[] {
   const rules: Rule[] = [];
+  const ctx = contextFor(root);
   for (const l of scan(root).lines) {
-    if (!loadedAtStart(root, l.file)) continue;
+    if (!loadedAtStart(root, l.file) || scrub(l.file, ctx).text !== l.file) continue; // a secret in the file name: no rule from that file
     const text = l.part ?? l.text;
     const { commands, paths, vcs, tpl } = forbidden(text);
     if (!commands.length && !paths.length) continue;

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { lineHash } from "../src/curate/claudemd.ts";
 import { mdRules } from "../src/enforce/mdrules.ts";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import { TOOLS, runTool } from "../src/mcp/tools.ts";
 import { load, mutate } from "../src/store/store.ts";
 import { rule, tempProject } from "./helpers/project.ts";
 import { session } from "./helpers/session.ts";
+import { fakeSecrets } from "./helpers/fake-secrets.ts";
 import { readStats, violationCount } from "../src/state/stats.ts";
 import { sweep } from "../src/lifecycle/sweep.ts";
 
@@ -212,4 +213,21 @@ test("S16.1 Q3 migration keeps a rule whose text has a template form, and says i
   assert.equal(y!.enforce?.mode, "remind");
   assert.equal(notes.length, 1);
   assert.doesNotMatch(notes[0]!, /r_e/);
+});
+
+test("S16.1 Q7 a Read-only rule is not hit by a Bash write", () => {
+  const r = rule({ kind: "constraint", text: "Do not read secrets/", scope: {}, enforce: { mode: "block", match: { tools: ["Read"], paths: ["secrets/**"] } } });
+  assert.equal(hits(r, { tool: "Read", path: "secrets/a" }), true);
+  assert.equal(hits(r, { tool: "Bash", command: "rm secrets/a" }), false);
+  assert.equal(hits({ ...r, enforce: { mode: "block", match: { paths: ["secrets/**"] } } }, { tool: "Bash", command: "rm secrets/a" }), true);
+});
+
+test("S16.1 Q5 a CLAUDE.md line in a file whose name holds a secret makes no rule", () => {
+  const s = session();
+  const tok = fakeSecrets().find((x) => x.kind === "github classic")!.value;
+  mkdirSync(join(s.root, ".claude", "rules"), { recursive: true });
+  writeFileSync(join(s.root, ".claude", "rules", `${tok}.md`), "- Use pnpm, not npm.\n");
+  for (let i = 0; i < 3; i++) (s.turn(), s.cmd("npm install x"));
+  assert.equal(mdRules(s.root, []).length, 0);
+  assert.equal(existsSync(join(s.root, ".claude", "memory", "rules.json")), false); // nothing escalated, nothing stored
 });

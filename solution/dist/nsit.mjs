@@ -1622,7 +1622,8 @@ function hits(r, a) {
         return [w, bare].some((x) => re.exec(text(x))?.index === 0);
       }));
     })) return true;
-    return !!m2.paths && segs.some((s) => writeTargets(s, m2.tools?.length === 0).some((t) => {
+    const writes = !m2.tools?.length || m2.tools.some((t) => t === "Bash" || EDIT_TOOLS.includes(t));
+    return !!m2.paths && writes && segs.some((s) => writeTargets(s, m2.tools?.length === 0).some((t) => {
       const p = projectPath(t, a.root);
       return !!p && tokenMatchesAny(p, m2.paths);
     }));
@@ -1677,8 +1678,9 @@ function forbidden(text3) {
 }
 function derive(root) {
   const rules = [];
+  const ctx = contextFor(root);
   for (const l of scan(root).lines) {
-    if (!loadedAtStart(root, l.file)) continue;
+    if (!loadedAtStart(root, l.file) || scrub(l.file, ctx).text !== l.file) continue;
     const text3 = l.part ?? l.text;
     const { commands, paths, vcs, tpl } = forbidden(text3);
     if (!commands.length && !paths.length) continue;
