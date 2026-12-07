@@ -1,6 +1,6 @@
 // MCP tools: the structured way to write and read project memory. Each returns short plain text.
 import { load, mutate, newId, writeLife } from "../store/store.ts";
-import { MAX_PATTERN, patternProblem, safeRegex } from "../enforce/saferegex.ts";
+import { MAX_PATTERN, patternProblem, safeRegex, testCapped } from "../enforce/saferegex.ts";
 import { audit } from "../util/log.ts";
 import { readLife } from "../store/lifestate.ts";
 import type { Enforce, Expiry, Kind, Rule, Scope, Who } from "../store/schema.ts";
@@ -344,7 +344,7 @@ function linkFailure(root: string, lesson: Rule, failureCommand: string | undefi
       // One failure is the lesson's: the named command's, else the latest the regexes match.
       const latest = (es: [string, FailureEntry][]) => es.sort(([, a], [, b]) => (a.lastAt < b.lastAt ? 1 : -1))[0]?.[1];
       const all = Object.entries(log);
-      const hit = latest(all.filter(([, e]) => e.command === wanted)) ?? latest(all.filter(([, e]) => regexes.some((re) => re.test(e.command))));
+      const hit = latest(all.filter(([, e]) => e.command === wanted)) ?? latest(all.filter(([, e]) => regexes.some((re) => testCapped(re, e.command))));
       if (hit) hit.lessonId = lesson.id;
     });
   } catch {

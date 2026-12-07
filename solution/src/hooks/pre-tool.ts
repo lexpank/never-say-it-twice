@@ -9,11 +9,11 @@ import { isLive } from "../recall/select.ts";
 import { markShown, recall, ruleBlock, shownOp } from "./recall.ts";
 import { agentKey, CAP_NOTE, countOp, MAX_SESSION_CHARS, overBudget, readSession, updateSession, type Op, type SessionState } from "../state/session.ts";
 import { readStats } from "../state/stats.ts";
-import { loadRules, MAX_COMMAND } from "./ctx.ts";
+import { loadRules } from "./ctx.ts";
 import { relInside, relativeTo } from "../store/paths.ts";
 import { join, resolve, sep } from "node:path";
 import type { Action } from "../enforce/match.ts";
-import { commandWrites, matchOf } from "../enforce/match.ts";
+import { commandWrites, matchOf, unchecked } from "../enforce/match.ts";
 import { EDIT_TOOLS, ENFORCE_TOOLS } from "../enforce/actions.ts";
 import { mdRules } from "../enforce/mdrules.ts";
 import { cleanCommand } from "../learn/failure.ts";
@@ -70,9 +70,7 @@ export const preToolUse: Handler = (payload, root) => {
 
   const sid = payload.session_id ?? "unknown";
   const agent = agentKey(payload.agent_id);
-  // Over 8 KB only the start of a command is matched, and a truncated command never gets a pass.
-  const truncated = situation.command !== undefined && situation.command.length > MAX_COMMAND;
-  const action: Action = truncated ? { ...situation, command: situation.command!.slice(0, MAX_COMMAND) } : situation;
+  const action = situation;
   const count = countOp(agent, name === "Bash", action.command && cleanCommand(root, action.command)); // lets constraints come back, and failures pair up
   const write = (...ops: (Op | undefined)[]) => updateSession(root, sid, (s) => ops.forEach((o) => o?.(s)));
   const quiet = (...ops: (Op | undefined)[]) => {
@@ -86,12 +84,17 @@ export const preToolUse: Handler = (payload, root) => {
   if (store.readOnly || all.length === 0) return void quiet(count);
   const snap = readSession(root, sid); // one read; the call's own count applied to it, as the write will
   count(snap);
+  const deny = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
   const stats = readStats(root);
+  // A simple command too long to check can hide what a block rule forbids: with any block rule live it is denied, and no pass can cover it.
+  if (action.command && unchecked(action.command) && all.some((r) => r.enforce?.mode === "block" && !r.probation && isLive(r))) {
+    quiet(count);
+    return deny("never-say-it-twice: this command has a part over 2 KB outside quotes, which cannot be checked against the project's blocking rules. Put long text in quotes or a file, or split the command.");
+  }
   const blocked = blockedBy(all, action);
   const fp = fingerprint(action);
-  const miss = truncated ? blocked : withoutPass(snap, blocked, fp);
+  const miss = withoutPass(snap, blocked, fp);
   const reasoned = (rules: Rule[]) => blockReason(root, rules, all, stats, snap.offered ?? []);
-  const deny = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
   if (miss.length) {
     // The deny stands whether or not its records are written.
     const { reason, newOffers } = reasoned(miss);

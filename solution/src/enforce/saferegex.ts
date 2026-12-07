@@ -68,3 +68,11 @@ export function safeRegex(pattern: string): RegExp | undefined {
   if (!cache.has(pattern)) cache.set(pattern, patternProblem(pattern) ? undefined : new RegExp(pattern));
   return cache.get(pattern);
 }
+
+/** The longest text a pattern runs on at once: a hook must stay fast whatever the command or prompt (S20.1). */
+export const MAX_SUBJECT = 2048;
+/** Does the pattern match? A long subject is cut at ; & | and newlines, and each piece is clipped, so the work stays linear in its length. */
+export function testCapped(re: RegExp, subject: string): boolean {
+  if (subject.length <= MAX_SUBJECT) return re.test(subject);
+  return subject.split(/[;&|\n]+/).some((part) => re.test(part.slice(0, MAX_SUBJECT)));
+}

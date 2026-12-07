@@ -4,7 +4,7 @@ import type { Rule } from "../store/schema.ts";
 import { normPath, tokenMatchesAny } from "../recall/glob.ts";
 import { relativeTo } from "../store/paths.ts";
 import { EDIT_TOOLS, isEnforceable } from "./actions.ts";
-import { safeRegex } from "./saferegex.ts";
+import { MAX_SUBJECT, safeRegex } from "./saferegex.ts";
 import { once } from "../util/memo.ts";
 
 /** root: the project folder, to turn absolute paths in a command into project paths. */
@@ -239,13 +239,16 @@ function projectPath(t: string, root?: string): string | undefined {
   return p.startsWith("/") ? (root ? relativeTo(root, p) : undefined) : normPath(p);
 }
 
+/** A command with a simple command too long to check against patterns: a block rule cannot vouch for it (S20.1). Quoted text counts as nothing, a heredoc body is skipped. */
+export const unchecked = (command: string): boolean => segments(command).some((s) => text(s.words).length > MAX_SUBJECT);
+
 /** Is this action the forbidden one? */
 export function hits(r: Rule, a: Action): boolean {
   const m = matchOf(r);
   if (!m) return false;
   if (a.tool === "Bash") {
     const segs = segments(a.command ?? "");
-    if (m.commands?.some((p) => { const re = regex(p); return segs.some((s) => commandStarts(s.words).some((i) => { const w = s.words.slice(i); const bare = w[0] && !w[0].q ? [{ ...w[0], s: w[0].s.replace(/^.*\//, "") }, ...w.slice(1)] : w; return [w, bare].some((x) => re.exec(text(x))?.index === 0); })); })) return true;
+    if (m.commands?.some((p) => { const re = regex(p); return segs.some((s) => commandStarts(s.words).some((i) => { const w = s.words.slice(i); const bare = w[0] && !w[0].q ? [{ ...w[0], s: w[0].s.replace(/^.*\//, "") }, ...w.slice(1)] : w; return [w, bare].some((x) => re.exec(text(x).slice(0, MAX_SUBJECT))?.index === 0); })); })) return true;
     // a rule that names only the Read tool is about reading: a Bash write is not it
     const writes = !m.tools?.length || m.tools.some((t) => t === "Bash" || (EDIT_TOOLS as string[]).includes(t));
     return !!m.paths && writes && segs.some((s) => writeTargets(s, m.tools?.length === 0).some((t) => { const p = projectPath(t, a.root); return !!p && tokenMatchesAny(p, m.paths); }));

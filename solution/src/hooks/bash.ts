@@ -7,7 +7,7 @@ import { cleanCommand, cleanText, keyLine, readLog, recordFailure, signature } f
 import { isLive, select } from "../recall/select.ts";
 import { load } from "../store/store.ts";
 import { agentKey, readSession, updateSession } from "../state/session.ts";
-import { safeRegex } from "../enforce/saferegex.ts";
+import { safeRegex, testCapped } from "../enforce/saferegex.ts";
 
 /** How many tool calls may lie between a failure and the command that got round it. */
 const WINDOW = 10;
@@ -140,7 +140,7 @@ function succeeded(payload: HookPayload, root: string): HookOutput | void {
   const failedCmd = parseCommand(f.command, f.error);
   if (!failedCmd || isTypo(failedCmd.base, worked.base) || isTransient(f.error)) return;
   // Only "how to run it" errors, or the same failure twice, are worth a lesson; a code bug is not.
-  const overlap = !!failedCmd.regex && !!safeRegex(failedCmd.regex)?.test(cleaned);
+  const overlap = (() => { const re = failedCmd.regex ? safeRegex(failedCmd.regex) : undefined; return !!re && testCapped(re, cleaned); })();
   if (!f.how && (f.count < 2 || overlap)) return;
   const regex = failedCmd.regex && overlap ? distinguish(failedCmd.regex, cleaned) : failedCmd.regex;
   let known = false;

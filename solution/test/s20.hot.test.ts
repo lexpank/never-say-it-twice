@@ -71,21 +71,33 @@ test("S20 a pass is never granted when its consume cannot be written (lock held)
   assert.ok(JSON.parse(readFileSync(sessionFile(data, "pass"), "utf8")).grants.r_pnpm, "the grant is still there");
 });
 
-test("S20 a 1 MB command does not stall; a block still applies, and a truncated command never gets a pass", () => {
+test("S20.1 H1: a long command is checked whole by segments: a block behind 24 KB of small segments still denies, a clean one passes", () => {
+  const { pre } = setup();
+  const filler = "echo a; ".repeat(3000);
+  const hit = pre({ tool_input: { command: `${filler}npm install` }, tool_use_id: "u1" }, "long");
+  assert.equal(hit.json?.hookSpecificOutput?.permissionDecision, "deny");
+  assert.match(hit.json?.hookSpecificOutput?.permissionDecisionReason, /Use pnpm/);
+  const clean = pre({ tool_input: { command: `${filler}ls` }, tool_use_id: "u2" }, "long");
+  assert.notEqual(clean.json?.hookSpecificOutput?.permissionDecision, "deny");
+  assert.equal(clean.code, 0);
+});
+
+test("S20.1 H1: one 1 MB unquoted word cannot be checked: denied while a block rule is live, never passed, fast; quoted text is fine", () => {
   const { data, pre } = setup();
   const big = "echo " + "x".repeat(1_000_000);
   let t = Date.now();
-  const ok = pre({ tool_input: { command: big }, tool_use_id: "u1" }, "big");
+  const r = pre({ tool_input: { command: big }, tool_use_id: "u1" }, "big");
   assert.ok(Date.now() - t < 3000, `took ${Date.now() - t} ms`);
-  assert.equal(ok.code, 0);
-  assert.notEqual(ok.json?.hookSpecificOutput?.permissionDecision, "deny");
-  const blocked = "npm install; echo " + "y".repeat(1_000_000);
+  assert.equal(r.code, 0);
+  assert.equal(r.json?.hookSpecificOutput?.permissionDecision, "deny");
+  assert.match(r.json?.hookSpecificOutput?.permissionDecisionReason, /cannot be checked/);
+  // a pass for the exact command is still no pass, and the denial is not offered to allow_once
+  writeFileSync(sessionFile(data, "big"), JSON.stringify({ epoch: 0, grants: { r_pnpm: { fp: fingerprint({ tool: "Bash", command: big }), expires: Date.now() + 60_000, reason: "x" } } }));
+  assert.equal(pre({ tool_input: { command: big }, tool_use_id: "u2" }, "big").json?.hookSpecificOutput?.permissionDecision, "deny");
+  assert.deepEqual(JSON.parse(readFileSync(sessionFile(data, "big"), "utf8")).denials ?? {}, {});
   t = Date.now();
-  assert.equal(pre({ tool_input: { command: blocked }, tool_use_id: "u2" }, "big").json?.hookSpecificOutput?.permissionDecision, "deny");
+  const quoted = pre({ tool_input: { command: `echo "${"x".repeat(1_000_000)}"` }, tool_use_id: "u3" }, "big2");
   assert.ok(Date.now() - t < 3000);
-  // a pass for the exact (squashed) text of the truncated prefix is still no pass for the whole command
-  writeFileSync(sessionFile(data, "big"), JSON.stringify({ epoch: 0, grants: { r_pnpm: { fp: fingerprint({ tool: "Bash", command: blocked }), expires: Date.now() + 60_000, reason: "x" } } }));
-  assert.equal(pre({ tool_input: { command: blocked }, tool_use_id: "u3" }, "big").json?.hookSpecificOutput?.permissionDecision, "deny");
-  // the sample kept for failure pairing is bounded too
-  assert.ok(readFileSync(sessionFile(data, "big"), "utf8").length < 100_000);
+  assert.notEqual(quoted.json?.hookSpecificOutput?.permissionDecision, "deny");
+  assert.ok(readFileSync(sessionFile(data, "big"), "utf8").length < 100_000, "the sample kept for failure pairing is bounded");
 });

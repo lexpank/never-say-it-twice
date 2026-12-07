@@ -1512,6 +1512,11 @@ function safeRegex(pattern) {
   if (!cache3.has(pattern)) cache3.set(pattern, patternProblem(pattern) ? void 0 : new RegExp(pattern));
   return cache3.get(pattern);
 }
+var MAX_SUBJECT = 2048;
+function testCapped(re, subject) {
+  if (subject.length <= MAX_SUBJECT) return re.test(subject);
+  return subject.split(/[;&|\n]+/).some((part) => re.test(part.slice(0, MAX_SUBJECT)));
+}
 
 // src/enforce/match.ts
 var FORBID = /\b(?:not(?!\s+(?:every|all|always|only|just|necessarily|each)\b)|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
@@ -1704,6 +1709,7 @@ function projectPath(t, root) {
   const p = t.replace(/^\$\{?(?:PWD|CLAUDE_PROJECT_DIR)\}?\//, "");
   return p.startsWith("/") ? root ? relativeTo(root, p) : void 0 : normPath(p);
 }
+var unchecked = (command) => segments(command).some((s) => text(s.words).length > MAX_SUBJECT);
 function hits(r, a) {
   const m2 = matchOf(r);
   if (!m2) return false;
@@ -1714,7 +1720,7 @@ function hits(r, a) {
       return segs.some((s) => commandStarts(s.words).some((i) => {
         const w = s.words.slice(i);
         const bare = w[0] && !w[0].q ? [{ ...w[0], s: w[0].s.replace(/^.*\//, "") }, ...w.slice(1)] : w;
-        return [w, bare].some((x) => re.exec(text(x))?.index === 0);
+        return [w, bare].some((x) => re.exec(text(x).slice(0, MAX_SUBJECT))?.index === 0);
       }));
     })) return true;
     const writes = !m2.tools?.length || m2.tools.some((t) => t === "Bash" || EDIT_TOOLS.includes(t));
@@ -1838,7 +1844,10 @@ function isProjectWide(r) {
 }
 var isBriefed = (r) => !r.scope.paths?.length && !r.backedBy;
 function commandMatches(command, patterns) {
-  return !!patterns?.some((p) => safeRegex(p)?.test(command));
+  return !!patterns?.some((p) => {
+    const re = safeRegex(p);
+    return !!re && testCapped(re, command);
+  });
 }
 function actionMatch(r, s) {
   const sc = r.scope;
@@ -3385,7 +3394,10 @@ function asked(prompt, rules) {
     const m2 = isLive(r) && r.enforce?.mode !== "block" ? matchOf(r) : void 0;
     if (!m2) return false;
     const prefix = (g) => g.split(/[*?{]/)[0].replace(/\/$/, "");
-    return !!m2.commands?.some((c) => safeRegex(c)?.test(prompt)) || !!m2.paths?.some((g) => prefix(g) && prompt.includes(prefix(g)));
+    return !!m2.commands?.some((c) => {
+      const re = safeRegex(c);
+      return !!re && testCapped(re, prompt);
+    }) || !!m2.paths?.some((g) => prefix(g) && prompt.includes(prefix(g)));
   }).map((r) => r.id);
 }
 var AFFIRM = /^\s*(yes|yep|yeah|y|ok(ay)?|sure|go ahead|do it|proceed|fine|please do|confirmed?)\b/i;
@@ -3494,7 +3506,6 @@ var userPromptSubmit = (payload, root) => {
 };
 
 // src/hooks/ctx.ts
-var MAX_COMMAND = 8 * 1024;
 var MAX_RULE_TEXT = 2 * 1024;
 var MAX_PATTERNS = 32;
 var MAX_RULES = 500;
@@ -3558,8 +3569,7 @@ var preToolUse = (payload, root) => {
   } else return;
   const sid = payload.session_id ?? "unknown";
   const agent = agentKey(payload.agent_id);
-  const truncated = situation.command !== void 0 && situation.command.length > MAX_COMMAND;
-  const action = truncated ? { ...situation, command: situation.command.slice(0, MAX_COMMAND) } : situation;
+  const action = situation;
   const count2 = countOp(agent, name === "Bash", action.command && cleanCommand(root, action.command));
   const write = (...ops2) => updateSession(root, sid, (s) => ops2.forEach((o) => o?.(s)));
   const quiet = (...ops2) => {
@@ -3572,12 +3582,16 @@ var preToolUse = (payload, root) => {
   if (store.readOnly || all.length === 0) return void quiet(count2);
   const snap = readSession(root, sid);
   count2(snap);
+  const deny = (reason) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
   const stats = readStats(root);
+  if (action.command && unchecked(action.command) && all.some((r) => r.enforce?.mode === "block" && !r.probation && isLive(r))) {
+    quiet(count2);
+    return deny("never-say-it-twice: this command has a part over 2 KB outside quotes, which cannot be checked against the project's blocking rules. Put long text in quotes or a file, or split the command.");
+  }
   const blocked = blockedBy(all, action);
   const fp = fingerprint(action);
-  const miss = truncated ? blocked : withoutPass(snap, blocked, fp);
+  const miss = withoutPass(snap, blocked, fp);
   const reasoned = (rules2) => blockReason(root, rules2, all, stats, snap.offered ?? []);
-  const deny = (reason) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
   if (miss.length) {
     const { reason, newOffers } = reasoned(miss);
     quiet(count2, denyOp(root, action, fp, miss, newOffers));
@@ -3768,7 +3782,10 @@ function succeeded(payload, root) {
   if (worked.filtered && !f.how) return;
   const failedCmd = parseCommand(f.command, f.error);
   if (!failedCmd || isTypo(failedCmd.base, worked.base) || isTransient(f.error)) return;
-  const overlap = !!failedCmd.regex && !!safeRegex(failedCmd.regex)?.test(cleaned);
+  const overlap = (() => {
+    const re = failedCmd.regex ? safeRegex(failedCmd.regex) : void 0;
+    return !!re && testCapped(re, cleaned);
+  })();
   if (!f.how && (f.count < 2 || overlap)) return;
   const regex2 = failedCmd.regex && overlap ? distinguish(failedCmd.regex, cleaned) : failedCmd.regex;
   let known = false;
@@ -4211,7 +4228,7 @@ function linkFailure(root, lesson, failureCommand) {
     updateLog(root, (log) => {
       const latest = (es) => es.sort(([, a], [, b]) => a.lastAt < b.lastAt ? 1 : -1)[0]?.[1];
       const all = Object.entries(log);
-      const hit = latest(all.filter(([, e]) => e.command === wanted)) ?? latest(all.filter(([, e]) => regexes.some((re) => re.test(e.command))));
+      const hit = latest(all.filter(([, e]) => e.command === wanted)) ?? latest(all.filter(([, e]) => regexes.some((re) => testCapped(re, e.command))));
       if (hit) hit.lessonId = lesson.id;
     });
   } catch {

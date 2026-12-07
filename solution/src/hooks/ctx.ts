@@ -3,8 +3,6 @@ import type { Rule } from "../store/schema.ts";
 import { load, type Loaded } from "../store/store.ts";
 import { mdRules } from "../enforce/mdrules.ts";
 
-/** A longer command is matched on its first 8 KB only, and never gets a pass. */
-export const MAX_COMMAND = 8 * 1024;
 const MAX_RULE_TEXT = 2 * 1024;
 const MAX_PATTERNS = 32;
 /** Rules evaluated per call, newest first. */

@@ -11,7 +11,7 @@ import { isLive } from "../recall/select.ts";
 import { words } from "../recall/topics.ts";
 import { mdRules } from "../enforce/mdrules.ts";
 import { matchOf } from "../enforce/match.ts";
-import { safeRegex } from "../enforce/saferegex.ts";
+import { safeRegex, testCapped } from "../enforce/saferegex.ts";
 import { countBreaks } from "../enforce/violations.ts";
 import { recordSaves } from "../enforce/saves.ts";
 
@@ -32,7 +32,7 @@ export function asked(prompt: string, rules: Rule[]): string[] {
       const m = isLive(r) && r.enforce?.mode !== "block" ? matchOf(r) : undefined;
       if (!m) return false;
       const prefix = (g: string) => g.split(/[*?{]/)[0]!.replace(/\/$/, "");
-      return !!m.commands?.some((c) => safeRegex(c)?.test(prompt)) || !!m.paths?.some((g) => prefix(g) && prompt.includes(prefix(g)));
+      return !!m.commands?.some((c) => { const re = safeRegex(c); return !!re && testCapped(re, prompt); }) || !!m.paths?.some((g) => prefix(g) && prompt.includes(prefix(g)));
     })
     .map((r) => r.id);
 }
