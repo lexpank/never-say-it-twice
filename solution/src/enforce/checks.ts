@@ -17,8 +17,6 @@ export type Proposal = {
   explain: string;
   /** For the user to run, never run by the plugin. */
   run?: string;
-  /** What the check consists of once applied (the whole hook, the preinstall script, the .gitignore lines): its hash is what a later verification compares (S22). */
-  proof?: string;
 };
 
 export const PMS = ["npm", "yarn", "pnpm", "bun"];
@@ -30,12 +28,15 @@ export function pmChoice(r: Rule): { banned: string[]; use?: string } {
   return { banned, use: recommended(r.text).find((w) => PMS.includes(w) && !banned.includes(w)) };
 }
 
+/** Rule ids end up inside a shell string and a script: only plain ones are ever generated into (or run from) a check. */
+export const safeId = (r: Rule) => /^[\w-]+$/.test(r.id);
+
 /** The preinstall script: "node -e <code>"; the code reads npm's user agent. */
 export const preinstallScript = (use: string, id: string) => `node -e "if(!/^${use}\\//.test(process.env.npm_config_user_agent||'')){console.error('Use ${use} in this project (never-say-it-twice rule ${id})');process.exit(1)}"`;
 
 function packageManager(root: string, r: Rule): Proposal[] {
   const { banned, use } = pmChoice(r);
-  if (!banned.length || !use) return [];
+  if (!banned.length || !use || !safeId(r)) return [];
   const file = "package.json";
   const manual = (explain: string): Proposal[] => [{ file, kind: "manual", explain }];
   if (!existsSync(join(root, file))) return manual(`There is no package.json, so there is nowhere to put a preinstall check for ${use}.`);
@@ -54,7 +55,7 @@ function packageManager(root: string, r: Rule): Proposal[] {
   if (!at || src.split(at[0]).length !== 2) return manual(`package.json has no single "scripts" block to extend. Add scripts.preinstall by hand: ${script}`);
   const indent = /\n([ \t]+)"/.exec(src)?.[1] ?? "  ";
   const last = /^\s*\}/.test(src.slice(at.index + at[0].length));
-  return [{ file, kind: "edit", old_string: at[0], new_string: `${at[0]}\n${indent}${indent}"preinstall": ${JSON.stringify(script)}${last ? "" : ","}`, explain: `makes an install with anything but ${use} fail, for people and CI too`, proof: script }];
+  return [{ file, kind: "edit", old_string: at[0], new_string: `${at[0]}\n${indent}${indent}"preinstall": ${JSON.stringify(script)}${last ? "" : ","}`, explain: `makes an install with anything but ${use} fail, for people and CI too` }];
 }
 
 /** What a rule asks of pushes: no push to main, no force push anywhere, or none to main. */
@@ -76,11 +77,15 @@ function hasOwnHooks(root: string): string | undefined {
   return undefined;
 }
 
-/** One pre-push hook for every push rule of the project, so two rules never fight over the file. */
-function pushHook(root: string, r: Rule, all: Rule[]): Proposal[] {
+/** The rules one pre-push hook covers: every active push rule of the project (with a plain id), and this one. */
+export const pushGroup = (r: Rule, all: Rule[]): Rule[] => {
   const mine = pushKinds(r);
-  if (!mine.main && !mine.forceAny && !mine.forceMain) return [];
-  const group = all.filter((x) => x.id === r.id || (x.status === "active" && Object.values(pushKinds(x)).some(Boolean)));
+  if (!safeId(r) || (!mine.main && !mine.forceAny && !mine.forceMain)) return [];
+  return all.filter((x) => x.id === r.id || (x.status === "active" && safeId(x) && Object.values(pushKinds(x)).some(Boolean)));
+};
+
+/** The hook's lines (the part to add by hand) and its whole text, generated from the group alone: this is also what S22 expects to find on disk. */
+export function hookText(group: Rule[]): { body: string[]; content: string } {
   const kinds = group.map(pushKinds);
   const main = kinds.some((k) => k.main);
   const forceAny = kinds.some((k) => k.forceAny);
@@ -99,10 +104,19 @@ function pushHook(root: string, r: Rule, all: Rule[]): Proposal[] {
     "done",
   ];
   const content = ["#!/bin/sh", `# never-say-it-twice rules ${ids}: ${group.map((x) => x.text.replace(/\s+/g, " ")).join(" | ")}`, ...body, "exit 0", ""].join("\n");
+  return { body, content };
+}
+
+/** One pre-push hook for every push rule of the project, so two rules never fight over the file. */
+function pushHook(root: string, r: Rule, all: Rule[]): Proposal[] {
+  const group = pushGroup(r, all);
+  if (!group.length) return [];
+  const ids = group.map((x) => x.id).join(", ");
+  const { body, content } = hookText(group);
   const file = ".githooks/pre-push";
   const own = hasOwnHooks(root) ?? (existsSync(join(root, file)) ? `${file}` : undefined);
   if (own) return [{ file, kind: "manual", explain: `This project already has its own git hooks (${own}), so nothing is written over them. Add this check to your pre-push hook by hand (it reads the push list from stdin):\n${body.join("\n")}` }];
-  return [{ file, kind: "create", content, explain: `refuses the push before it leaves the machine${group.length > 1 ? `; one hook for ${group.length} rules (${ids}): set backed_by on each` : ""}`, proof: content, run: "chmod +x .githooks/pre-push && git config core.hooksPath .githooks" }];
+  return [{ file, kind: "create", content, explain: `refuses the push before it leaves the machine${group.length > 1 ? `; one hook for ${group.length} rules (${ids}): set backed_by on each` : ""}`, run: "chmod +x .githooks/pre-push && git config core.hooksPath .githooks" }];
 }
 
 /** Only a rule about committing or staging (not editing) is a job for .gitignore. */
@@ -117,11 +131,11 @@ function envIgnore(root: string, r: Rule): Proposal[] {
   const file = ".gitignore";
   const explain = "keeps env files (with secrets) out of every commit, for everyone; .env.example stays committable";
   const src = existsSync(join(root, file)) ? readFileSync(join(root, file), "utf8") : undefined;
-  if (src === undefined || !src.trim()) return [{ file, kind: "create", content: add + "\n", explain, proof: add }];
+  if (src === undefined || !src.trim()) return [{ file, kind: "create", content: add + "\n", explain }];
   if (src.split("\n").some((l) => /^\/?\.env\*?$/.test(l.trim()))) return [{ file, kind: "manual", explain: ".gitignore already ignores .env: nothing to add." }];
   const last = src.trimEnd().split("\n").pop()!;
   if (src.split(last).length !== 2) return [{ file, kind: "manual", explain: `Add these lines to the end of .gitignore:\n${add}` }]; // the last line is not unique, so an Edit could not find it
-  return [{ file, kind: "edit", old_string: last, new_string: `${last}\n${add}`, explain, proof: add }];
+  return [{ file, kind: "edit", old_string: last, new_string: `${last}\n${add}`, explain }];
 }
 
 /** What could back this rule: zero or more proposals. */

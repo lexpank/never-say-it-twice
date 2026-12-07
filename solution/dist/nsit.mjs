@@ -1956,10 +1956,11 @@ function pmChoice(r) {
   const banned = PMS.filter((p) => bash(r, `${p} install`));
   return { banned, use: recommended(r.text).find((w) => PMS.includes(w) && !banned.includes(w)) };
 }
+var safeId = (r) => /^[\w-]+$/.test(r.id);
 var preinstallScript = (use, id) => `node -e "if(!/^${use}\\//.test(process.env.npm_config_user_agent||'')){console.error('Use ${use} in this project (never-say-it-twice rule ${id})');process.exit(1)}"`;
 function packageManager(root, r) {
   const { banned, use } = pmChoice(r);
-  if (!banned.length || !use) return [];
+  if (!banned.length || !use || !safeId(r)) return [];
   const file3 = "package.json";
   const manual = (explain) => [{ file: file3, kind: "manual", explain }];
   if (!existsSync7(join8(root, file3))) return manual(`There is no package.json, so there is nowhere to put a preinstall check for ${use}.`);
@@ -1978,7 +1979,7 @@ function packageManager(root, r) {
   const indent = /\n([ \t]+)"/.exec(src)?.[1] ?? "  ";
   const last = /^\s*\}/.test(src.slice(at2.index + at2[0].length));
   return [{ file: file3, kind: "edit", old_string: at2[0], new_string: `${at2[0]}
-${indent}${indent}"preinstall": ${JSON.stringify(script)}${last ? "" : ","}`, explain: `makes an install with anything but ${use} fail, for people and CI too`, proof: script }];
+${indent}${indent}"preinstall": ${JSON.stringify(script)}${last ? "" : ","}`, explain: `makes an install with anything but ${use} fail, for people and CI too` }];
 }
 var pushKinds = (r) => ({
   main: bash(r, "git push origin main") && !bash(r, "git push origin feature-x"),
@@ -1994,10 +1995,12 @@ function hasOwnHooks(root) {
   if (existsSync7(join8(root, ".git", "hooks", "pre-push"))) return ".git/hooks/pre-push";
   return void 0;
 }
-function pushHook(root, r, all) {
+var pushGroup = (r, all) => {
   const mine = pushKinds(r);
-  if (!mine.main && !mine.forceAny && !mine.forceMain) return [];
-  const group = all.filter((x) => x.id === r.id || x.status === "active" && Object.values(pushKinds(x)).some(Boolean));
+  if (!safeId(r) || !mine.main && !mine.forceAny && !mine.forceMain) return [];
+  return all.filter((x) => x.id === r.id || x.status === "active" && safeId(x) && Object.values(pushKinds(x)).some(Boolean));
+};
+function hookText(group) {
   const kinds = group.map(pushKinds);
   const main = kinds.some((k) => k.main);
   const forceAny = kinds.some((k) => k.forceAny);
@@ -2014,11 +2017,18 @@ function pushHook(root, r, all) {
     "done"
   ];
   const content = ["#!/bin/sh", `# never-say-it-twice rules ${ids}: ${group.map((x) => x.text.replace(/\s+/g, " ")).join(" | ")}`, ...body, "exit 0", ""].join("\n");
+  return { body, content };
+}
+function pushHook(root, r, all) {
+  const group = pushGroup(r, all);
+  if (!group.length) return [];
+  const ids = group.map((x) => x.id).join(", ");
+  const { body, content } = hookText(group);
   const file3 = ".githooks/pre-push";
   const own = hasOwnHooks(root) ?? (existsSync7(join8(root, file3)) ? `${file3}` : void 0);
   if (own) return [{ file: file3, kind: "manual", explain: `This project already has its own git hooks (${own}), so nothing is written over them. Add this check to your pre-push hook by hand (it reads the push list from stdin):
 ${body.join("\n")}` }];
-  return [{ file: file3, kind: "create", content, explain: `refuses the push before it leaves the machine${group.length > 1 ? `; one hook for ${group.length} rules (${ids}): set backed_by on each` : ""}`, proof: content, run: "chmod +x .githooks/pre-push && git config core.hooksPath .githooks" }];
+  return [{ file: file3, kind: "create", content, explain: `refuses the push before it leaves the machine${group.length > 1 ? `; one hook for ${group.length} rules (${ids}): set backed_by on each` : ""}`, run: "chmod +x .githooks/pre-push && git config core.hooksPath .githooks" }];
 }
 var commitStyle = (r) => matchOf(r)?.tools?.length === 0 || /\b(commit|stage|git add)\b/i.test(r.text) && !/\b(edit|modify|change|touch|write|delete)\b/i.test(r.text);
 var ENV_LINES = [".env", ".env.local", ".env.*.local"];
@@ -2028,13 +2038,13 @@ function envIgnore(root, r) {
   const file3 = ".gitignore";
   const explain = "keeps env files (with secrets) out of every commit, for everyone; .env.example stays committable";
   const src = existsSync7(join8(root, file3)) ? readFileSync9(join8(root, file3), "utf8") : void 0;
-  if (src === void 0 || !src.trim()) return [{ file: file3, kind: "create", content: add + "\n", explain, proof: add }];
+  if (src === void 0 || !src.trim()) return [{ file: file3, kind: "create", content: add + "\n", explain }];
   if (src.split("\n").some((l) => /^\/?\.env\*?$/.test(l.trim()))) return [{ file: file3, kind: "manual", explain: ".gitignore already ignores .env: nothing to add." }];
   const last = src.trimEnd().split("\n").pop();
   if (src.split(last).length !== 2) return [{ file: file3, kind: "manual", explain: `Add these lines to the end of .gitignore:
 ${add}` }];
   return [{ file: file3, kind: "edit", old_string: last, new_string: `${last}
-${add}`, explain, proof: add }];
+${add}`, explain }];
 }
 function proposals(root, r, all) {
   const rules = all ?? ((store) => [...store.rules, ...mdRules(root, store.rules)])(load(root));
@@ -2067,13 +2077,18 @@ var mtime = (root, f) => {
   }
 };
 var keyOf = (root, file3) => [file3, ".git/config", "package.json", ".gitignore"].map((f) => mtime(root, f)).join(":");
-function prePush(root, r, file3, check, run) {
+function expectedText(r, all) {
+  const file3 = r.backedBy;
+  if (/(^|\/)pre-push$/.test(file3)) return ((g) => g.length ? hookText(g).content : void 0)(pushGroup(r, all));
+  if (file3 === "package.json") return ((c) => c.use && c.banned.length && safeId(r) ? preinstallScript(c.use, r.id) : void 0)(pmChoice(r));
+  if (file3 === ".gitignore") return ENV_LINES.join("\n");
+}
+function prePush(root, r, file3, want, run) {
   const dir = dirname4(file3);
   const path = run("git", ["config", "--get", "core.hooksPath"]).stdout?.trim();
   if (!(path && resolve2(root, path) === resolve2(root, dir) || dir === ".git/hooks")) return no(`not installed: run git config core.hooksPath ${dir}`);
   if (!(statSync7(join9(root, file3)).mode & 73)) return no(`not installed: run chmod +x ${file3}`);
-  const src = readFileSync10(join9(root, file3), "utf8");
-  if (sha(src) !== check.hash) return no("the file differs from what propose_check generated: not run");
+  if (readFileSync10(join9(root, file3), "utf8") !== want) return no("the file differs from what propose_check generates for these rules: not run");
   const k = pushKinds(r);
   if (!k.main && !k.forceAny && !k.forceMain) return no("no test known for this rule");
   let head = FAKE;
@@ -2092,7 +2107,7 @@ function prePush(root, r, file3, check, run) {
   }
   return { proven: true };
 }
-function preinstall(root, r, check, run) {
+function preinstall(root, r, want, run) {
   let script;
   try {
     script = JSON.parse(readFileSync10(join9(root, "package.json"), "utf8")).scripts?.preinstall;
@@ -2100,9 +2115,9 @@ function preinstall(root, r, check, run) {
     return no("package.json is not readable");
   }
   if (typeof script !== "string") return no("not installed: package.json has no scripts.preinstall");
-  if (sha(script) !== check.hash || !script.startsWith('node -e "') || !script.endsWith('"')) return no("the script differs from what propose_check generated: not run");
+  if (script !== want) return no("the script differs from what propose_check generates for this rule: not run");
   const { banned, use } = pmChoice(r);
-  const code = script.slice(9, -1);
+  const code = want.slice(9, -1);
   const agent = (m2) => ({ npm_config_user_agent: `${m2}/9.0.0 node/20` });
   if (!use || !banned.length) return no("no test known for this rule");
   for (const [m2, block] of [[banned[0], true], [use, false]]) {
@@ -2112,11 +2127,10 @@ function preinstall(root, r, check, run) {
   }
   return { proven: true };
 }
-function gitignore(root, check, run) {
+function gitignore(root, run) {
   const lines = readFileSync10(join9(root, ".gitignore"), "utf8").split("\n").map((l) => l.trim());
   const missing = ENV_LINES.filter((l) => !lines.includes(l));
   if (missing.length) return no(`not installed: .gitignore lacks ${missing.join(", ")}`);
-  if (sha(ENV_LINES.join("\n")) !== check.hash) return no("the lines differ from what propose_check generated");
   for (const [p, ignored] of [[".env", true], [".env.example", false]]) {
     const out = run("git", ["check-ignore", "-q", p]);
     if (out.status === null) return no("not tested: git did not finish");
@@ -2124,14 +2138,13 @@ function gitignore(root, check, run) {
   }
   return { proven: true };
 }
-function verdict(root, r, check, run) {
+function verdict(root, r, want, run) {
   const file3 = r.backedBy;
   if (!existsSync8(join9(root, file3))) return no(`${file3} does not exist`);
-  if (!check || check.file !== file3) return no("not run: propose_check did not generate this file for the rule");
-  if (/(^|\/)pre-push$/.test(file3)) return prePush(root, r, file3, check, run);
-  if (file3 === "package.json") return preinstall(root, r, check, run);
-  if (file3 === ".gitignore") return gitignore(root, check, run);
-  return no("no test known for this file");
+  if (want === void 0) return no("no test known for this rule or file");
+  if (/(^|\/)pre-push$/.test(file3)) return prePush(root, r, file3, want, run);
+  if (file3 === "package.json") return preinstall(root, r, want, run);
+  return gitignore(root, run);
 }
 var backedNote = (r, st) => !r.backedBy ? "" : st?.check?.proven && st.check.file === r.backedBy ? `\u2714 backed by ${r.backedBy}` : `backed by ${r.backedBy} (${st?.check?.reason ?? "not verified yet"})`;
 function verifyBacked(root, rules, budgetMs = PROOF_BUDGET_MS) {
@@ -2139,19 +2152,21 @@ function verifyBacked(root, rules, budgetMs = PROOF_BUDGET_MS) {
     const backed = rules.filter((r) => r.backedBy && r.status === "active");
     if (!backed.length) return;
     const stats = readStats(root);
+    const store = load(root);
+    const all = [...store.rules, ...mdRules(root, store.rules)];
     const run = runner(root, Date.now() + budgetMs);
     const done = {};
     for (const r of backed) {
       const check = stats[r.id]?.check;
-      const key = keyOf(root, r.backedBy);
-      if (check && check.key === key && typeof check.proven === "boolean") continue;
+      const want = expectedText(r, all);
+      const key = `${keyOf(root, r.backedBy)}:${sha(want ?? "")}`;
+      if (check && check.file === r.backedBy && check.key === key && typeof check.proven === "boolean") continue;
       try {
-        const v = verdict(root, r, check, run);
-        if (check) done[r.id] = { file: check.file, hash: check.hash, key, proven: v.proven, ...v.reason ? { reason: v.reason } : {} };
-        else done[r.id] = { file: r.backedBy, hash: "", key, proven: false, reason: v.reason };
+        const v = verdict(root, r, want, run);
+        done[r.id] = { file: r.backedBy, key, proven: v.proven, ...v.reason ? { reason: v.reason } : {} };
       } catch (e) {
         if (e instanceof OutOfTime) break;
-        done[r.id] = { file: check?.file ?? r.backedBy, hash: check?.hash ?? "", proven: false, reason: "could not be verified" };
+        done[r.id] = { file: r.backedBy, proven: false, reason: "could not be verified" };
       }
     }
     if (Object.keys(done).length) updateStats(root, (st) => {
@@ -4895,8 +4910,6 @@ var proposeCheck = {
       if (p.run) lines.push(`   Then ask the user to run (do not run it yourself): ${p.run}`);
     });
     const files = usable(ps).map((p) => p.file);
-    const first = usable(ps)[0];
-    if (first?.proof !== void 0) updateStats(root, (st) => void ((st[id] ??= { surfaced: 0 }).check = { file: first.file, hash: sha(first.proof) }));
     if (files.length) lines.push(`After it is applied: update_rule id ${id} backed_by "${files[0]}". Then tell the user in one line what the check does.`);
     return text2(lines.join("\n"));
   }

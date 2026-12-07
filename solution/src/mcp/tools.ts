@@ -23,7 +23,7 @@ import { mdRules } from "../enforce/mdrules.ts";
 import { isLive } from "../recall/select.ts";
 import { injectedStats, MAX_SESSION_CHARS } from "../state/session.ts";
 import { recordEvidence } from "../enforce/saves.ts";
-import { backedNote, sha, verifyBacked } from "../enforce/proof.ts";
+import { backedNote, verifyBacked } from "../enforce/proof.ts";
 import { readStats, updateStats, violationCount } from "../state/stats.ts";
 import { conflictsSection, curate as curateReport, RETIRE_AFTER_DAYS } from "../curate/report.ts";
 
@@ -717,8 +717,6 @@ const proposeCheck: Tool = {
       if (p.run) lines.push(`   Then ask the user to run (do not run it yourself): ${p.run}`);
     });
     const files = usable(ps).map((p) => p.file);
-    const first = usable(ps)[0];
-    if (first?.proof !== undefined) updateStats(root, (st) => void ((st[id] ??= { surfaced: 0 }).check = { file: first.file, hash: sha(first.proof!) })); // what a later verification compares the installed check with
     if (files.length) lines.push(`After it is applied: update_rule id ${id} backed_by "${files[0]}". Then tell the user in one line what the check does.`);
     return text(lines.join("\n"));
   },

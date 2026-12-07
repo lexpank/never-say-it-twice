@@ -359,7 +359,7 @@ test("S13 T7 backed_by: the file must exist; a backed rule whose check is not pr
   call("update_rule", { id: "r_pm", backed_by: "package.json" }, root);
   assert.equal(load(root).rules[0]!.backedBy, "package.json");
   const score = call("list_rules", { view: "score" }, root).text;
-  assert.match(score, /Use pnpm, never npm backed by package\.json \(not run: propose_check did not generate this file/); // S22: only a proven check counts
+  assert.match(score, /Use pnpm, never npm backed by package\.json \(not installed: package.json has no scripts.preinstall/); // S22: only a proven check counts
   assert.doesNotMatch(score, /check it\?/);
   assert.match(run("session-start", { source: "startup" }).json.hookSpecificOutput.additionalContext, /Use pnpm/, "not proven: still briefed");
   turn();

@@ -1,12 +1,14 @@
-// A rule's backed_by counts only when the check is installed, still what propose_check generated, and passes a positive and a negative case (S22).
-// Only a file that matches its generated hash is ever executed: no shell, cwd = the project root, a short timeout, a total budget.
+// A rule's backed_by counts only when the check is installed, exactly what propose_check generates for the rule now, and passes a positive and a negative case (S22).
+// Nothing read from the project decides what runs: the expected text is regenerated from the rules, and only a file (or script) equal to it is executed. No shell, cwd = the project root, a short timeout, a total budget.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { load } from "../store/store.ts";
+import { mdRules } from "./mdrules.ts";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { Rule } from "../store/schema.ts";
 import { readStats, updateStats, type CheckProof } from "../state/stats.ts";
-import { ENV_LINES, pmChoice, pushKinds } from "./checks.ts";
+import { ENV_LINES, hookText, pmChoice, preinstallScript, pushGroup, pushKinds, safeId } from "./checks.ts";
 
 export const sha = (t: string) => createHash("sha1").update(t).digest("hex");
 const ZERO = "0".repeat(40);
@@ -34,13 +36,20 @@ const mtime = (root: string, f: string) => { try { const st = statSync(join(root
 /** What a verdict depends on: the check, and the files that install or define it. */
 const keyOf = (root: string, file: string) => [file, ".git/config", "package.json", ".gitignore"].map((f) => mtime(root, f)).join(":");
 
-function prePush(root: string, r: Rule, file: string, check: CheckProof, run: Run): Verdict {
+/** What the check must be, from the rules alone (a rule with an odd id, or one no template fits, has none). */
+function expectedText(r: Rule, all: Rule[]): string | undefined {
+  const file = r.backedBy!;
+  if (/(^|\/)pre-push$/.test(file)) return ((g) => (g.length ? hookText(g).content : undefined))(pushGroup(r, all));
+  if (file === "package.json") return ((c) => (c.use && c.banned.length && safeId(r) ? preinstallScript(c.use, r.id) : undefined))(pmChoice(r));
+  if (file === ".gitignore") return ENV_LINES.join("\n");
+}
+
+function prePush(root: string, r: Rule, file: string, want: string, run: Run): Verdict {
   const dir = dirname(file);
   const path = run("git", ["config", "--get", "core.hooksPath"]).stdout?.trim();
   if (!((path && resolve(root, path) === resolve(root, dir)) || dir === ".git/hooks")) return no(`not installed: run git config core.hooksPath ${dir}`);
   if (!(statSync(join(root, file)).mode & 0o111)) return no(`not installed: run chmod +x ${file}`);
-  const src = readFileSync(join(root, file), "utf8");
-  if (sha(src) !== check.hash) return no("the file differs from what propose_check generated: not run");
+  if (readFileSync(join(root, file), "utf8") !== want) return no("the file differs from what propose_check generates for these rules: not run");
   const k = pushKinds(r);
   if (!k.main && !k.forceAny && !k.forceMain) return no("no test known for this rule");
   let head = FAKE;
@@ -62,7 +71,7 @@ function prePush(root: string, r: Rule, file: string, check: CheckProof, run: Ru
   return { proven: true };
 }
 
-function preinstall(root: string, r: Rule, check: CheckProof, run: Run): Verdict {
+function preinstall(root: string, r: Rule, want: string, run: Run): Verdict {
   let script: unknown;
   try {
     script = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts?.preinstall;
@@ -70,9 +79,9 @@ function preinstall(root: string, r: Rule, check: CheckProof, run: Run): Verdict
     return no("package.json is not readable");
   }
   if (typeof script !== "string") return no("not installed: package.json has no scripts.preinstall");
-  if (sha(script) !== check.hash || !script.startsWith('node -e "') || !script.endsWith('"')) return no("the script differs from what propose_check generated: not run");
+  if (script !== want) return no("the script differs from what propose_check generates for this rule: not run");
   const { banned, use } = pmChoice(r);
-  const code = script.slice(9, -1);
+  const code = want.slice(9, -1);
   const agent = (m: string) => ({ npm_config_user_agent: `${m}/9.0.0 node/20` });
   if (!use || !banned.length) return no("no test known for this rule");
   for (const [m, block] of [[banned[0]!, true], [use, false]] as const) {
@@ -83,11 +92,10 @@ function preinstall(root: string, r: Rule, check: CheckProof, run: Run): Verdict
   return { proven: true };
 }
 
-function gitignore(root: string, check: CheckProof, run: Run): Verdict {
+function gitignore(root: string, run: Run): Verdict {
   const lines = readFileSync(join(root, ".gitignore"), "utf8").split("\n").map((l) => l.trim());
   const missing = ENV_LINES.filter((l) => !lines.includes(l));
   if (missing.length) return no(`not installed: .gitignore lacks ${missing.join(", ")}`);
-  if (sha(ENV_LINES.join("\n")) !== check.hash) return no("the lines differ from what propose_check generated");
   for (const [p, ignored] of [[".env", true], [".env.example", false]] as const) {
     const out = run("git", ["check-ignore", "-q", p]);
     if (out.status === null) return no("not tested: git did not finish");
@@ -96,14 +104,13 @@ function gitignore(root: string, check: CheckProof, run: Run): Verdict {
   return { proven: true };
 }
 
-function verdict(root: string, r: Rule, check: CheckProof | undefined, run: Run): Verdict {
+function verdict(root: string, r: Rule, want: string | undefined, run: Run): Verdict {
   const file = r.backedBy!;
   if (!existsSync(join(root, file))) return no(`${file} does not exist`);
-  if (!check || check.file !== file) return no("not run: propose_check did not generate this file for the rule");
-  if (/(^|\/)pre-push$/.test(file)) return prePush(root, r, file, check, run);
-  if (file === "package.json") return preinstall(root, r, check, run);
-  if (file === ".gitignore") return gitignore(root, check, run);
-  return no("no test known for this file");
+  if (want === undefined) return no("no test known for this rule or file");
+  if (/(^|\/)pre-push$/.test(file)) return prePush(root, r, file, want, run);
+  if (file === "package.json") return preinstall(root, r, want, run);
+  return gitignore(root, run);
 }
 
 /** Is this rule's check proven (as last verified)? */
@@ -121,19 +128,21 @@ export function verifyBacked(root: string, rules: Rule[], budgetMs = PROOF_BUDGE
     const backed = rules.filter((r) => r.backedBy && r.status === "active");
     if (!backed.length) return;
     const stats = readStats(root);
+    const store = load(root);
+    const all = [...store.rules, ...mdRules(root, store.rules)];
     const run = runner(root, Date.now() + budgetMs);
     const done: Record<string, CheckProof> = {};
     for (const r of backed) {
       const check = stats[r.id]?.check;
-      const key = keyOf(root, r.backedBy!);
-      if (check && check.key === key && typeof check.proven === "boolean") continue; // nothing it depends on changed
+      const want = expectedText(r, all);
+      const key = `${keyOf(root, r.backedBy!)}:${sha(want ?? "")}`; // the rule text and its group are part of what was verified
+      if (check && check.file === r.backedBy && check.key === key && typeof check.proven === "boolean") continue; // nothing it depends on changed
       try {
-        const v = verdict(root, r, check, run);
-        if (check) done[r.id] = { file: check.file, hash: check.hash, key, proven: v.proven, ...(v.reason ? { reason: v.reason } : {}) };
-        else done[r.id] = { file: r.backedBy!, hash: "", key, proven: false, reason: v.reason };
+        const v = verdict(root, r, want, run);
+        done[r.id] = { file: r.backedBy!, key, proven: v.proven, ...(v.reason ? { reason: v.reason } : {}) };
       } catch (e) {
         if (e instanceof OutOfTime) break; // the rest next time
-        done[r.id] = { file: check?.file ?? r.backedBy!, hash: check?.hash ?? "", proven: false, reason: "could not be verified" }; // no key: tried again next time
+        done[r.id] = { file: r.backedBy!, proven: false, reason: "could not be verified" }; // no key: tried again next time
       }
     }
     if (Object.keys(done).length) updateStats(root, (st) => { for (const [id, c] of Object.entries(done)) (st[id] ??= { surfaced: 0 }).check = c; });

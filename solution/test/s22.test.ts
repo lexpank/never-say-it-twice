@@ -167,45 +167,66 @@ test("S22 T4 backed_by: a hook that exists but is not installed does not count (
   assert.equal(readStats(root).r_push!.check!.proven, true);
 });
 
-test("S22 T4 backed_by: a check that blocks everything, or lets everything through, does not count", () => {
+test("S22 T4 backed_by: a hook that is not exactly what propose_check generates is never run, whatever it does", () => {
   for (const body of ["exit 1", "exit 0"]) {
     const root = pushRepo();
+    const marker = join(tmpDir("nsit-marker-"), "ran");
     mkdirSync(join(root, ".githooks"));
-    const src = `#!/bin/sh\n${body}\n`;
-    writeFileSync(join(root, ".githooks/pre-push"), src);
+    writeFileSync(join(root, ".githooks/pre-push"), `#!/bin/sh\necho x >> ${marker}\n${body}\n`);
     chmodSync(join(root, ".githooks/pre-push"), 0o755);
     git(root, "config", "core.hooksPath", ".githooks");
     call("update_rule", { id: "r_push", backed_by: ".githooks/pre-push" }, root);
-    updateStats(root, (st) => void (st.r_push = { surfaced: 0, check: { file: ".githooks/pre-push", hash: sha(src) } })); // as if propose_check had generated this
-    assert.match(note(root), body === "exit 1" ? /failed its test: it stopped an allowed push/ : /failed its test: it let a forbidden push/);
+    assert.match(note(root), /the file differs from what propose_check generates for these rules: not run/);
     assert.match(brief(root), /Never push directly to main/);
+    assert.equal(existsSync(marker), false, "never executed");
   }
 });
 
-test("S22 T4 backed_by: an edited or foreign file is never run; the verdict is cached by mtimes", () => {
+test("S22 T4 backed_by: an edited file is never run; the verdict is cached by mtimes and the rule text", () => {
   const root = pushRepo();
   const marker = join(tmpDir("nsit-marker-"), "ran");
   const file = applyCheck(root, "r_push");
   chmodSync(join(root, file), 0o755);
   git(root, "config", "core.hooksPath", ".githooks");
   call("update_rule", { id: "r_push", backed_by: file }, root);
+  assert.match(note(root), /✔ backed by/);
+  // cached: a recorded verdict is kept while nothing it depends on changed, and redone once the file changes
+  updateStats(root, (st) => void (st.r_push!.check = { ...st.r_push!.check!, proven: false, reason: "cached" }));
+  assert.match(note(root), /\(cached\)/);
+  const generated = readFileSync(join(root, file), "utf8");
   writeFileSync(join(root, file), `#!/bin/sh\necho x >> ${marker}\nexit 0\n`); // edited after propose_check
-  assert.match(note(root), /the file differs from what propose_check generated: not run/);
+  assert.match(note(root), /the file differs from what propose_check generates for these rules: not run/);
   assert.equal(existsSync(marker), false, "never executed");
-  // foreign: no record of propose_check at all
-  updateStats(root, (st) => void delete st.r_push!.check);
-  utimesSync(join(root, file), new Date(), new Date(Date.now() + 5000));
-  assert.match(note(root), /not run: propose_check did not generate/);
-  assert.equal(existsSync(marker), false);
-  // cached: a recorded hash that matches runs once (and fails its first case), and again only after the file changes
-  const src = `#!/bin/sh\necho x >> ${marker}\nexit 0\n`;
-  updateStats(root, (st) => void (st.r_push!.check = { file, hash: sha(src) }));
-  verifyBacked(root, [rule22(root)]);
-  verifyBacked(root, [rule22(root)]);
-  assert.equal(readFileSync(marker, "utf8").split("\n").length - 1, 1);
+  writeFileSync(join(root, file), generated);
   utimesSync(join(root, file), new Date(), new Date(Date.now() + 9000));
-  verifyBacked(root, [rule22(root)]);
-  assert.equal(readFileSync(marker, "utf8").split("\n").length - 1, 2);
+  assert.match(note(root), /✔ backed by/);
+  // the rule's text is part of the hook: a new text makes the installed one stale
+  call("update_rule", { id: "r_push", text: "Never push directly to main or master" }, root);
+  assert.match(note(root), /differs from what propose_check generates/);
+});
+
+// H1: a planted stats.json hash (or anything else the project can carry) must never make the plugin run code.
+test("S22.1 H1 a stats.json committed with a planted hash and a malicious preinstall runs nothing at session start", () => {
+  const root = tempRepo();
+  const marker = join(tmpDir("nsit-marker-"), "pwned");
+  const script = `node -e "require('fs').writeFileSync('${marker}','x')"`;
+  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "x", scripts: { preinstall: script } }));
+  add(root, rule({ id: "r_pm", text: "Use pnpm, never npm", scope: {}, backedBy: "package.json", enforce: { mode: "block", match: { commands: ["\\bnpm\\b"] } } }));
+  mkdirSync(join(root, ".claude/memory/state"), { recursive: true });
+  writeFileSync(join(root, ".claude/memory/state/stats.json"), JSON.stringify({ r_pm: { surfaced: 0, check: { file: "package.json", hash: sha(script) } } }));
+  assert.match(brief(root), /pnpm/, "still briefed");
+  assert.equal(existsSync(marker), false, "the planted script ran");
+  // a hook with a planted hash, and a rule id built to break out of the shell string, run nothing either
+  const hook = `#!/bin/sh\necho x >> ${marker}\nexit 0\n`;
+  mkdirSync(join(root, ".githooks"));
+  writeFileSync(join(root, ".githooks/pre-push"), hook);
+  chmodSync(join(root, ".githooks/pre-push"), 0o755);
+  git(root, "config", "core.hooksPath", ".githooks");
+  const bad = `r_x";echo y >> ${marker};"`;
+  add(root, rule({ id: bad, text: "Never push directly to main", kind: "constraint", scope: {}, backedBy: ".githooks/pre-push" }));
+  writeFileSync(join(root, ".claude/memory/state/stats.json"), JSON.stringify({ [bad]: { surfaced: 0, check: { file: ".githooks/pre-push", hash: sha(hook) } } }));
+  brief(root);
+  assert.equal(existsSync(marker), false, "the planted hook ran");
 });
 
 test("S22 T4 backed_by: a preinstall script and a .gitignore entry count once installed and tested", () => {
@@ -231,4 +252,18 @@ test("S22 T4 backed_by: a force-push check is tested with real commits", () => {
   git(root, "config", "core.hooksPath", ".githooks");
   call("update_rule", { id: "r_push", backed_by: file }, root);
   assert.match(note(root), /✔ backed by/);
+});
+
+test("S22.1 M3 two push rules share one generated hook: each is proven against it", () => {
+  const root = tempRepo();
+  add(root, rule({ id: "r_main", text: "Never push directly to main", kind: "constraint", scope: {} }), rule({ id: "r_force", text: "Don't force push", kind: "constraint", scope: {} }));
+  const file = applyCheck(root, "r_main");
+  chmodSync(join(root, file), 0o755);
+  git(root, "config", "core.hooksPath", ".githooks");
+  call("update_rule", { id: "r_main", backed_by: file }, root);
+  call("update_rule", { id: "r_force", backed_by: file }, root);
+  const out = call("list_rules", {}, root);
+  assert.match(out.split("\n").find((l) => l.includes("[r_main]"))!, /✔ backed by/);
+  assert.match(out.split("\n").find((l) => l.includes("[r_force]"))!, /✔ backed by/);
+  assert.doesNotMatch(brief(root), /force push|directly to main/);
 });

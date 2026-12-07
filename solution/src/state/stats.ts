@@ -10,8 +10,8 @@ import { persist } from "../store/persist.ts";
 export type Violation = { at: string; session: string; action: string };
 /** Proof a rule steered Claude: a verified alternative after a deny or failure (of: its id), or the user's confirmation. */
 export type Evidence = { at: string; session: string; kind: "alternative" | "confirmed"; action: string; of?: string };
-/** What propose_check generated for the rule (hash of that text) and the last result of verifying the check (key: mtimes it was verified at). */
-export type CheckProof = { file: string; hash: string; key?: string; proven?: boolean; reason?: string };
+/** The last result of verifying the check backing a rule (key: what it was verified at). Nothing here decides what is run. */
+export type CheckProof = { file: string; key?: string; proven?: boolean; reason?: string };
 /** reminded: shown, then Claude took the right way unprompted; denied: a block happened; alternative/confirmed: evidence (see Evidence). */
 export type RuleStats = { surfaced: number; lastSurfaced?: string; violations?: Violation[]; reminded?: number; denied?: number; alternative?: number; confirmed?: number; /** the last 10 */ evidence?: Evidence[]; check?: CheckProof; /** the session that saved the rule */ session?: string };
 export type Stats = Record<string, RuleStats>;
