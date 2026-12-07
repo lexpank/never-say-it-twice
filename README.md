@@ -142,14 +142,20 @@ No model calls, no network. What the plugin adds to Claude's context is counted 
 
 ## Secrets
 
-Every string the plugin stores goes through one scrubber first, including `rules.json`, the logs, failure records and session state, and it is re-applied on each write. A match becomes `[secret removed]`. It covers:
-- known key shapes: private keys, `sk-` keys, GitHub/GitLab/npm/Slack/Stripe/Google tokens, AWS key ids, JWTs;
-- values assigned to secret-named variables (`*_TOKEN`, `*_SECRET`, `*PASSWORD*`, `API_KEY`, ...) and the values of secret-named environment variables of the running process;
-- every value in the project's `.env` files, which are never stored;
-- credentials embedded in URLs, `Authorization`/`Bearer` headers and CLI flags (`curl -u`, `--password`, `--token`, `sshpass -p`, `mysql -p`);
-- long high-entropy strings.
+Every file the plugin writes has one writer (`solution/src/store/persist.ts`) that applies one policy for that kind of data, and a test fails if any other module writes files. Redaction happens before any clipping. What is tested (synthetic secrets, built at runtime): `test/scrub.test.ts` (the detectors and the `.env` reader), `test/persist.test.ts` (one test per file type), `test/output-scrub.test.ts`, and `test/secrets.e2e.test.ts`, which drives the real hooks and MCP server with secrets planted in `.env` files, `.envrc` and the process environment, and checks that no planted value is in `.claude/`, the plugin data folder, or anything the plugin printed.
 
-A rule that is mostly secret once scrubbed is refused, not saved as a stub.
+**Which `.env` values are known secrets.** Every value of 4 or more characters in `.env`, `.env.*` (not `.example`, `.sample`, `.template`, `.dist`) and `.envrc`, at any depth up to 6 folders (skipping `.git`, `node_modules`, `vendor`, `dist`, `build`, `.venv`, `target`; at most 3000 folders; symlinks are not followed), whatever the variable is called, digits included. Quoted, multi-line, `export` and `KEY: value` forms are read. Only config words (`true`, `production`, `localhost`, ...) are exempt. Values of secret-named environment variables of the running process count the same way. A value under 8 characters is matched as a whole token (so `3000` leaves `30001` alone).
+
+**Redacted** (becomes `[secret removed]`): known key shapes (private keys, `sk-` keys, GitHub/GitLab/npm/Slack/Stripe/Google tokens, AWS key ids, JWTs), values assigned to secret-named variables, credentials in URLs, `Authorization`/`Bearer` headers and CLI flags, long high-entropy strings, and known `.env` values, in every string written to `rules.json`, `RULES.md`, session state, failures, stats, the audit log, the CLAUDE.md cache and lifecycle state, and in everything hooks and MCP tools say.
+
+**Refused** (the whole record is not kept):
+- a new or changed rule whose text, reason, scope or other free text holds a `.env` value: the reply names the variable (`use $DB_PASS`) and asks Claude to restate the rule; a changed rule keeps its old text;
+- a rule that is mostly secret once scrubbed;
+- a Bash sample or failure record that holds a `.env` value, and a CLAUDE.md line that holds one (it is not cached and never becomes a rule).
+
+**Not kept at all:** the text of your prompts (the Stop nudge says "your last message" without quoting it); `stats.json` records a command family (`npm install`) instead of the command. Hand-edited records that fail validation are scrubbed in every field, with no exemption.
+
+**What this cannot guarantee.** The plugin's checks (and this repo's `./check`) cannot know every secret an arbitrary project might persist: a secret that matches no known shape and is in no `.env` file is invisible to them. Put such values in a `.env` file, or do not paste them into the chat.
 
 ## Network
 
