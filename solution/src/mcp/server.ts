@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import { TOOLS, runTool, text, type Tool } from "./tools.ts";
 import { projectRoot } from "../store/paths.ts";
 import { audit } from "../util/log.ts";
-import { contextFor, keepEnvWalk, scrubDeep } from "../secrets/scrub.ts";
+import { contextFor, scrubDeep } from "../secrets/scrub.ts";
 
 /** Every reply is scrubbed with the project's known values, whatever built it. Claude still gets the message. */
 function clean<T>(reply: T, root: string): T {
@@ -66,7 +66,6 @@ export function dispatch(req: Req, root: string, tools: Tool[] = TOOLS): Res | n
 }
 
 export function serve(): void {
-  keepEnvWalk();
   const root = projectRoot();
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   rl.on("line", (line) => {

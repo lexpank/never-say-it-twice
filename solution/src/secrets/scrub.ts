@@ -2,7 +2,7 @@
 // A secret is replaced with MARK; the original value is never logged, hashed or returned.
 // scrub() is idempotent: scrub(scrub(x)) === scrub(x), because the store re-scrubs on every write.
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 export const MARK = "[secret removed]";
 
@@ -146,7 +146,7 @@ function usefulValue(v: string): boolean {
 
 const ENV_FILE = /^(?:\.env(?:\..+)?|\.envrc)$/;
 const SAMPLE_ENV = /\.(?:example|sample|template|dist)$/;
-const SKIP_DIRS = new Set([".git", "node_modules", "vendor", "dist", "build", ".venv", "target"]);
+const SKIP_DIRS = new Set([".git", "node_modules", "vendor", "dist", "build", ".venv", "target", "venv", "env", ".next", "coverage", "__pycache__", ".cache"]);
 const MAX_DEPTH = 6;
 const MAX_DIRS = 3000;
 
@@ -176,17 +176,16 @@ export function walkEnv(projectRoot: string): string[] {
   return out;
 }
 
-// The MCP server lives for the whole session, so it keeps the walk for 30 s; a hook is one process per call and walks fresh.
-let keepWalk = false;
-const walks = new Map<string, { at: number; files: string[] }>();
-export function keepEnvWalk(): void {
-  keepWalk = true;
-}
+// The walk is kept for the life of the process (a hook asks several times; the MCP server lives all session, so it also refreshes after 30 s).
+// shortcut: a .env added in a new deep folder is seen at the next refresh or process; the root and folders that hold an env file are re-checked by mtime on every call.
+const walks = new Map<string, { at: number; stamp: string; files: string[] }>();
+const mtimes = (paths: string[]) => paths.map((p) => { try { return statSync(p).mtimeMs; } catch { return 0; } }).join(",");
 function envFiles(projectRoot: string): string[] {
   const hit = walks.get(projectRoot);
-  if (keepWalk && hit && Date.now() - hit.at < 30_000) return hit.files;
+  const dirs = (files: string[]) => [projectRoot, ...new Set(files.map(dirname))];
+  if (hit && Date.now() - hit.at < 30_000 && hit.stamp === mtimes(dirs(hit.files))) return hit.files;
   const files = walkEnv(projectRoot);
-  if (keepWalk) walks.set(projectRoot, { at: Date.now(), files });
+  walks.set(projectRoot, { at: Date.now(), stamp: mtimes(dirs(files)), files });
   return files;
 }
 

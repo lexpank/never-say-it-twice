@@ -205,3 +205,15 @@ test("N4: an object key that would be redacted is dropped with its value", () =>
   const out = scrubDeep({ ok: "fine", [key]: "v", nested: { [key]: 1, keep: 2 } }, { envValues: [] });
   assert.deepEqual(out, { ok: "fine", nested: { keep: 2 } });
 });
+
+test("N8/P2: the walk skips venv, env, .next, coverage, __pycache__, .cache; a .env written later at the root is seen", () => {
+  const root = tmpDir("nsit-walk-");
+  for (const d of ["venv", "env", ".next", "coverage", "__pycache__", ".cache", "app"]) {
+    mkdirSync(join(root, d));
+    writeFileSync(join(root, d, ".env"), "A=1\n");
+  }
+  assert.deepEqual(walkEnv(root), [join(root, "app/.env")]);
+  assert.deepEqual(readEnvValues(root, {}), []);
+  writeFileSync(join(root, ".env"), "B=Wq7k2\n");
+  assert.deepEqual(readEnvValues(root, {}), ["Wq7k2"]);
+});

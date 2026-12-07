@@ -127,7 +127,7 @@ function render(rules) {
 
 // src/secrets/scrub.ts
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 var MARK = "[secret removed]";
 var SHAPES = [
   { kind: "private key", re: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g },
@@ -227,7 +227,7 @@ function usefulValue(v) {
 }
 var ENV_FILE = /^(?:\.env(?:\..+)?|\.envrc)$/;
 var SAMPLE_ENV = /\.(?:example|sample|template|dist)$/;
-var SKIP_DIRS = /* @__PURE__ */ new Set([".git", "node_modules", "vendor", "dist", "build", ".venv", "target"]);
+var SKIP_DIRS = /* @__PURE__ */ new Set([".git", "node_modules", "vendor", "dist", "build", ".venv", "target", "venv", "env", ".next", "coverage", "__pycache__", ".cache"]);
 var MAX_DEPTH = 6;
 var MAX_DIRS = 3e3;
 function walkEnv(projectRoot2) {
@@ -254,16 +254,20 @@ function walkEnv(projectRoot2) {
   }
   return out;
 }
-var keepWalk = false;
 var walks = /* @__PURE__ */ new Map();
-function keepEnvWalk() {
-  keepWalk = true;
-}
+var mtimes = (paths) => paths.map((p) => {
+  try {
+    return statSync(p).mtimeMs;
+  } catch {
+    return 0;
+  }
+}).join(",");
 function envFiles(projectRoot2) {
   const hit = walks.get(projectRoot2);
-  if (keepWalk && hit && Date.now() - hit.at < 3e4) return hit.files;
+  const dirs = (files2) => [projectRoot2, ...new Set(files2.map(dirname))];
+  if (hit && Date.now() - hit.at < 3e4 && hit.stamp === mtimes(dirs(hit.files))) return hit.files;
   const files = walkEnv(projectRoot2);
-  if (keepWalk) walks.set(projectRoot2, { at: Date.now(), files });
+  walks.set(projectRoot2, { at: Date.now(), stamp: mtimes(dirs(files)), files });
   return files;
 }
 function parseDotenv(body) {
@@ -605,7 +609,7 @@ function persist(root, type, file3, value) {
 
 // src/store/paths.ts
 import { existsSync as existsSync2, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join as join2, relative, resolve, sep } from "node:path";
+import { basename, dirname as dirname2, isAbsolute, join as join2, relative, resolve, sep } from "node:path";
 function projectRoot(cwd) {
   const fromEnv = process.env.CLAUDE_PROJECT_DIR;
   if (fromEnv) return resolve(fromEnv);
@@ -613,7 +617,7 @@ function projectRoot(cwd) {
   let dir = start;
   for (; ; ) {
     if (existsSync2(join2(dir, ".git"))) return dir;
-    const up = dirname(dir);
+    const up = dirname2(dir);
     if (up === dir) return start;
     dir = up;
   }
@@ -642,7 +646,7 @@ function relInside(root, file3) {
   } catch {
   }
   try {
-    files.push(join2(realpathSync(dirname(abs)), basename(abs)));
+    files.push(join2(realpathSync(dirname2(abs)), basename(abs)));
   } catch {
   }
   for (const f of files) {
@@ -998,7 +1002,7 @@ import { join as join9 } from "node:path";
 // src/curate/claudemd.ts
 import { existsSync as existsSync6, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync7, statSync as statSync5 } from "node:fs";
 import { createHash as createHash2 } from "node:crypto";
-import { dirname as dirname2, join as join5 } from "node:path";
+import { dirname as dirname3, join as join5 } from "node:path";
 
 // .claude-plugin/plugin.json
 var plugin_default = {
@@ -1118,7 +1122,7 @@ function updateCache(root, fn) {
   const file3 = cacheFile(root);
   if (!process.env.CLAUDE_PLUGIN_DATA && !existsSync6(memoryPaths(root).dir)) return;
   try {
-    mkdirSync4(dirname2(file3), { recursive: true });
+    mkdirSync4(dirname3(file3), { recursive: true });
     withLock(
       `${file3}.lock`,
       () => {
@@ -1162,7 +1166,7 @@ function scan(root) {
 // src/curate/report.ts
 import { createHash as createHash3 } from "node:crypto";
 import { existsSync as existsSync8, readFileSync as readFileSync10, statSync as statSync6 } from "node:fs";
-import { dirname as dirname3, join as join8 } from "node:path";
+import { dirname as dirname4, join as join8 } from "node:path";
 
 // src/recall/topics.ts
 var STOP = new Set(
@@ -1872,7 +1876,7 @@ function analyze(root) {
       if (!p.includes("/") && !wasTracked(p)) continue;
       const firm = /\.\w{1,5}$/.test(p) || p.endsWith("/");
       const rel = fixedPrefix(p);
-      const near = join8(dirname3(l.file), rel).replace(/^\.\//, "");
+      const near = join8(dirname4(l.file), rel).replace(/^\.\//, "");
       if (firm && anchorMissing(root, rel) && anchorMissing(root, near)) {
         if (NEG_LINE.test(l.text)) continue;
         ren ??= hasGit(g) ? renames(g) : [];
@@ -4220,7 +4224,6 @@ function dispatch(req, root, tools = TOOLS) {
   }
 }
 function serve() {
-  keepEnvWalk();
   const root = projectRoot();
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   rl.on("line", (line) => {
