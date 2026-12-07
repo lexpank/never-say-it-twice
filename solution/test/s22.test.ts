@@ -289,3 +289,29 @@ test("S22.1 H2 one success answers one failure (or deny): two failures and one s
   t.cmd("pnpm install");
   assert.equal(alt(t.root, "r_p").length, 1);
 });
+
+test("S22.1 L3 a deny that is the last call of the turn, or that has no task key, is still counted as denied", () => {
+  const s = session();
+  add(s.root, block("r_p"), rule({ id: "r_w", text: "Never set FOO", scope: {}, enforce: { mode: "block", match: { commands: ["^FOO=1$"] } } }));
+  s.turn();
+  s.cmd("npm install"); // denied, nothing follows
+  assert.equal(s.cmd("FOO=1").pre.json.hookSpecificOutput.permissionDecision, "deny"); // denied, no task key
+  assert.equal(readStats(s.root).r_p?.denied, undefined, "not yet: no call and no prompt came");
+  s.turn("next");
+  assert.equal(readStats(s.root).r_p!.denied, 1);
+  assert.equal(readStats(s.root).r_w!.denied, 1);
+  s.turn("again");
+  assert.equal(readStats(s.root).r_p!.denied, 1, "counted once");
+});
+
+test("S22.1 L4 a call issued in parallel with the deny (before it) is not its alternative", () => {
+  const s = session();
+  add(s.root, block("r_p"));
+  s.turn();
+  s.pre("Bash", { command: "pnpm install" }, { tool_use_id: "toolu_par" }); // issued first, finishes after the deny
+  s.cmd("npm install");
+  s.post("Bash", { command: "pnpm install" }, { tool_use_id: "toolu_par" });
+  assert.equal(alt(s.root, "r_p").length, 0);
+  s.cmd("pnpm install"); // issued after the deny
+  assert.equal(alt(s.root, "r_p").length, 1);
+});

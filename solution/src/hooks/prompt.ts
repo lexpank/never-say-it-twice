@@ -13,7 +13,7 @@ import { mdRules } from "../enforce/mdrules.ts";
 import { matchOf } from "../enforce/match.ts";
 import { safeRegex, testCapped } from "../enforce/saferegex.ts";
 import { countBreaks } from "../enforce/violations.ts";
-import { recordEvidence } from "../enforce/saves.ts";
+import { foldDenied, recordEvidence } from "../enforce/saves.ts";
 
 const CORRECTION = /^\s*(no,|stop using\b|don'?t use\b|i (told|said|asked) you|i said|we don'?t|why did you|you (used|ran)|not \w+[,!]? (use|run))|\b(i told you|we said)\b/i;
 
@@ -103,6 +103,7 @@ export const userPromptSubmit: Handler = (payload, root) => {
   const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
   const tier = detect(prompt);
   const sid = payload.session_id ?? "unknown";
+  foldDenied(root, sid);
   // A new turn starts: record its signal (or clear the last one). Skip the write when there is nothing to change.
   const snap = readSession(root, sid);
   const last = snap.turn;

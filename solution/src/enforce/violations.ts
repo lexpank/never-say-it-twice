@@ -102,6 +102,7 @@ export const withoutPass = (s: SessionState, blocked: Rule[], fp: string, t = Da
 
 const noteDenied = (root: string, a: Action, fp: string, miss: Rule[], t: number, x: SessionState, agent: string) => {
   const key = taskKey(a);
+  x.owed = [...(x.owed ?? []), ...miss.map((r) => r.id)].slice(-20); // counted whatever the call was and whatever follows
   if (key) x.alts = [...(x.alts ?? []), ...miss.map((r) => ({ id: `d_${createHash("sha1").update(`${r.id}${t}${x.calls[agent]}`).digest("hex").slice(0, 10)}`, rule: r.id, kind: "deny" as const, agent, call: x.calls[agent] ?? 0, key }))].slice(-20);
   for (const r of miss) x.denials[r.id] = { fp, label: scrubClip((a.command ?? a.path ?? "").trim().replace(/\s+/g, " "), LABEL_MAX * 3, root), at: t };
   x.turn.denied = [...new Set([...(x.turn.denied ?? []), ...miss.map((r) => r.id)])].slice(-10);
@@ -163,7 +164,7 @@ export function pendingOp(root: string, payload: HookPayload, rules: Rule[], a: 
   const agent = agentKey(payload.agent_id);
   return (s) => {
     const shown = hit.filter((r) => seenBefore(s, agent, r.id, md)).map((r) => r.id);
-    s.pending[id] = { shown, passed, showing, ran: hit.map((r) => r.id), ...(rec.length ? { rec: rec.filter((r) => seenBefore(s, agent, r.id, recMd)).map((r) => r.id) } : {}) } satisfies Pending;
+    s.pending[id] = { shown, passed, showing, call: s.calls[agent] ?? 0, ran: hit.map((r) => r.id), ...(rec.length ? { rec: rec.filter((r) => seenBefore(s, agent, r.id, recMd)).map((r) => r.id) } : {}) } satisfies Pending;
     for (const old of Object.keys(s.pending).slice(0, -50)) delete s.pending[old]; // calls that never finished (refused, interrupted)
   };
 }
@@ -251,16 +252,17 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
         s.turn.saved = [...done].slice(-20);
       }
       // denies are counted once (here: PreToolUse writes one session record); an alternative must follow within ALT_WINDOW calls of the same agent
-      const now = s.calls[agent] ?? 0;
-      for (const al of s.alts ?? []) if (!al.counted) (al.counted = true), evidence.push({ id: al.rule, kind: "denied" });
+      const now = p?.call; // this call's own PreToolUse index: a call issued in parallel with the deny is not an answer to it
+      for (const rid of s.owed ?? []) evidence.push({ id: rid, kind: "denied" });
+      delete s.owed;
       if (s.alts) {
-        const ok = (al: Alt) => al.agent === agent && now - al.call > 0 && now - al.call <= ALT_WINDOW && !!key && al.key === key && !ran.includes(al.rule);
+        const ok = (al: Alt) => al.agent === agent && now !== undefined && now - al.call > 0 && now - al.call <= ALT_WINDOW && !!key && al.key === key && !ran.includes(al.rule);
         const worked = !failed && !payload.is_interrupt && a && SAVE_TOOLS.has(a.tool);
         // one success answers one deny or failure per rule (the oldest): two failures need two successes
         const used = new Set<string>();
         const rules = new Set<string>();
         if (worked) for (const al of s.alts.filter(ok)) if (!rules.has(al.rule)) (rules.add(al.rule), used.add(al.id), evidence.push({ id: al.rule, kind: "alternative", of: al.id }));
-        s.alts = s.alts.filter((al) => al.agent !== agent || (now - al.call <= ALT_WINDOW && !used.has(al.id))); // answered or out of window
+        s.alts = s.alts.filter((al) => al.agent !== agent || ((s.calls[agent] ?? 0) - al.call <= ALT_WINDOW && !used.has(al.id))); // answered or out of window
         if (!s.alts.length) delete s.alts;
       }
       if (!p) return [];

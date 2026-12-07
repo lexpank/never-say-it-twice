@@ -1,11 +1,12 @@
 // Evidence that a rule steered Claude, kept apart by strength (S22): reminded, denied, a verified alternative, the user's confirmation.
 import type { Rule } from "../store/schema.ts";
 import { readStats, updateStats } from "../state/stats.ts";
+import { readSession, updateSession } from "../state/session.ts";
 import { readLife } from "../store/lifestate.ts";
 import { load, mutate, writeLife } from "../store/store.ts";
 import { audit } from "../util/log.ts";
 import { hits, matchOf, type Action } from "./match.ts";
-import { recommended } from "./mdrules.ts";
+import { mdRules, recommended } from "./mdrules.ts";
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -84,4 +85,18 @@ export function decayProbation(root: string, now = Date.now()): number {
   });
   for (const id of old) audit(root, { event: "probation-retired", rule: id });
   return old.length;
+}
+
+/** Denies not yet counted (no later tool call came): count them now. Never throws. */
+export function foldDenied(root: string, sid: string): void {
+  try {
+    if (!readSession(root, sid).owed?.length) return;
+    let owed: string[] = [];
+    updateSession(root, sid, (s) => ((owed = s.owed ?? []), delete s.owed));
+    const store = load(root);
+    const rules = [...store.rules, ...mdRules(root, store.rules)];
+    recordEvidence(root, sid, owed.flatMap((id) => rules.filter((r) => r.id === id).map((rule) => ({ rule, kind: "denied" as const }))), "denied");
+  } catch {
+    /* a nicety */
+  }
 }

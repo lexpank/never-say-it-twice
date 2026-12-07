@@ -15,7 +15,7 @@ export type Turn = { signal: Signal; captured: boolean; broken: string[]; /** id
 /** What PreToolUse knew about one tool call, for its PostToolUse (keyed by tool_use_id): rules it matched that this context had seen, passes it used, rules it showed. */
 /** ran: ids of the live rules it hit, so PostToolUse need not derive them again. */
 /** rec: ids of seen rules whose recommended program this call used (a save if it works). */
-export type Pending = { shown: string[]; passed: string[]; showing: string[]; ran?: string[]; rec?: string[] };
+export type Pending = { shown: string[]; passed: string[]; showing: string[]; ran?: string[]; rec?: string[]; /** the agent's tool-call count at this call's PreToolUse: an alternative must come after the deny, by this index, not by when it finished */ call?: number };
 /** "talk": the briefing and prompt-time recall. "action": PreToolUse, just before a tool touches something. */
 export type Channel = "talk" | "action";
 /** since: the call of the first showing in this epoch, so a showing in the same call as an action is told apart from an earlier one. */
@@ -36,7 +36,7 @@ export type FailedCommand = {
   resolved?: boolean;
 };
 /** A deny, or a failed lesson command, waiting for the alternative that would count as evidence (ids are never stored in stats beyond `of`). */
-export type Alt = { id: string; rule: string; kind: "deny" | "failure"; agent: string; /** the agent's tool-call count at the deny */ call: number; /** see taskKey */ key: string; /** already added to the rule's denied count */ counted?: true };
+export type Alt = { id: string; rule: string; kind: "deny" | "failure"; agent: string; /** the agent's tool-call count at the deny */ call: number; /** see taskKey */ key: string; };
 /** The alternative must come within this many tool calls of the deny or failure. */
 export const ALT_WINDOW = 5;
 export type SessionState = {
@@ -75,6 +75,8 @@ export type SessionState = {
   offered?: string[];
   /** Denies and lesson failures awaiting a verified alternative (the last 20) */
   alts?: Alt[];
+  /** Rules that denied a call and are not yet counted as denied (folded at the next PostToolUse, prompt or stop) */
+  owed?: string[];
   turn: Turn;
 };
 

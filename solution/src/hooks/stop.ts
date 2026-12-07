@@ -5,10 +5,12 @@
 import { context, type Handler } from "./io.ts";
 import { readSession, updateSession } from "../state/session.ts";
 import { tool } from "./names.ts";
+import { foldDenied } from "../enforce/saves.ts";
 
 export const stop: Handler = (payload, root) => {
   if (payload.stop_hook_active) return;
   const sid = payload.session_id ?? "unknown";
+  foldDenied(root, sid);
   const turn = readSession(root, sid).turn;
   if (turn.signal !== "weak" || turn.captured) return;
   try {

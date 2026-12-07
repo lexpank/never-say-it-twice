@@ -2770,6 +2770,17 @@ function decayProbation(root, now = Date.now()) {
   for (const id of old) audit(root, { event: "probation-retired", rule: id });
   return old.length;
 }
+function foldDenied(root, sid) {
+  try {
+    if (!readSession(root, sid).owed?.length) return;
+    let owed = [];
+    updateSession(root, sid, (s) => (owed = s.owed ?? [], delete s.owed));
+    const store = load(root);
+    const rules = [...store.rules, ...mdRules(root, store.rules)];
+    recordEvidence(root, sid, owed.flatMap((id) => rules.filter((r) => r.id === id).map((rule) => ({ rule, kind: "denied" }))), "denied");
+  } catch {
+  }
+}
 
 // src/lifecycle/sweep.ts
 import { existsSync as existsSync11, readdirSync as readdirSync4, statSync as statSync9 } from "node:fs";
@@ -3546,6 +3557,7 @@ var blockedBy = (rules, a) => rules.filter((r) => r.enforce?.mode === "block" &&
 var withoutPass = (s, blocked, fp, t = Date.now()) => blocked.filter((r) => !(s.grants[r.id]?.fp === fp && s.grants[r.id].expires > t));
 var noteDenied = (root, a, fp, miss, t, x, agent) => {
   const key = taskKey(a);
+  x.owed = [...x.owed ?? [], ...miss.map((r) => r.id)].slice(-20);
   if (key) x.alts = [...x.alts ?? [], ...miss.map((r) => ({ id: `d_${createHash7("sha1").update(`${r.id}${t}${x.calls[agent]}`).digest("hex").slice(0, 10)}`, rule: r.id, kind: "deny", agent, call: x.calls[agent] ?? 0, key }))].slice(-20);
   for (const r of miss) x.denials[r.id] = { fp, label: scrubClip((a.command ?? a.path ?? "").trim().replace(/\s+/g, " "), LABEL_MAX * 3, root), at: t };
   x.turn.denied = [.../* @__PURE__ */ new Set([...x.turn.denied ?? [], ...miss.map((r) => r.id)])].slice(-10);
@@ -3590,7 +3602,7 @@ function pendingOp(root, payload, rules, a, passed, showing) {
   const agent = agentKey(payload.agent_id);
   return (s) => {
     const shown = hit.filter((r) => seenBefore(s, agent, r.id, md)).map((r) => r.id);
-    s.pending[id] = { shown, passed, showing, ran: hit.map((r) => r.id), ...rec.length ? { rec: rec.filter((r) => seenBefore(s, agent, r.id, recMd)).map((r) => r.id) } : {} };
+    s.pending[id] = { shown, passed, showing, call: s.calls[agent] ?? 0, ran: hit.map((r) => r.id), ...rec.length ? { rec: rec.filter((r) => seenBefore(s, agent, r.id, recMd)).map((r) => r.id) } : {} };
     for (const old of Object.keys(s.pending).slice(0, -50)) delete s.pending[old];
   };
 }
@@ -3664,17 +3676,18 @@ function recordViolations(root, payload, failed2 = false) {
         s.turn.denied = [];
         s.turn.saved = [...done].slice(-20);
       }
-      const now = s.calls[agent] ?? 0;
-      for (const al of s.alts ?? []) if (!al.counted) al.counted = true, evidence.push({ id: al.rule, kind: "denied" });
+      const now = p?.call;
+      for (const rid of s.owed ?? []) evidence.push({ id: rid, kind: "denied" });
+      delete s.owed;
       if (s.alts) {
-        const ok2 = (al) => al.agent === agent && now - al.call > 0 && now - al.call <= ALT_WINDOW && !!key && al.key === key && !ran.includes(al.rule);
+        const ok2 = (al) => al.agent === agent && now !== void 0 && now - al.call > 0 && now - al.call <= ALT_WINDOW && !!key && al.key === key && !ran.includes(al.rule);
         const worked = !failed2 && !payload.is_interrupt && a && SAVE_TOOLS.has(a.tool);
         const used = /* @__PURE__ */ new Set();
         const rules = /* @__PURE__ */ new Set();
         if (worked) {
           for (const al of s.alts.filter(ok2)) if (!rules.has(al.rule)) rules.add(al.rule), used.add(al.id), evidence.push({ id: al.rule, kind: "alternative", of: al.id });
         }
-        s.alts = s.alts.filter((al) => al.agent !== agent || now - al.call <= ALT_WINDOW && !used.has(al.id));
+        s.alts = s.alts.filter((al) => al.agent !== agent || (s.calls[agent] ?? 0) - al.call <= ALT_WINDOW && !used.has(al.id));
         if (!s.alts.length) delete s.alts;
       }
       if (!p) return [];
@@ -3776,6 +3789,7 @@ var userPromptSubmit = (payload, root) => {
   const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
   const tier2 = detect(prompt);
   const sid = payload.session_id ?? "unknown";
+  foldDenied(root, sid);
   const snap = readSession(root, sid);
   const last = snap.turn;
   const store = load(root);
@@ -4259,6 +4273,7 @@ var postToolUseFailure = (payload, root) => payload.tool_name === "Bash" ? merge
 var stop = (payload, root) => {
   if (payload.stop_hook_active) return;
   const sid = payload.session_id ?? "unknown";
+  foldDenied(root, sid);
   const turn = readSession(root, sid).turn;
   if (turn.signal !== "weak" || turn.captured) return;
   try {
