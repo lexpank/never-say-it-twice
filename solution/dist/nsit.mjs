@@ -2497,14 +2497,21 @@ function sweep(root, opts = {}) {
   const at2 = c.now.toISOString();
   const changes = [...retired];
   const expired = /* @__PURE__ */ new Map();
+  const pending = [];
+  const spec = (r) => ({ expires: JSON.stringify(r.expires), anchors: JSON.stringify(r.anchors) });
+  const evaluated = new Map(rules.map((r) => [r.id, spec(r)]));
   for (const r of rules) {
     const v = evaluate(r, c);
-    if (!v) continue;
-    const why = clean3(v.why);
+    if (v) pending.push({ r, v, why: clean3(v.why) });
+  }
+  opts.beforeCommit?.();
+  const fresh = new Map(readStore(memoryPaths(root)).rules.map((r) => [r.id, r]));
+  for (const { r, v, why } of pending) {
     if (v.status === "expired") {
-      expired.set(r.id, why);
+      expired.set(r.id, { why, spec: evaluated.get(r.id).expires });
       continue;
     }
+    if (JSON.stringify(fresh.get(r.id)?.anchors) !== evaluated.get(r.id).anchors) continue;
     if (v.status === "stale") life.stale[r.id] = { why, at: at2 };
     else delete life.stale[r.id];
     changes.push({ id: r.id, text: r.text, from: r.status, to: v.status, why });
@@ -2513,10 +2520,10 @@ function sweep(root, opts = {}) {
     const done = mutate(root, (all) => {
       const done2 = [];
       for (const r of all) {
-        const why = expired.get(r.id);
-        if (why === void 0 || r.status !== "active") continue;
+        const x = expired.get(r.id);
+        if (!x || r.status !== "active" || JSON.stringify(r.expires) !== x.spec) continue;
         r.status = "expired";
-        r.ended = { at: at2, why };
+        r.ended = { at: at2, why: x.why };
         done2.push(r.id);
       }
       return { rules: all, value: done2 };
@@ -2524,7 +2531,7 @@ function sweep(root, opts = {}) {
     for (const id of done) {
       const r = rules.find((x) => x.id === id);
       delete life.stale[id];
-      changes.push({ id, text: r.text, from: r.status, to: "expired", why: expired.get(id) });
+      changes.push({ id, text: r.text, from: r.status, to: "expired", why: expired.get(id).why });
     }
   }
   if (!opts.only) life.squash = c.squash;

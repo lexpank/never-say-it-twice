@@ -190,6 +190,8 @@ export type SweepOpts = {
   /** Moves seen in the command (`mv a b`), as rename hints. */
   moves?: [string, string][];
   budgetMs?: number;
+  /** Test only: runs between evaluating and committing, to race an edit against the sweep. */
+  beforeCommit?: () => void;
 };
 
 /** The forbidden form a constraint states, for the rules that only blocked through their path scope: stored explicitly, or (none found) a reminder. */
@@ -255,15 +257,23 @@ export function sweep(root: string, opts: SweepOpts = {}): { changes: Change[]; 
   const clean = (t: string) => scrub(t, contextFor(root)).text;
   const at = c.now.toISOString();
   const changes: Change[] = [...retired];
-  const expired = new Map<string, string>();
+  const expired = new Map<string, { why: string; spec: string }>();
+  const pending: { r: Rule; v: Verdict; why: string }[] = [];
+  const spec = (r: Rule) => ({ expires: JSON.stringify(r.expires), anchors: JSON.stringify(r.anchors) });
+  const evaluated = new Map(rules.map((r) => [r.id, spec(r)]));
   for (const r of rules) {
     const v = evaluate(r, c);
-    if (!v) continue;
-    const why = clean(v.why);
+    if (v) pending.push({ r, v, why: clean(v.why) });
+  }
+  opts.beforeCommit?.();
+  // A rule edited since it was evaluated gets no verdict on the old condition: the next sweep looks at the new one.
+  const fresh = new Map(readStore(memoryPaths(root)).rules.map((r) => [r.id, r]));
+  for (const { r, v, why } of pending) {
     if (v.status === "expired") {
-      expired.set(r.id, why);
+      expired.set(r.id, { why, spec: evaluated.get(r.id)!.expires });
       continue;
     }
+    if (JSON.stringify(fresh.get(r.id)?.anchors) !== evaluated.get(r.id)!.anchors) continue;
     if (v.status === "stale") life.stale[r.id] = { why, at };
     else delete life.stale[r.id];
     changes.push({ id: r.id, text: r.text, from: r.status, to: v.status, why });
@@ -273,10 +283,10 @@ export function sweep(root: string, opts: SweepOpts = {}): { changes: Change[]; 
     const done = mutate(root, (all) => {
       const done: string[] = [];
       for (const r of all) {
-        const why = expired.get(r.id);
-        if (why === undefined || r.status !== "active") continue;
+        const x = expired.get(r.id);
+        if (!x || r.status !== "active" || JSON.stringify(r.expires) !== x.spec) continue;
         r.status = "expired";
-        r.ended = { at, why };
+        r.ended = { at, why: x.why };
         done.push(r.id);
       }
       return { rules: all, value: done };
@@ -284,7 +294,7 @@ export function sweep(root: string, opts: SweepOpts = {}): { changes: Change[]; 
     for (const id of done) {
       const r = rules.find((x) => x.id === id)!;
       delete life.stale[id];
-      changes.push({ id, text: r.text, from: r.status, to: "expired", why: expired.get(id)! });
+      changes.push({ id, text: r.text, from: r.status, to: "expired", why: expired.get(id)!.why });
     }
   }
   if (!opts.only) life.squash = c.squash; // only what was used now: old tips drop out

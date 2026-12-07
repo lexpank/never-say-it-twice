@@ -57,3 +57,26 @@ test("E2: an incomplete listing (depth bound, unreadable folder, git timeout) ke
   sweep(g, { budgetMs: 1 });
   assert.equal(get(g, "r_g").status, "active", "git out of budget");
 });
+
+test("E3: an edit between evaluation and commit wins: no expiry on the old condition, no stale verdict on old anchors", () => {
+  const d = tempRepo();
+  write(d, "old.txt");
+  put(d, gone("r_e", "old.txt"), rule({ id: "r_s", anchors: ["src/gone"] }));
+  rmSync(join(d, "old.txt"));
+  const future = new Date(Date.now() + 864e5 * 30).toISOString();
+  const { changes } = sweep(d, {
+    beforeCommit: () =>
+      mutate(d, (rs) => {
+        for (const r of rs) {
+          if (r.id === "r_e") r.expires = { type: "date", at: future };
+          else r.anchors = ["src/a"];
+        }
+        return { rules: rs, value: null };
+      }),
+  });
+  assert.deepEqual(changes, []);
+  assert.deepEqual(get(d, "r_e").expires, { type: "date", at: future });
+  assert.equal(get(d, "r_e").status, "active");
+  assert.equal(get(d, "r_s").status, "active", "no stale overlay from the old anchors");
+  assert.equal(sweep(d).changes.length, 0);
+});
