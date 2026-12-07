@@ -1903,7 +1903,8 @@ import { existsSync as existsSync12 } from "node:fs";
 // src/enforce/proof.ts
 import { spawnSync } from "node:child_process";
 import { createHash as createHash3 } from "node:crypto";
-import { existsSync as existsSync8, readFileSync as readFileSync10, statSync as statSync7 } from "node:fs";
+import { existsSync as existsSync8, mkdtempSync, readFileSync as readFileSync10, rmSync, statSync as statSync7 } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname as dirname4, join as join9, resolve as resolve2 } from "node:path";
 
 // src/state/stats.ts
@@ -2065,7 +2066,13 @@ function runner(root, deadline2) {
   return (cmd2, args, o = {}) => {
     const left = deadline2 - Date.now();
     if (left < 50) throw new OutOfTime();
-    return spawnSync(cmd2, args, { cwd: root, input: o.input, env: { ...process.env, ...o.env }, timeout: Math.min(STEP_MS, left), encoding: "utf8", shell: false });
+    const opts = { cwd: root, input: o.input, env: { ...process.env, ...o.env }, timeout: Math.min(STEP_MS, left), encoding: "utf8", shell: false, detached: true };
+    const out = spawnSync(cmd2, args, opts);
+    if (out.pid) try {
+      process.kill(-out.pid, "SIGKILL");
+    } catch {
+    }
+    return out;
   };
 }
 var mtime = (root, f) => {
@@ -2086,24 +2093,33 @@ function expectedText(r, all) {
 function prePush(root, r, file3, want, run) {
   const dir = dirname4(file3);
   const path = run("git", ["config", "--get", "core.hooksPath"]).stdout?.trim();
-  if (!(path && resolve2(root, path) === resolve2(root, dir) || dir === ".git/hooks")) return no(`not installed: run git config core.hooksPath ${dir}`);
+  if (!(path ? resolve2(root, path) === resolve2(root, dir) : dir === ".git/hooks")) return no(`not installed: run git config core.hooksPath ${dir}`);
   if (!(statSync7(join9(root, file3)).mode & 73)) return no(`not installed: run chmod +x ${file3}`);
   if (readFileSync10(join9(root, file3), "utf8") !== want) return no("the file differs from what propose_check generates for these rules: not run");
   const k = pushKinds(r);
   if (!k.main && !k.forceAny && !k.forceMain) return no("no test known for this rule");
   let head = FAKE;
   let orphan = FAKE;
-  if (!k.main) {
-    head = run("git", ["rev-parse", "HEAD"]).stdout?.trim() ?? "";
-    orphan = run("git", ["commit-tree", "HEAD^{tree}", "-m", "nsit check"], { env: { GIT_AUTHOR_NAME: "nsit", GIT_AUTHOR_EMAIL: "nsit@localhost", GIT_COMMITTER_NAME: "nsit", GIT_COMMITTER_EMAIL: "nsit@localhost" } }).stdout?.trim() ?? "";
-    if (!/^[0-9a-f]{40}$/.test(head) || !/^[0-9a-f]{40}$/.test(orphan)) return no("not tested: no commit to test a force push with");
-  }
-  const cases = k.main ? [{ ref: "refs/heads/main", local: FAKE, remote: ZERO, block: true }, { ref: "refs/heads/feature-x", local: FAKE, remote: ZERO, block: false }] : [{ ref: k.forceAny ? "refs/heads/feature-x" : "refs/heads/main", local: orphan, remote: head, block: true }, { ref: "refs/heads/feature-x", local: k.forceAny ? head : orphan, remote: head, block: false }];
-  for (const c of cases) {
-    const out = run(join9(root, file3), ["origin", "none"], { input: `refs/heads/work ${c.local} ${c.ref} ${c.remote}
-` });
-    if (out.status === null || out.error) return no("not tested: the hook did not finish");
-    if (out.status !== 0 !== c.block) return no(`failed its test: it ${c.block ? "let a forbidden push" : "stopped an allowed push"} (${c.ref})`);
+  let env = {};
+  let scratch;
+  try {
+    if (!k.main) {
+      head = run("git", ["rev-parse", "HEAD"]).stdout?.trim() ?? "";
+      const objects = resolve2(root, run("git", ["rev-parse", "--git-path", "objects"]).stdout?.trim() || ".git/objects");
+      scratch = mkdtempSync(join9(tmpdir(), "nsit-objects-"));
+      env = { GIT_OBJECT_DIRECTORY: scratch, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects };
+      orphan = run("git", ["-c", "commit.gpgsign=false", "commit-tree", "HEAD^{tree}", "-m", "nsit check"], { env: { ...env, GIT_AUTHOR_NAME: "nsit", GIT_AUTHOR_EMAIL: "nsit@localhost", GIT_COMMITTER_NAME: "nsit", GIT_COMMITTER_EMAIL: "nsit@localhost" } }).stdout?.trim() ?? "";
+      if (!/^[0-9a-f]{40}$/.test(head) || !/^[0-9a-f]{40}$/.test(orphan)) return no("not tested: no commit to test a force push with");
+    }
+    const cases = k.main ? [{ ref: "refs/heads/main", local: FAKE, remote: ZERO, block: true }, { ref: "refs/heads/feature-x", local: FAKE, remote: ZERO, block: false }] : [{ ref: k.forceAny ? "refs/heads/feature-x" : "refs/heads/main", local: orphan, remote: head, block: true }, { ref: "refs/heads/feature-x", local: k.forceAny ? head : orphan, remote: head, block: false }];
+    for (const c of cases) {
+      const out = run(join9(root, file3), ["origin", "none"], { input: `refs/heads/work ${c.local} ${c.ref} ${c.remote}
+`, env });
+      if (out.status === null || out.error) return no("not tested: the hook did not finish");
+      if (out.status !== 0 !== c.block) return no(`failed its test: it ${c.block ? "let a forbidden push" : "stopped an allowed push"} (${c.ref})`);
+    }
+  } finally {
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
   }
   return { proven: true };
 }

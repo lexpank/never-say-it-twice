@@ -4,7 +4,8 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { load } from "../store/store.ts";
 import { mdRules } from "./mdrules.ts";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Rule } from "../store/schema.ts";
 import { readStats, updateStats, type CheckProof } from "../state/stats.ts";
@@ -22,11 +23,15 @@ type Verdict = { proven: boolean; reason?: string };
 const no = (reason: string): Verdict => ({ proven: false, reason });
 
 /** Time left for one more step: a step that would start after the deadline is not run (the verdict is then not cached). */
-function runner(root: string, deadline: number) {
+export function runner(root: string, deadline: number) {
   return (cmd: string, args: string[], o: { input?: string; env?: Record<string, string> } = {}) => {
     const left = deadline - Date.now();
     if (left < 50) throw new OutOfTime();
-    return spawnSync(cmd, args, { cwd: root, input: o.input, env: { ...process.env, ...o.env }, timeout: Math.min(STEP_MS, left), encoding: "utf8", shell: false });
+    // its own process group, killed whole afterwards: a timeout (or a hook that leaves a child behind) must not leave processes running
+    const opts = { cwd: root, input: o.input, env: { ...process.env, ...o.env }, timeout: Math.min(STEP_MS, left), encoding: "utf8" as const, shell: false, detached: true }; // node honours detached in spawnSync, its typings do not list it
+    const out = spawnSync(cmd, args, opts);
+    if (out.pid) try { process.kill(-out.pid, "SIGKILL"); } catch { /* the group is gone */ }
+    return out;
   };
 }
 type Run = ReturnType<typeof runner>;
@@ -47,26 +52,37 @@ function expectedText(r: Rule, all: Rule[]): string | undefined {
 function prePush(root: string, r: Rule, file: string, want: string, run: Run): Verdict {
   const dir = dirname(file);
   const path = run("git", ["config", "--get", "core.hooksPath"]).stdout?.trim();
-  if (!((path && resolve(root, path) === resolve(root, dir)) || dir === ".git/hooks")) return no(`not installed: run git config core.hooksPath ${dir}`);
+  // git's rule: core.hooksPath, when set, is the only hooks folder; .git/hooks counts only without it
+  if (!(path ? resolve(root, path) === resolve(root, dir) : dir === ".git/hooks")) return no(`not installed: run git config core.hooksPath ${dir}`);
   if (!(statSync(join(root, file)).mode & 0o111)) return no(`not installed: run chmod +x ${file}`);
   if (readFileSync(join(root, file), "utf8") !== want) return no("the file differs from what propose_check generates for these rules: not run");
   const k = pushKinds(r);
   if (!k.main && !k.forceAny && !k.forceMain) return no("no test known for this rule");
   let head = FAKE;
   let orphan = FAKE;
-  if (!k.main) {
-    // a force push needs real commits: HEAD is the remote, an unrelated commit of the same tree the local branch (not an ancestor of it)
-    head = run("git", ["rev-parse", "HEAD"]).stdout?.trim() ?? "";
-    orphan = run("git", ["commit-tree", "HEAD^{tree}", "-m", "nsit check"], { env: { GIT_AUTHOR_NAME: "nsit", GIT_AUTHOR_EMAIL: "nsit@localhost", GIT_COMMITTER_NAME: "nsit", GIT_COMMITTER_EMAIL: "nsit@localhost" } }).stdout?.trim() ?? "";
-    if (!/^[0-9a-f]{40}$/.test(head) || !/^[0-9a-f]{40}$/.test(orphan)) return no("not tested: no commit to test a force push with");
-  }
-  const cases = k.main
-    ? [{ ref: "refs/heads/main", local: FAKE, remote: ZERO, block: true }, { ref: "refs/heads/feature-x", local: FAKE, remote: ZERO, block: false }]
-    : [{ ref: k.forceAny ? "refs/heads/feature-x" : "refs/heads/main", local: orphan, remote: head, block: true }, { ref: "refs/heads/feature-x", local: k.forceAny ? head : orphan, remote: head, block: false }];
-  for (const c of cases) {
-    const out = run(join(root, file), ["origin", "none"], { input: `refs/heads/work ${c.local} ${c.ref} ${c.remote}\n` });
-    if (out.status === null || out.error) return no("not tested: the hook did not finish");
-    if ((out.status !== 0) !== c.block) return no(`failed its test: it ${c.block ? "let a forbidden push" : "stopped an allowed push"} (${c.ref})`);
+  let env: Record<string, string> = {};
+  let scratch: string | undefined;
+  try {
+    if (!k.main) {
+      // a force push needs real commits: HEAD is the remote, an unrelated commit of the same tree the local branch (not an ancestor of it).
+      // The new commit goes to a scratch object folder (the repo's own objects are only read), so nothing is written into the project.
+      head = run("git", ["rev-parse", "HEAD"]).stdout?.trim() ?? "";
+      const objects = resolve(root, run("git", ["rev-parse", "--git-path", "objects"]).stdout?.trim() || ".git/objects");
+      scratch = mkdtempSync(join(tmpdir(), "nsit-objects-"));
+      env = { GIT_OBJECT_DIRECTORY: scratch, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects };
+      orphan = run("git", ["-c", "commit.gpgsign=false", "commit-tree", "HEAD^{tree}", "-m", "nsit check"], { env: { ...env, GIT_AUTHOR_NAME: "nsit", GIT_AUTHOR_EMAIL: "nsit@localhost", GIT_COMMITTER_NAME: "nsit", GIT_COMMITTER_EMAIL: "nsit@localhost" } }).stdout?.trim() ?? "";
+      if (!/^[0-9a-f]{40}$/.test(head) || !/^[0-9a-f]{40}$/.test(orphan)) return no("not tested: no commit to test a force push with");
+    }
+    const cases = k.main
+      ? [{ ref: "refs/heads/main", local: FAKE, remote: ZERO, block: true }, { ref: "refs/heads/feature-x", local: FAKE, remote: ZERO, block: false }]
+      : [{ ref: k.forceAny ? "refs/heads/feature-x" : "refs/heads/main", local: orphan, remote: head, block: true }, { ref: "refs/heads/feature-x", local: k.forceAny ? head : orphan, remote: head, block: false }];
+    for (const c of cases) {
+      const out = run(join(root, file), ["origin", "none"], { input: `refs/heads/work ${c.local} ${c.ref} ${c.remote}\n`, env });
+      if (out.status === null || out.error) return no("not tested: the hook did not finish");
+      if ((out.status !== 0) !== c.block) return no(`failed its test: it ${c.block ? "let a forbidden push" : "stopped an allowed push"} (${c.ref})`);
+    }
+  } finally {
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
   }
   return { proven: true };
 }

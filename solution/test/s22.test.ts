@@ -131,6 +131,7 @@ test("S22 T3 old stats (a single saves count) are read without crashing and are 
 });
 
 // ---- backed_by counts only when proven ----
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readdirSync, readFileSync, utimesSync } from "node:fs";
 import { git, tempRepo } from "./helpers/repo.ts";
 import { runHook } from "./helpers/run.ts";
@@ -344,4 +345,39 @@ test("S22.1 M1 only a closed set of whole replies confirms the rule that was jus
   for (const p of ["yes, always do that", "Yes, keep that.", "yes, like that from now on", "yeah, do it every time!", "yes, always"]) assert.ok(confirmedRule(p, r), p);
   for (const p of ["yes, always use npm", "yes, from now on use yarn instead", "yes always ask me first", "yes", "yes, go ahead", "yes, always, but not for this one", "no, always do that", "yes, always do that?"]) assert.equal(confirmedRule(p, r), undefined, p);
   assert.equal(confirmedRule("yes, always do that", [...r, rule({ id: "r_b", text: "Never run yarn" })]), undefined, "two shown: the reply cannot say which");
+});
+
+test("S22.1 L1 testing a force-push hook writes nothing into the project's git objects", () => {
+  const root = tempRepo();
+  add(root, rule({ id: "r_push", text: "Don't force push", kind: "constraint", scope: {} }));
+  const file = applyCheck(root, "r_push");
+  chmodSync(join(root, file), 0o755);
+  git(root, "config", "core.hooksPath", ".githooks");
+  const objects = () => git(root, "count-objects", "-v") + execFileSync("find", [join(root, ".git/objects"), "-type", "f"], { encoding: "utf8" });
+  const before = objects();
+  call("update_rule", { id: "r_push", backed_by: file }, root);
+  assert.match(note(root), /✔ backed by/);
+  assert.equal(objects(), before);
+});
+
+test("S22.1 L2 a check that leaves a child behind does not outlive its step", async () => {
+  const { runner } = await import("../src/enforce/proof.ts");
+  const root = tempRepo();
+  const run = runner(root, Date.now() + 5000);
+  const out = run("sh", ["-c", "sleep 7.31 & sleep 7.32"]); // times out after 1 s
+  assert.equal(out.status, null);
+  assert.equal(spawnSync("pgrep", ["-f", "sleep 7.3[12]"]).status, 1, "a sleep is still running");
+});
+
+test("S22.1 L7 .git/hooks counts as installed only while core.hooksPath is unset", () => {
+  const root = pushRepo();
+  const [p] = jsonLines(call("propose_check", { rule_id: "r_push" }, root));
+  writeFileSync(join(root, ".git/hooks/pre-push"), p.content);
+  chmodSync(join(root, ".git/hooks/pre-push"), 0o755);
+  git(root, "config", "core.hooksPath", ".husky");
+  call("update_rule", { id: "r_push", backed_by: ".git/hooks/pre-push" }, root);
+  assert.match(note(root), /not installed: run git config core\.hooksPath \.git\/hooks/);
+  git(root, "config", "--unset", "core.hooksPath");
+  utimesSync(join(root, ".git/config"), new Date(), new Date(Date.now() + 5000));
+  assert.match(note(root), /✔ backed by \.git\/hooks\/pre-push/);
 });
