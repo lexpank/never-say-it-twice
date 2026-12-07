@@ -10,7 +10,7 @@
     "auto_approve_memory_tools": {
       "type": "boolean",
       "title": "Auto-approve memory tools",
-      "description": "Let Claude save, update and forget project rules without a permission prompt each time. The tools only touch .claude/memory/ in the project, and every write is checked for secrets.",
+      "description": "Let Claude save and look up project rules without a permission prompt each time. Forgetting a rule, changing a rule and allowing a blocked action once always ask you. The tools only touch .claude/memory/ in the project, and every write is checked for secrets.",
       "default": true
     },
     "share_failures": {

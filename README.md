@@ -16,14 +16,14 @@ A Claude Code plugin that gives a project a memory. It keeps what you agree in p
 ## Install
 
 ```
-/plugin marketplace add lexpank/never-say-it-twice-starter
+/plugin marketplace add lexpank/never-say-it-twice
 /plugin install never-say-it-twice@never-say-it-twice
 ```
 
 Or, in the brief's form:
 
 ```
-/plugin install never-say-it-twice --marketplace lexpank/never-say-it-twice-starter
+/plugin install never-say-it-twice --marketplace lexpank/never-say-it-twice
 ```
 
 The form is `plugin@marketplace`: both are named `never-say-it-twice` (`.claude-plugin/marketplace.json`, with `source: ./solution`).
@@ -35,6 +35,7 @@ claude --plugin-dir /path/to/solution
 ```
 
 Requirements:
+- Claude Code 2.1.139 or newer. From the official changelog: hook `args` (exec form) arrived in 2.1.139, `userConfig` in 2.1.83, `${CLAUDE_PLUGIN_DATA}` in 2.1.78, and `permissionDecision` (including `"ask"`) in 1.0.59; `PostToolUseFailure` already exists in 2.1.119 (its first release is not named in the changelog). Only 2.1.339 was actually tested; versions in between are untested.
 - Node 20 or newer. `solution/scripts/run.sh` looks, in order, at `$NSIT_NODE`, a cached earlier find, `node` on `PATH`, `~/.nvm`, volta, fnm, asdf, mise, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`. Hooks often run without your shell `PATH`, hence the search. With no node, hooks exit quietly and the MCP server says so on stderr.
 - git is optional; it is needed only for branch-merge expiry.
 - Nothing to build: `solution/dist/nsit.mjs` is committed.
@@ -67,7 +68,7 @@ MCP server `memory` (tools are namespaced `mcp__plugin_never-say-it-twice_memory
 
 Works in subagents (each subagent gets its own reminders; blocks apply everywhere; a pass from `allow_once` is session-wide but bound to the one action it was approved for) and after `/compact` or `/clear` (the briefing and reminders come back).
 
-Commands: `/remember <rule>`, `/forget <id or words>`, `/rules [score | filter]`, `/tidy`.
+Commands (installed plugin commands are namespaced as `/never-say-it-twice:<command>`; in Claude Code 2.1.339 the short form below also works while no other command has the same name): `/remember <rule>`, `/forget <id or words>`, `/rules [score | filter]`, `/tidy`.
 
 ## What it writes, and where
 
@@ -171,7 +172,7 @@ None. The plugin makes no network calls and has no runtime dependencies. git run
 
 | Option | Default | Effect |
 |---|---|---|
-| `auto_approve_memory_tools` | `true` | The plugin's own tools run without a permission prompt. They only touch `.claude/memory/`. Set `false` to be asked each time. |
+| `auto_approve_memory_tools` | `true` | Saving and looking up rules run without a permission prompt; forgetting, changing a rule and allowing a blocked action once always ask you. They only touch `.claude/memory/`. Set `false` to be asked each time. |
 | `share_failures` | `false` | Keep the failure log in the committable `.claude/memory/failures.json`. |
 
 Both are plugin options (`userConfig`). Precedence is environment variable, then `.claude/memory/config.json`, then the plugin option:
