@@ -913,6 +913,17 @@ var lineHash = (text3) => createHash("sha1").update(text3.split(/(`[^`]*`)/).map
 function sourceLine(root, r) {
   return r.source ? loadedLines(root).find((l) => l.hash === r.source.hash) : void 0;
 }
+var splitOutsideBraces = (s) => {
+  const out = [];
+  let depth = 0;
+  let cur = "";
+  for (const c of s) {
+    depth += c === "{" ? 1 : c === "}" ? -1 : 0;
+    if (c === "," && depth <= 0) out.push(cur), cur = "";
+    else cur += c;
+  }
+  return [...out, cur];
+};
 function frontPaths(root, file3) {
   if (!file3.startsWith(".claude/rules/")) return void 0;
   try {
@@ -921,9 +932,8 @@ function frontPaths(root, file3) {
     const at2 = lines.findIndex((l) => /^paths\s*:/.test(l));
     if (at2 < 0) return void 0;
     const inline = lines[at2].replace(/^paths\s*:/, "").trim();
-    const items = inline ? inline.replace(/^\[|\]$/g, "").split(",") : lines.slice(at2 + 1).filter((l, i, a) => a.slice(0, i + 1).every((x) => /^\s*-\s/.test(x))).map((l) => l.replace(/^\s*-\s*/, ""));
-    const out = items.map((x) => x.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
-    return out.length ? out : void 0;
+    const items = inline ? splitOutsideBraces(inline.replace(/^\[|\]$/g, "")) : lines.slice(at2 + 1).filter((l) => !/^\s*#/.test(l)).filter((l, i, a) => a.slice(0, i + 1).every((x) => /^\s*-\s/.test(x))).map((l) => l.replace(/^\s*-\s*/, ""));
+    return items.map((x) => x.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
   } catch {
     return void 0;
   }
@@ -1828,7 +1838,8 @@ function derive(root) {
       when = statSync6(join6(root, l.file)).mtime.toISOString();
     } catch {
     }
-    const only = frontPaths(root, l.file);
+    const front = frontPaths(root, l.file);
+    const only = front?.length ? front : void 0;
     rules.push({
       id: "md_" + lineHash(text3).slice(0, 8),
       // from the words only: a move keeps the id and its count

@@ -127,8 +127,21 @@ export function sourceLine(root: string, r: Rule): Line | undefined {
   return r.source ? loadedLines(root).find((l) => l.hash === r.source!.hash) : undefined;
 }
 
+/** Split on commas that are not inside {a,b}: "src/**\/*.{ts,tsx}, lib/**" is two globs. */
+const splitOutsideBraces = (s: string): string[] => {
+  const out: string[] = [];
+  let depth = 0;
+  let cur = "";
+  for (const c of s) {
+    depth += c === "{" ? 1 : c === "}" ? -1 : 0;
+    if (c === "," && depth <= 0) (out.push(cur), (cur = ""));
+    else cur += c;
+  }
+  return [...out, cur];
+};
+
 /**
- * The `paths:` globs in a .claude/rules/*.md front matter (a list, an inline list or a comma-separated line), or undefined without any.
+ * The `paths:` globs in a .claude/rules/*.md front matter (a list, an inline list or a comma-separated line), undefined without the key, [] for an empty list (the file then applies everywhere).
  * shortcut: a flat `paths:` key only (no nested YAML), upgrade if rules files need more.
  */
 export function frontPaths(root: string, file: string): string[] | undefined {
@@ -139,16 +152,15 @@ export function frontPaths(root: string, file: string): string[] | undefined {
     const at = lines.findIndex((l) => /^paths\s*:/.test(l));
     if (at < 0) return undefined;
     const inline = lines[at]!.replace(/^paths\s*:/, "").trim();
-    const items = inline ? inline.replace(/^\[|\]$/g, "").split(",") : lines.slice(at + 1).filter((l, i, a) => a.slice(0, i + 1).every((x) => /^\s*-\s/.test(x))).map((l) => l.replace(/^\s*-\s*/, ""));
-    const out = items.map((x) => x.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
-    return out.length ? out : undefined;
+    const items = inline ? splitOutsideBraces(inline.replace(/^\[|\]$/g, "")) : lines.slice(at + 1).filter((l) => !/^\s*#/.test(l)).filter((l, i, a) => a.slice(0, i + 1).every((x) => /^\s*-\s/.test(x))).map((l) => l.replace(/^\s*-\s*/, ""));
+    return items.map((x) => x.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
   } catch {
     return undefined;
   }
 }
 
 /** Lines whose rules apply: those Claude loads at the start, and those of a rules file scoped by `paths:` (scoped to those paths). */
-export const appliesHere = (root: string, file: string) => loadedAtStart(root, file) || !!frontPaths(root, file);
+export const appliesHere = (root: string, file: string) => loadedAtStart(root, file) || !!frontPaths(root, file); // [] is truthy: an empty `paths:` list applies everywhere
 
 /** The loaded instruction lines with their hashes: one scan, each file's `paths:` check once. */
 function loadedLines(root: string): (Line & { hash: string })[] {

@@ -76,7 +76,8 @@ function derive(root: string): Rule[] {
     } catch {
       /* the file went away: the rule dies with the next scan */
     }
-    const only = frontPaths(root, l.file); // a rules file with `paths:` holds only inside them: they become the rule's scope and gate its forbidden form
+    const front = frontPaths(root, l.file);
+    const only = front?.length ? front : undefined; // a rules file with `paths:` holds only inside them: they become the rule's scope and gate its forbidden form
     rules.push({
       id: "md_" + lineHash(text).slice(0, 8), // from the words only: a move keeps the id and its count
       text,

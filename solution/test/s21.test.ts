@@ -7,6 +7,7 @@ import { mutate } from "../src/store/store.ts";
 import { readSession, updateSession } from "../src/state/session.ts";
 import { select } from "../src/recall/select.ts";
 import { mdRules } from "../src/enforce/mdrules.ts";
+import { frontPaths } from "../src/curate/claudemd.ts";
 import { blockedBy } from "../src/enforce/violations.ts";
 import type { Action } from "../src/enforce/match.ts";
 import { rule } from "./helpers/project.ts";
@@ -121,4 +122,18 @@ test("S21 a blocking rule from a paths: rules file denies only inside its paths"
   assert.equal(denied({ tool: "Edit", path: "legacy.js", root }), 0);
   assert.equal(denied({ tool: "Bash", command: "npm install web/x", root }), 1);
   assert.equal(denied({ tool: "Bash", command: "npm install", root }), 0);
+});
+
+test("S21.1 L3 frontPaths: braces keep their commas, comment lines are skipped, an empty list means everywhere", () => {
+  const { root } = session();
+  mkdirSync(join(root, ".claude/rules"), { recursive: true });
+  const read = (name: string, front: string) => (writeFileSync(join(root, `.claude/rules/${name}.md`), `---\n${front}\n---\n- Never edit \`web/legacy.js\`\n`), frontPaths(root, `.claude/rules/${name}.md`));
+  assert.deepEqual(read("a", "paths: src/**/*.{ts,tsx}"), ["src/**/*.{ts,tsx}"]);
+  assert.deepEqual(read("b", 'paths: ["src/**/*.{ts,tsx}", "lib/**"]'), ["src/**/*.{ts,tsx}", "lib/**"]);
+  assert.deepEqual(read("c", "paths:\n  # web only\n  - web/**\n  - api/**"), ["web/**", "api/**"]);
+  assert.deepEqual(read("d", "paths: []"), []);
+  writeFileSync(join(root, ".claude/rules/d.md"), "---\npaths: []\n---\n- Do not use `npm publish`\n");
+  const d = mdRules(root, []).filter((r) => r.why?.includes("d.md"));
+  assert.equal(d.length, 1, "an empty list: the rule is read");
+  assert.equal(d[0]!.scope.paths, undefined, "and holds everywhere");
 });
