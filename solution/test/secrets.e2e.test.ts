@@ -14,11 +14,11 @@ const TOK = fakeSecrets().find((s) => s.kind === "github classic")!.value;
 test("no planted secret survives in .claude/, the plugin data folder, or any output", async () => {
   const p = tempProject();
   const data = tmpDir("nsit-data-");
-  const planted = { short: "Zq9x", digits: "48213", quoted: "q-uo7ed", exp: "ex9ort", colon: "co1on", ml1: "mlAAA7", ml2: "mlBBB8", envrc: "rc4val", proc: "pr0cEnv9" };
+  const planted = { short: "Zq9x", digits: "48213", quoted: "q-uo7ed", exp: "ex9ort", colon: "co1on", ml1: "mlAAA7", ml2: "mlBBB8", envrc: "rc4val", proc: "pr0cEnv9", blob: "bL0b-9xK2mQ7zWv" };
   mkdirSync(join(p, "a/b/c"), { recursive: true });
-  writeFileSync(join(p, ".env"), `DB_PASS=${planted.digits}\nQ="${planted.quoted}"\n`);
-  writeFileSync(join(p, "a/b/c/.env"), `SHORT=${planted.short}\nexport EXP=${planted.exp}\nCOLON: ${planted.colon}\nML="${planted.ml1}\n${planted.ml2}"\n`);
-  writeFileSync(join(p, ".envrc"), `export RC=${planted.envrc}\n`);
+  writeFileSync(join(p, ".env"), `DB_PASS=${planted.digits}\nRANDOM_BLOB=${planted.blob}\nQ_SECRET="${planted.quoted}"\n`);
+  writeFileSync(join(p, "a/b/c/.env"), `SHORT_PASS=${planted.short}\nexport EXP_TOKEN=${planted.exp}\nCOLON_KEY: ${planted.colon}\nML_SECRET="${planted.ml1}\n${planted.ml2}"\n`);
+  writeFileSync(join(p, ".envrc"), `export RC_AUTH=${planted.envrc}\n`);
   const values = [...Object.values(planted).filter((v) => v !== planted.proc), planted.proc, TOK];
   const env = { CLAUDE_PLUGIN_DATA: data, API_TOKEN: planted.proc };
   const out: string[] = [];
@@ -76,7 +76,7 @@ test("no planted secret survives in .claude/, the plugin data folder, or any out
 test("output teeth: a hand-edited valid rule holding a planted value is never printed", async () => {
   const p = tempProject();
   const v = "hE4ndEd7";
-  writeFileSync(join(p, ".env"), `STAGING_PIN=${v}\n`);
+  writeFileSync(join(p, ".env"), `STAGING_PASS=${v}\n`);
   mkdirSync(join(p, ".claude/memory"), { recursive: true });
   const rule = { id: "r_hand2222", text: `Never run npm publish from here, the login pin is ${v}`, why: `pin ${v}`, who: "user", when: "2026-01-01T00:00:00.000Z", kind: "constraint", scope: { commands: ["npm\\s+publish"] }, enforce: { mode: "block", match: { commands: ["npm\\s+publish"] } }, status: "active" };
   writeFileSync(join(p, ".claude/memory/rules.json"), JSON.stringify({ version: 1, rules: [rule] }));

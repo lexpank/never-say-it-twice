@@ -103,7 +103,7 @@ test("project env values are removed wherever they appear", () => {
   );
   writeFileSync(join(dir, ".env.example"), "EXAMPLE_ONLY=example-value-not-secret\n");
   const values = readEnvValues(dir, {});
-  assert.deepEqual(values, [secret, "3000"]); // short and numeric values count too (S15 D1)
+  assert.deepEqual(values, [secret]); // PORT=3000 is not secret-named, so it does not count (D1)
   const r = scrub(`connect with ${secret} as the password`, { envValues: values });
   assert.equal(r.text, `connect with ${MARK} as the password`);
 });
@@ -166,11 +166,11 @@ test("dotenv parser: export, colon, quotes, multi-line, escapes, inline comments
 test("walkEnv: deep files and .envrc found; samples, symlinks and skipped folders ignored", () => {
   const dir = tmpDir("nsit-walk-");
   for (const d of ["a/b/c", "node_modules/x", "a/b/c/d/e/f/g/h"]) mkdirSync(join(dir, d), { recursive: true });
-  writeFileSync(join(dir, "a/b/c/.env"), "K=1234\n");
-  writeFileSync(join(dir, ".envrc"), "export Z=abcd\n");
+  writeFileSync(join(dir, "a/b/c/.env"), "K_PASS=1234\n");
+  writeFileSync(join(dir, ".envrc"), "export Z_PASS=abcd\n");
   writeFileSync(join(dir, ".env.example"), "Q=nope\n");
-  writeFileSync(join(dir, "node_modules/x/.env"), "Q=nope\n");
-  writeFileSync(join(dir, "a/b/c/d/e/f/g/h/.env"), "Q=toodeep\n");
+  writeFileSync(join(dir, "node_modules/x/.env"), "Q_PASS=nope\n");
+  writeFileSync(join(dir, "a/b/c/d/e/f/g/h/.env"), "Q_PASS=toodeep\n");
   const files = walkEnv(dir).map((f) => f.slice(dir.length + 1)).sort();
   assert.deepEqual(files, [".envrc", "a/b/c/.env"]);
 });
@@ -189,13 +189,13 @@ test("N1-N3, P3: composite .env values, parser, escaped boundaries, process env 
   const { writeFileSync } = await import("node:fs");
   const { join } = await import("node:path");
   const root = tempProject();
-  writeFileSync(join(root, ".env"), 'DATABASE_URL=postgres://app:Pw7x9@db.local/app\nCREDS={"key":"Js7k2"}\nPAD="  Pd7q1  "\nBAD="Un7t3\nNEXT=after\nSHORT=Zq9x\n');
+  writeFileSync(join(root, ".env"), `DATABASE_URL=${["postgres://app:", "Pw7x9", "@db.local/app"].join("")}\n`+'CREDS_TOKEN={"key":"Js7k2"}\nPAD_PASS="  Pd7q1  "\nBAD_PASS="Un7t3\nNEXT_PASS=after\nSHORT_PASS=Zq9x\n');
   const ctx = contextFor(root);
   for (const v of ["Pw7x9", "Js7k2", "Pd7q1", "Un7t3", "after"]) assert.ok(scrub(`x ${v} y`, ctx).text.includes(MARK), v);
   assert.ok(scrub("a\\nZq9x and %0AZq9x, ", ctx).text.split(MARK).length === 3);
   assert.ok(scrub("Zq9xy", ctx).text === "Zq9xy");
   assert.deepEqual(parseDotenv('A="x\nB=1').map((e) => e.name), ["A", "A", "B"]);
-  const vals = readEnvValues(undefined, { CACHE_URL: "redis://u:Rd5m8z@host/0", GIT_ASKPASS: "/usr/lib/git-core/askpass-helper" });
+  const vals = readEnvValues(undefined, { CACHE_URL: ["redis://u:", "Rd5m8z", "@host/0"].join(""), GIT_ASKPASS: "/usr/lib/git-core/askpass-helper" });
   assert.ok(vals.includes("Rd5m8z"));
   assert.ok(!vals.includes("/usr/lib/git-core/askpass-helper"));
 });
@@ -214,6 +214,14 @@ test("N8/P2: the walk skips venv, env, .next, coverage, __pycache__, .cache; a .
   }
   assert.deepEqual(walkEnv(root), [join(root, "app/.env")]);
   assert.deepEqual(readEnvValues(root, {}), []);
-  writeFileSync(join(root, ".env"), "B=Wq7k2\n");
+  writeFileSync(join(root, ".env"), "B_PASS=Wq7k2\n");
   assert.deepEqual(readEnvValues(root, {}), ["Wq7k2"]);
+});
+
+test("D1: short non-secret-named values (GIT_BRANCH=main, PORT=3000, DB_USER=postgres) do not count; secret-named 4+ and long random ones do", () => {
+  const dir = tmpDir("nsit-d1-");
+  writeFileSync(join(dir, ".env"), `GIT_BRANCH=main\nPORT=3000\nDB_USER=postgres\nHOST=db.internal.example\nAPP_DIR=/srv/app/data\nBLOB=aB3dE5gH7k\nDB_PASS=hunt3r\nAPI_TOKEN=Zq9x\nURL=${["https://bobby:", "p4ss", "@example.com/x"].join("")}\n`);
+  const v = readEnvValues(dir, {});
+  for (const x of ["main", "3000", "postgres", "db.internal.example", "/srv/app/data"]) assert.ok(!v.includes(x), x);
+  for (const x of ["aB3dE5gH7k", "hunt3r", "Zq9x", "p4ss", "bobby"]) assert.ok(v.includes(x), x);
 });

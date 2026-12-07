@@ -11,7 +11,7 @@ import { tempProject } from "./helpers/project.ts";
 test("hook output and MCP replies are scrubbed with the project's .env values", async () => {
   const root = tempProject();
   mkdirSync(join(root, "a/b/c"), { recursive: true });
-  writeFileSync(join(root, "a/b/c/.env"), "PIN=Zq9x\n");
+  writeFileSync(join(root, "a/b/c/.env"), "DB_PASS=Zq9x\n");
   const say: Handler = () => ({ systemMessage: "pin Zq9x ok", ...context("Stop", "again Zq9x") });
   const out = await handle(JSON.stringify({ cwd: root, session_id: "s" }), say);
   assert.ok(out.includes("[secret removed]") && !out.includes("Zq9x"));

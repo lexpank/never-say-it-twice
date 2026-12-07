@@ -14,7 +14,7 @@ const SECRET = "Zq9x";
 function project() {
   const root = tempProject();
   mkdirSync(join(root, "a/b/c"), { recursive: true });
-  writeFileSync(join(root, "a/b/c/.env"), `PIN=${SECRET}\n`);
+  writeFileSync(join(root, "a/b/c/.env"), `DB_PASS=${SECRET}\n`);
   mkdirSync(memoryPaths(root).state, { recursive: true });
   return root;
 }
@@ -111,7 +111,7 @@ test("T8: a refused replacement changes nothing; a passing one supersedes", () =
   const a = JSON.parse(written(paths.rules)).rules[0].id;
   const [json, md, log] = [paths.rules, paths.rulesmd, join(paths.dir, "log.jsonl")].map(written) as [string, string, string];
   const r = call("remember", { text: `Connect with the pin ${SECRET} from now on`, replaces: [a] });
-  assert.ok(r.isError && /PIN/.test(r.text));
+  assert.ok(r.isError && /DB_PASS/.test(r.text));
   assert.match(call("list_rules", {}).text, new RegExp(a));
   assert.ok(!/superseded/.test(call("list_rules", {}).text));
   assert.equal(written(paths.rules), json);
@@ -138,7 +138,7 @@ test("N6: a status-only change to a rule whose old text holds a .env value is no
 
 test("N7: a regex is never marked; a new rule with a touched regex is refused, a stored one loses it; ISO dates survive", () => {
   const root = tempProject();
-  writeFileSync(join(root, ".env"), "GIT_BRANCH=main\nYEAR=2026\n");
+  writeFileSync(join(root, ".env"), "STAGING_TOKEN=main\n");
   const paths = memoryPaths(root);
   mkdirSync(paths.dir, { recursive: true });
   const r = runTool(TOOLS.find((t) => t.name === "remember")!, { text: "Never force push to the main branch here", commands: ["git push.*main"] }, root);

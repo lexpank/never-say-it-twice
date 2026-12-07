@@ -136,7 +136,7 @@ function secretRun(run: string, before: string): boolean {
 // 3. Literal values: every value in the project's .env files (any depth, see walkEnv) and secret-named environment variables.
 const HARMLESS_ENV =
   /^(?:true|false|yes|no|on|off|null|none|development|production|staging|test|debug|info|warn|error|localhost|127\.0\.0\.1|0\.0\.0\.0)$/i;
-const SECRET_ENV_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIALS?|AUTH)(?:_|$)/i;
+const SECRET_ENV_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIALS?|AUTH|PRIVATE)(?:_|$)/i;
 const NOT_SECRET_ENV_NAME = /^(?:PWD|OLDPWD|SSH_AUTH_SOCK|XAUTHORITY|GPG_AGENT_INFO|KEYTIMEOUT|.*ASKPASS.*|.*_PATH|.*_DIR|.*_FILE)$/i;
 
 // 4+ chars, digits included; only config words are exempt. MARK's own words are too, or re-scrubbing would nest marks.
@@ -229,12 +229,13 @@ function closeAt(s: string, q: string): number {
 }
 
 /** A value and what is inside it: its lines, URL user and password (also percent-decoded/encoded), JSON string leaves, and parts of 6+ chars. */
-function pieces(v: string): string[] {
+function pieces(v: string): [string, boolean][] {
   const out = new Set<string>([v, v.trim(), encodeURIComponent(v)]);
+  const strong = new Set<string>();
   for (const line of v.split("\n")) out.add(line.trim());
   try {
     const u = new URL(v);
-    for (const x of [u.username, u.password]) if (x) out.add(x).add(decodeURIComponent(x));
+    for (const x of [u.username, u.password]) if (x) for (const y of [x, decodeURIComponent(x)]) strong.add(y);
   } catch {
     /* not a URL */
   }
@@ -246,17 +247,19 @@ function pieces(v: string): string[] {
       /* not JSON */
     }
   for (const part of v.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").split(/[:@/?#&=,;"'{}\s]+/)) if (part.length >= 6) out.add(part);
-  return [...out];
+  return [...out, ...strong].map((x) => [x, strong.has(x)]);
 }
+
+/** A value of a non-secret-named variable that still looks like a secret: 8+ chars, not a plain word, number, path, hostname or IP. */
+const plainSecret = (v: string) => v.length >= 8 && !/^[A-Za-z]+$/.test(v) && !/^\d+$/.test(v) && !/^(?:[A-Za-z]:)?[\\/.~]|^[\w.-]+(?:\/[\w.-]+)+\/?$/.test(v) && !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(v);
 
 /** value -> name of the variable that holds it. */
 function readEnv(projectRoot: string | undefined, env: NodeJS.ProcessEnv): Map<string, string> {
   const found = new Map<string, string>();
-  const put = (name: string, v: string) => {
-    if (usefulValue(v) && !found.has(v)) found.set(v, name);
-  };
+  // D1: a secret-named variable counts from 4 chars; another variable only when 8+ and not a word, number, path or host. A URL's user and password always count (4+).
   const add = (name: string, v: string) => {
-    for (const x of pieces(v)) put(name, x);
+    const secretNamed = SECRET_ENV_NAME.test(name) && !NOT_SECRET_ENV_NAME.test(name);
+    for (const [x, strong] of pieces(v)) if (usefulValue(x) && (strong || secretNamed || plainSecret(x)) && !found.has(x)) found.set(x, name);
   };
   for (const [name, v] of Object.entries(env)) {
     // a DATABASE_URL-style variable holds a password even though its name does not say so

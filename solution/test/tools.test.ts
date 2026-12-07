@@ -95,14 +95,14 @@ test("a secret is never stored; a mostly-secret rule is refused", () => {
 test("a short value from a deep .env is refused in remember and update_rule; the old rule stays; invalid records are scrubbed whole", () => {
   const root = tempProject();
   mkdirSync(join(root, "apps/web/config"), { recursive: true });
-  writeFileSync(join(root, "apps/web/config/.env"), "SHORT=Zq9x\n");
+  writeFileSync(join(root, "apps/web/config/.env"), "SHORT_PASS=Zq9x\n");
   const refused = call("remember", { text: "Connect to the staging db with password Zq9x from now on" }, root);
   assert.equal(refused.isError, true);
   assert.match(refused.text, /SHORT/);
   assert.equal(load(root).rules.length, 0);
   call("remember", { text: "Use pnpm for installs" }, root);
   const id = load(root).rules[0]!.id;
-  assert.match(call("update_rule", { id, why: "because Zq9x said so" }, root).text, /value from \.env \(SHORT\)/);
+  assert.match(call("update_rule", { id, why: "because Zq9x said so" }, root).text, /value from \.env \(SHORT_PASS\)/);
   assert.equal(load(root).rules[0]!.text, "Use pnpm for installs");
   assert.equal(load(root).rules[0]!.why, undefined);
   // a hand-edited invalid record: no field is exempt, not even id
