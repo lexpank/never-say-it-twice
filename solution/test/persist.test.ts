@@ -109,7 +109,7 @@ test("T8: a refused replacement changes nothing; a passing one supersedes", () =
   call("remember", { text: "Use pnpm for installs in this repo" });
   const paths = memoryPaths(root);
   const a = JSON.parse(written(paths.rules)).rules[0].id;
-  const [json, md, log] = [paths.rules, paths.rulesmd, join(paths.dir, "log.jsonl")].map(written);
+  const [json, md, log] = [paths.rules, paths.rulesmd, join(paths.dir, "log.jsonl")].map(written) as [string, string, string];
   const r = call("remember", { text: `Connect with the pin ${SECRET} from now on`, replaces: [a] });
   assert.ok(r.isError && /PIN/.test(r.text));
   assert.match(call("list_rules", {}).text, new RegExp(a));
