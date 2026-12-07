@@ -4,7 +4,8 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryPaths } from "../store/paths.ts";
 import { withLock } from "../store/lock.ts";
-import { atomicWrite, ensureMemoryDir } from "../store/store.ts";
+import { ensureMemoryDir } from "../store/store.ts";
+import { persist } from "../store/persist.ts";
 
 export type Violation = { at: string; session: string; action: string };
 export type SaveHow = "recommended" | "deny" | "reminded";
@@ -34,7 +35,7 @@ export function updateStats(root: string, fn: (s: Stats) => void): void {
     () => {
       const s = readStats(root);
       fn(s);
-      atomicWrite(f, JSON.stringify(s, null, 1));
+      persist(root, "stats", f, s);
     },
     800, // under the hook budget
   );

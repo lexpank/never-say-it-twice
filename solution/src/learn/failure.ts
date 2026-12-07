@@ -5,9 +5,10 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { shareFailures } from "../config.ts";
 import { withLock } from "../store/lock.ts";
-import { atomicWrite, ensureMemoryDir } from "../store/store.ts";
+import { ensureMemoryDir } from "../store/store.ts";
+import { persist } from "../store/persist.ts";
 import { memoryPaths } from "../store/paths.ts";
-import { contextFor, scrub, scrubDeep } from "../secrets/scrub.ts";
+import { contextFor, scrub } from "../secrets/scrub.ts";
 import { squash } from "./command.ts";
 
 const BEST = /\S*Error\b|error[:\[]|npm ERR!|fatal:/;
@@ -108,8 +109,7 @@ export function updateLog<T>(root: string, fn: (log: FailureLog) => T): T {
       const team: FailureLog = {};
       for (const [sig, e] of Object.entries(log)) (share && (e.count >= 2 || e.lessonId) ? team : mine)[sig] = e;
       const write = (file: string, part: FailureLog) => {
-        const text = JSON.stringify(scrubDeep(part, contextFor(root)), null, 2) + "\n";
-        if ((existsSync(file) ? readFileSync(file, "utf8") : undefined) !== text) atomicWrite(file, text);
+        persist(root, "failures", file, part);
       };
       write(files.local, mine);
       if (share && (Object.keys(team).length || existsSync(files.shared))) write(files.shared, team);

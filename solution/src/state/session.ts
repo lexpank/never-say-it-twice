@@ -5,9 +5,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync 
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { withLock } from "../store/lock.ts";
-import { atomicWrite, ensureMemoryDir } from "../store/store.ts";
+import { ensureMemoryDir } from "../store/store.ts";
+import { persist } from "../store/persist.ts";
 import { memoryPaths } from "../store/paths.ts";
-import { contextFor, scrubDeep } from "../secrets/scrub.ts";
 
 export type Signal = "strong" | "weak" | null;
 /** broken: ids of rules already counted as broken in this turn (one violation per rule per turn). */
@@ -103,7 +103,7 @@ export function updateSession<T>(root: string, sessionId: string, fn: (s: Sessio
       const s = readSession(root, sessionId);
       s.project = projectId(root);
       const value = fn(s);
-      atomicWrite(file, JSON.stringify(scrubDeep(s, contextFor(root))));
+      persist(root, "session", file, s);
       return value;
     },
     LOCK_WAIT_MS,

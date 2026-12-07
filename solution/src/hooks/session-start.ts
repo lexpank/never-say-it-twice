@@ -2,9 +2,9 @@
 import { mdRules } from "../enforce/mdrules.ts";
 import { context, type Handler } from "./io.ts";
 import { existsSync } from "node:fs";
-import { atomicWrite, load, writeLife } from "../store/store.ts";
+import { load, writeLife } from "../store/store.ts";
+import { persist } from "../store/persist.ts";
 import { memoryPaths } from "../store/paths.ts";
-import { render } from "../store/rulesmd.ts";
 import { readLife } from "../store/lifestate.ts";
 import { isBriefed, isLive, KIND_RANK } from "../recall/select.ts";
 import type { Rule } from "../store/schema.ts";
@@ -67,7 +67,7 @@ export const sessionStart: Handler = (payload, root) => {
   try {
     // RULES.md is written with the next store write; a project that already has rules gets it now
     const md = memoryPaths(root).rulesmd;
-    if (store.rules.some((r) => r.status === "active") && !existsSync(md)) atomicWrite(md, render(store.rules));
+    if (store.rules.some((r) => r.status === "active") && !existsSync(md)) persist(root, "rulesmd", md, store.rules);
   } catch {
     /* the readable copy is a nicety */
   }

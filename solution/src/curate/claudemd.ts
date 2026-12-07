@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { memoryPaths } from "../store/paths.ts";
 import { withLock } from "../store/lock.ts";
-import { atomicWrite } from "../store/store.ts";
+import { persist } from "../store/persist.ts";
 import type { Rule } from "../store/schema.ts";
 import { contextFor, scrub } from "../secrets/scrub.ts";
 import plugin from "../../.claude-plugin/plugin.json" with { type: "json" };
@@ -130,7 +130,7 @@ export function updateCache(root: string, fn: (c: Cache) => void): void {
       () => {
         const c = readCache(root);
         fn(c);
-        atomicWrite(file, JSON.stringify(c));
+        persist(root, "curate", file, c);
       },
       800,
     );

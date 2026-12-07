@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { load, mutate, newId } from "../src/store/store.ts";
 import { memoryPaths, projectRoot } from "../src/store/paths.ts";
@@ -228,4 +228,10 @@ test("audit() does not create .claude/memory in an untouched project", () => {
   const root = tempProject();
   audit(root, { event: "hook-error", error: "x" });
   assert.equal(existsSync(join(root, ".claude")), false);
+});
+
+test("only store/persist.ts writes plugin files: no other module imports atomicWrite or appendFileSync", () => {
+  const walk = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]));
+  const bad = walk(join(import.meta.dirname, "../src")).filter((f) => !f.endsWith("store/persist.ts") && /\b(?:atomicWrite|appendFileSync)\b/.test(readFileSync(f, "utf8")));
+  assert.deepEqual(bad, []);
 });

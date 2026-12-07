@@ -1,12 +1,12 @@
 // The rule store. load() reads without locking; mutate() is the only way to write.
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { MEMORY_GITIGNORE, memoryPaths, type MemoryPaths } from "./paths.ts";
 import { normalize, ruleProblem, sortRules, STORE_VERSION, type Rule } from "./schema.ts";
 import { withLock } from "./lock.ts";
-import { render } from "./rulesmd.ts";
+import { persist } from "./persist.ts";
 import { overlayStale, writeLife as writeLifeFile, type Life } from "./lifestate.ts";
-import { contextFor, mostlySecret, scrubDeep, type Redaction } from "../secrets/scrub.ts";
+import type { Redaction } from "../secrets/scrub.ts";
 import { audit } from "../util/log.ts";
 
 export type Loaded = {
@@ -51,23 +51,11 @@ export function load(root: string): Loaded {
   return l;
 }
 
-export const writeLife = (root: string, life: Life) => writeLifeFile(root, life, atomicWrite);
+export const writeLife = writeLifeFile;
 
 export function ensureMemoryDir(paths: MemoryPaths): void {
   mkdirSync(paths.dir, { recursive: true });
   if (!existsSync(paths.gitignore)) writeFileSync(paths.gitignore, MEMORY_GITIGNORE);
-}
-
-export function atomicWrite(path: string, body: string): void {
-  const tmp = `${path}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
-  const fd = openSync(tmp, "w");
-  try {
-    writeSync(fd, body);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  renameSync(tmp, path);
 }
 
 export type MutateResult<T> = {
@@ -85,34 +73,15 @@ export type MutateResult<T> = {
 export function mutate<T>(root: string, fn: (rules: Rule[]) => { rules: Rule[]; value: T }): MutateResult<T> {
   const paths = memoryPaths(root);
   ensureMemoryDir(paths);
-  const ctx = contextFor(root);
   return withLock(paths.lock, () => {
     const current = readStore(paths);
     if (current.readOnly) throw new Error(`${current.readOnly}; left untouched`);
     const { rules: next, value } = fn(structuredClone(current.rules));
-    const redactions: Redaction[] = [];
-    const rejected: string[] = [];
-    const clean: Rule[] = [];
-    for (const r of next) {
-      const scrubbed = scrubDeep(r, ctx, redactions);
-      if (scrubbed.text !== r.text && mostlySecret(scrubbed.text)) {
-        rejected.push(r.id);
-        continue;
-      }
-      const problem = ruleProblem(scrubbed);
-      if (problem) throw new Error(`refusing to write an invalid rule (${problem})`);
-      clean.push(scrubbed);
-    }
-    const file = {
-      version: STORE_VERSION,
-      rules: [...sortRules(clean).map(ordered), ...current.invalid.map((i) => scrubDeep(i.record, ctx))],
-    };
-    atomicWrite(paths.rules, JSON.stringify(file, null, 2) + "\n");
+    const { rules: clean, rejected, redactions } = persist(root, "rules", paths.rules, { rules: next, invalid: current.invalid.map((i) => i.record), version: STORE_VERSION, order: ordered, sort: sortRules });
     try {
-      const md = render(clean);
-      if (!existsSync(paths.rulesmd) || readFileSync(paths.rulesmd, "utf8") !== md) atomicWrite(paths.rulesmd, md);
+      persist(root, "rulesmd", paths.rulesmd, clean); // the readable copy is best effort: rules.json is the record
     } catch {
-      /* the readable copy is best effort: rules.json is the record */
+      /* ignore */
     }
 
     const before = new Map(current.rules.map((r) => [r.id, JSON.stringify(r)]));

@@ -3,6 +3,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryPaths } from "./paths.ts";
+import { persist } from "./persist.ts";
 import type { Rule } from "./schema.ts";
 
 export type Life = {
@@ -32,9 +33,9 @@ export function readLife(root: string): Life {
   return { ...o, stale: o.stale ?? {}, tips: o.tips ?? {}, bases: o.bases ?? {}, squash: o.squash ?? {} };
 }
 
-export function writeLife(root: string, life: Life, atomicWrite: (path: string, body: string) => void): void {
+export function writeLife(root: string, life: Life): void {
   mkdirSync(memoryPaths(root).state, { recursive: true });
-  atomicWrite(file(root), JSON.stringify(life) + "\n");
+  persist(root, "life", file(root), life);
 }
 
 /** Rules as this checkout sees them: an active rule that is stale here reads as stale (rules.json itself is untouched). */
