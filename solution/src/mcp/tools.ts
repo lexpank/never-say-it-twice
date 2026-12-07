@@ -507,7 +507,7 @@ const updateRule: Tool = {
     if (ended) return text(`Rule ${id} ended (${ended}); it would end again. To bring it back give a new expires (or expires null for none) with status active, or forget it.`, true);
     if (blocked) return text(`Rule ${id} was replaced by another; update that one.`, true);
     if (res.known[id]) return text(knownRefusal(res.known[id]!, "update_rule"), true);
-    if (res.rejected.includes(id)) return text("Not stored: the new text looked like a secret, so the rule was removed. Store where the secret lives instead.", true);
+    if (res.rejected.includes(id)) return text("Not stored: the new text looked like a secret, so the rule is kept as it was. Store where the secret lives instead.", true);
     if (cleared) unstale(root, id);
     if (args.enforce !== undefined) resetViolations(root, id);
     const lines = [`updated ${ruleLine(res.rules.find((r) => r.id === id)!)}`];

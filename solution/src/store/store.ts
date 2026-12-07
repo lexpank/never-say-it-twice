@@ -79,7 +79,11 @@ export function mutate<T>(root: string, fn: (rules: Rule[]) => { rules: Rule[]; 
     const current = readStore(paths);
     if (current.readOnly) throw new Error(`${current.readOnly}; left untouched`);
     const { rules: next, value } = fn(structuredClone(current.rules));
-    const { rules: clean, rejected, known, redactions } = persist(root, "rules", paths.rules, { rules: next, before: current.rules, invalid: current.invalid.map((i) => i.record), version: STORE_VERSION, order: ordered, sort: sortRules });
+    const { rules: clean, rejected, known, redactions, written } = persist(root, "rules", paths.rules, { rules: next, before: current.rules, invalid: current.invalid.map((i) => i.record), version: STORE_VERSION, order: ordered, sort: sortRules });
+    if (!written) {
+      audit(root, { event: "store-refused", refused: rejected }); // ids only, no text
+      return { value, rules: current.rules, rejected, known, redactions: [] };
+    }
     try {
       persist(root, "rulesmd", paths.rulesmd, clean); // the readable copy is best effort: rules.json is the record
     } catch {

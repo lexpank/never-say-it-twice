@@ -7,6 +7,7 @@ import { persist } from "../src/store/persist.ts";
 import { memoryPaths } from "../src/store/paths.ts";
 import { MARK } from "../src/secrets/scrub.ts";
 import { actionLabel } from "../src/learn/failure.ts";
+import { TOOLS, runTool } from "../src/mcp/tools.ts";
 import { tempProject } from "./helpers/project.ts";
 
 const SECRET = "Zq9x";
@@ -97,4 +98,28 @@ test("rulesmd: rendered from clean rules and scrubbed as a whole", () => {
   const f = join(root, "RULES.md");
   persist(root, "rulesmd", f, [{ id: "r_abcdefgh", text: `old rule mentions ${SECRET}`, who: "user", when: "2026-01-01T00:00:00.000Z", kind: "decision", scope: {}, status: "active" }]);
   assert.ok(!written(f).includes(SECRET));
+});
+
+test("T8: a refused replacement changes nothing; a passing one supersedes", () => {
+  const root = project();
+  const call = (name: string, args: Record<string, unknown>) => {
+    const r = runTool(TOOLS.find((t) => t.name === name)!, args, root);
+    return { text: r.content[0]!.text, isError: !!r.isError };
+  };
+  call("remember", { text: "Use pnpm for installs in this repo" });
+  const paths = memoryPaths(root);
+  const a = JSON.parse(written(paths.rules)).rules[0].id;
+  const [json, md, log] = [paths.rules, paths.rulesmd, join(paths.dir, "log.jsonl")].map(written);
+  const r = call("remember", { text: `Connect with the pin ${SECRET} from now on`, replaces: [a] });
+  assert.ok(r.isError && /PIN/.test(r.text));
+  assert.match(call("list_rules", {}).text, new RegExp(a));
+  assert.ok(!/superseded/.test(call("list_rules", {}).text));
+  assert.equal(written(paths.rules), json);
+  assert.equal(written(paths.rulesmd), md);
+  assert.equal(written(join(paths.dir, "log.jsonl")).slice(log.length).includes("store-write"), false);
+  assert.ok(!written(paths.rules).includes("Connect with"));
+  assert.ok(call("remember", { text: "Use yarn for installs in this repo", replaces: [a] }).text.startsWith("remembered"));
+  const rules = JSON.parse(written(paths.rules)).rules;
+  assert.equal(rules.find((x: any) => x.id === a).status, "superseded");
+  assert.equal(rules.find((x: any) => x.id === a).supersededBy, rules.find((x: any) => x.id !== a).id);
 });
