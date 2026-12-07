@@ -136,9 +136,12 @@ function approval(root: string, payload: Parameters<Handler>[0], own: string) {
     label = held.label;
   }
   const what = `rule ${id || (typeof input.query === "string" ? `matching "${input.query}"` : "?")}${rule ? ` "${rule.text.slice(0, 80)}"` : ""}`;
-  const changes = Object.entries(input).filter(([k]) => k !== "id").map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", ").slice(0, 300);
+  // what changes the rule's reach comes first and whole; only the reason is clipped
+  const first = ["status", "enforce", "paths", "tools", "commands", "text", "expires"];
+  const rank = (k: string) => (first.includes(k) ? first.indexOf(k) : 99);
+  const changes = Object.entries(input).filter(([k]) => k !== "id").sort(([a], [b]) => rank(a) - rank(b)).map(([k, v]) => `${k}=${k === "why" ? JSON.stringify(v).slice(0, 100) : JSON.stringify(v)}`).join(", ");
   const text = own === "forget" ? `Forget ${what}` : own === "remember" ? `Replace rules ${JSON.stringify(input.replaces)} with: ${String(input.text)}` : own === "allow_once" ? `Allow ONCE: \`${label}\` despite ${what} (expires in ${GRANT_MS / 60_000} min)` : `Change ${what}: ${changes}`;
-  return ask(`never-say-it-twice: ${scrubClip(text, 500, root)}`);
+  return ask(`never-say-it-twice: ${scrubClip(text, 4000, root)}`);
 }
 
 /** Glob/Grep in a folder: recall only (never denied, counted or made sticky), for rules that hold for that folder. */

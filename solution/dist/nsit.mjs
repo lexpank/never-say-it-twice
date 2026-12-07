@@ -535,7 +535,7 @@ function typePolicy(type, value, ctx, out) {
       for (const m2 of [v.denials, v.holds]) for (const e of Object.values(m2 ?? {})) if (known(e.label)) e.label = "(withheld)";
       const s = clean3(v);
       for (const f of Object.values(s.failures ?? {}).flat()) if (f.command) f.command = clip(f.command, 300);
-      for (const m2 of [s.denials, s.holds]) for (const e of Object.values(m2 ?? {})) e.label = clip(e.label, 120);
+      for (const m2 of [s.denials, s.holds]) for (const e of Object.values(m2 ?? {})) e.label = clip(e.label, 360);
       for (const m2 of [s.holds, s.grants]) for (const e of Object.values(m2 ?? {})) e.reason = clip(e.reason, 120);
       return s;
     }
@@ -3059,6 +3059,7 @@ function actionOf(payload, root) {
   return path ? { tool: name, path } : void 0;
 }
 var GRANT_MS = 5 * 6e4;
+var LABEL_MAX = 120;
 var fingerprint = (a) => createHash5("sha1").update(`${a.tool}
 ${a.command !== void 0 ? a.command.trim().replace(/\s+/g, " ") : a.path}`).digest("hex");
 function prune2(s, t) {
@@ -3076,6 +3077,7 @@ function holdOnce(root, payload) {
       prune2(s, t);
       const d = s.denials[id];
       if (!d || !reason) return { refuse: `never-say-it-twice: nothing to allow: run the blocked action first (a pass covers the action a rule denied in the last ${GRANT_MS / 6e4} minutes), and give a reason.` };
+      if (d.label.length > LABEL_MAX) return { refuse: `never-say-it-twice: command too long to approve (the prompt would hide part of it): run a shorter one.` };
       if (typeof use === "string") s.holds[use] = { rule: id, fp: d.fp, label: d.label, reason, at: t };
       for (const old of Object.keys(s.holds).slice(0, -20)) delete s.holds[old];
       return { label: d.label };
@@ -3112,7 +3114,7 @@ function denyReason(root, payload, rules, a) {
       prune2(x, t);
       const miss = blocked.filter((r) => x.grants[r.id]?.fp !== fp);
       if (!miss.length) for (const r of blocked) delete x.grants[r.id];
-      else for (const r of miss) x.denials[r.id] = { fp, label: scrubClip(a.command ?? a.path ?? "", 120, root), at: t };
+      else for (const r of miss) x.denials[r.id] = { fp, label: scrubClip((a.command ?? a.path ?? "").trim().replace(/\s+/g, " "), LABEL_MAX * 3, root), at: t };
       return miss;
     });
   } catch {
@@ -3473,9 +3475,11 @@ function approval(root, payload, own) {
     label = held.label;
   }
   const what2 = `rule ${id || (typeof input.query === "string" ? `matching "${input.query}"` : "?")}${rule ? ` "${rule.text.slice(0, 80)}"` : ""}`;
-  const changes = Object.entries(input).filter(([k]) => k !== "id").map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", ").slice(0, 300);
+  const first = ["status", "enforce", "paths", "tools", "commands", "text", "expires"];
+  const rank = (k) => first.includes(k) ? first.indexOf(k) : 99;
+  const changes = Object.entries(input).filter(([k]) => k !== "id").sort(([a], [b]) => rank(a) - rank(b)).map(([k, v]) => `${k}=${k === "why" ? JSON.stringify(v).slice(0, 100) : JSON.stringify(v)}`).join(", ");
   const text3 = own === "forget" ? `Forget ${what2}` : own === "remember" ? `Replace rules ${JSON.stringify(input.replaces)} with: ${String(input.text)}` : own === "allow_once" ? `Allow ONCE: \`${label}\` despite ${what2} (expires in ${GRANT_MS / 6e4} min)` : `Change ${what2}: ${changes}`;
-  return ask(`never-say-it-twice: ${scrubClip(text3, 500, root)}`);
+  return ask(`never-say-it-twice: ${scrubClip(text3, 4e3, root)}`);
 }
 function searchRecall(root, payload, tool2, input) {
   const dir = typeof input.path === "string" ? relativeTo(root, input.path) : void 0;

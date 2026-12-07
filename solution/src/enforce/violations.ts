@@ -38,6 +38,8 @@ export function actionOf(payload: HookPayload, root: string): Action | undefined
 
 /** How long an approved pass lasts. */
 export const GRANT_MS = 5 * 60_000;
+/** The longest action text the user is shown to approve; longer is refused, never clipped. */
+const LABEL_MAX = 120;
 
 /** What a pass is bound to: the tool and the squashed command, or the project path. */
 export const fingerprint = (a: Action) => createHash("sha1").update(`${a.tool}\n${a.command !== undefined ? a.command.trim().replace(/\s+/g, " ") : a.path}`).digest("hex");
@@ -60,6 +62,7 @@ export function holdOnce(root: string, payload: HookPayload): { label: string } 
       prune(s, t);
       const d = s.denials[id];
       if (!d || !reason) return { refuse: `never-say-it-twice: nothing to allow: run the blocked action first (a pass covers the action a rule denied in the last ${GRANT_MS / 60_000} minutes), and give a reason.` };
+      if (d.label.length > LABEL_MAX) return { refuse: `never-say-it-twice: command too long to approve (the prompt would hide part of it): run a shorter one.` };
       if (typeof use === "string") s.holds[use] = { rule: id, fp: d.fp, label: d.label, reason, at: t };
       for (const old of Object.keys(s.holds).slice(0, -20)) delete s.holds[old];
       return { label: d.label };
@@ -105,7 +108,7 @@ export function denyReason(root: string, payload: HookPayload, rules: Rule[], a:
       prune(x, t);
       const miss = blocked.filter((r) => x.grants[r.id]?.fp !== fp);
       if (!miss.length) for (const r of blocked) delete x.grants[r.id];
-      else for (const r of miss) x.denials[r.id] = { fp, label: scrubClip(a.command ?? a.path ?? "", 120, root), at: t };
+      else for (const r of miss) x.denials[r.id] = { fp, label: scrubClip((a.command ?? a.path ?? "").trim().replace(/\s+/g, " "), LABEL_MAX * 3, root), at: t };
       return miss;
     });
   } catch {

@@ -82,7 +82,7 @@ function typePolicy(type: PersistType, value: unknown, ctx: ScrubContext, out: R
       for (const m of [v.denials, v.holds]) for (const e of Object.values<any>(m ?? {})) if (known(e.label)) e.label = "(withheld)";
       const s = clean(v);
       for (const f of Object.values<any[]>(s.failures ?? {}).flat()) if (f.command) f.command = clip(f.command, 300);
-      for (const m of [s.denials, s.holds]) for (const e of Object.values<any>(m ?? {})) e.label = clip(e.label, 120);
+      for (const m of [s.denials, s.holds]) for (const e of Object.values<any>(m ?? {})) e.label = clip(e.label, 360);
       for (const m of [s.holds, s.grants]) for (const e of Object.values<any>(m ?? {})) e.reason = clip(e.reason, 120);
       return s;
     }
