@@ -62,3 +62,25 @@ test("X3: an existing gitignored file keeps the rule; a gone one still expires i
   sweep(d);
   assert.equal(get(d, "r_i").status, "expired");
 });
+
+test("X2/X5: a symlinked folder or a submodule under the glob is unknown, not gone (git and no git)", () => {
+  for (const nogit of [false, true]) {
+    const d = tempRepo();
+    write(d, "real/gen/a.ts");
+    symlinkSync("real/gen", join(d, "gen"));
+    git(d, "add", "."), git(d, "commit", "-q", "-m", "x");
+    if (nogit) rmSync(join(d, ".git"), { recursive: true });
+    put(d, gone("r_s", "gen/*.ts"), gone("r_z", "real/zzz/*.ts"));
+    sweep(d);
+    assert.equal(get(d, "r_s").status, "active", `nogit=${nogit}`);
+    assert.equal(get(d, "r_z").status, "expired", `nogit=${nogit}`);
+  }
+  const sub = tempRepo();
+  write(sub, "lib/x.ts"), git(sub, "add", "."), git(sub, "commit", "-q", "-m", "s");
+  const d = tempRepo();
+  git(d, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "vendor");
+  git(d, "commit", "-q", "-m", "sub");
+  put(d, gone("r_sub", "vendor/lib/*.ts"));
+  sweep(d);
+  assert.equal(get(d, "r_sub").status, "active");
+});

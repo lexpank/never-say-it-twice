@@ -2,7 +2,7 @@
 // which stale ones are fine again. Git or file trouble means "unknown": the rule is left as it is.
 // Expiries are knowledge and go into rules.json. Stale is a verdict about this checkout's files (it flips with every
 // branch switch), so it lives in the gitignored state/lifecycle.json and is laid over the rules when they are loaded.
-import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { load, mutate, readStore, writeLife } from "../store/store.ts";
 import { readLife, type Life } from "../store/lifestate.ts";
@@ -82,13 +82,24 @@ function fileGone(c: Ctx, path: string): boolean | "unknown" {
   if (!l) return "unknown";
   const there = (fs: string[]) => fs.some((f) => matchesGlob(f, path) && existsSync(join(c.root, f)));
   if (there(l.files)) return false;
+  const fp = fixedPrefix(path);
+  let all = l.files;
   if (c.git) {
     // ignored files are not listed above but are there: ask for them only now, and only under the glob's fixed folder
-    const fp = fixedPrefix(path);
     const ign = lsFiles(c.g, ["-o", "-i"], fp);
     if (!ign) return "unknown";
     if (there(ign)) return false;
+    all = [...all, ...ign];
   }
+  // A listed entry that is a folder on disk (symlinked folder, submodule) hides files the listing cannot show.
+  const folder = (f: string) => {
+    try {
+      return statSync(join(c.root, f)).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  if (all.some((f) => (!fp || f === fp || fp.startsWith(f + "/") || f.startsWith(fp + "/")) && folder(f))) return "unknown";
   return l.complete && !/(^|\/)(node_modules|\.git)(\/|$)/.test(path) ? true : "unknown";
 }
 

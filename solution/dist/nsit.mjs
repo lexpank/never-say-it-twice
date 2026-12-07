@@ -2309,7 +2309,7 @@ function decayProbation(root, now = Date.now()) {
 }
 
 // src/lifecycle/sweep.ts
-import { existsSync as existsSync9, lstatSync, readdirSync as readdirSync4 } from "node:fs";
+import { existsSync as existsSync9, lstatSync, readdirSync as readdirSync4, statSync as statSync8 } from "node:fs";
 import { join as join10 } from "node:path";
 var hasWild = (p) => /[*?{[]/.test(p);
 function walk(root, dir = "", depth = 0, out = { files: [], complete: true }) {
@@ -2347,12 +2347,22 @@ function fileGone(c, path) {
   if (!l) return "unknown";
   const there = (fs) => fs.some((f) => matchesGlob(f, path) && existsSync9(join10(c.root, f)));
   if (there(l.files)) return false;
+  const fp = fixedPrefix(path);
+  let all = l.files;
   if (c.git) {
-    const fp = fixedPrefix(path);
     const ign = lsFiles(c.g, ["-o", "-i"], fp);
     if (!ign) return "unknown";
     if (there(ign)) return false;
+    all = [...all, ...ign];
   }
+  const folder = (f) => {
+    try {
+      return statSync8(join10(c.root, f)).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  if (all.some((f) => (!fp || f === fp || fp.startsWith(f + "/") || f.startsWith(fp + "/")) && folder(f))) return "unknown";
   return l.complete && !/(^|\/)(node_modules|\.git)(\/|$)/.test(path) ? true : "unknown";
 }
 var setOf = (c, sha) => {
