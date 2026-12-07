@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { shareFailures } from "../config.ts";
-import { withLock } from "../store/lock.ts";
+import { waitBudget, withLock } from "../store/lock.ts";
 import { ensureMemoryDir } from "../store/store.ts";
 import { persist } from "../store/persist.ts";
 import { memoryPaths } from "../store/paths.ts";
@@ -121,7 +121,7 @@ export function updateLog<T>(root: string, fn: (log: FailureLog) => T): T {
       if (share && (Object.keys(team).length || existsSync(files.shared))) write(files.shared, team);
       return value;
     },
-    800,
+    waitBudget(800),
   );
 }
 

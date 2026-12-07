@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { memoryPaths } from "../store/paths.ts";
-import { withLock } from "../store/lock.ts";
+import { waitBudget, withLock } from "../store/lock.ts";
 import { persist } from "../store/persist.ts";
 import type { Rule } from "../store/schema.ts";
 import { containsKnown, contextFor, scrub } from "../secrets/scrub.ts";
@@ -179,7 +179,7 @@ export function updateCache(root: string, fn: (c: Cache) => void): void {
         fn(c);
         persist(root, "curate", file, c);
       },
-      800,
+      waitBudget(800, 0), // a cache: in a hook one try, never a wait
     );
   } catch {
     /* a cache; the next scan redoes it */

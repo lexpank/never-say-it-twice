@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { randomBytes } from "node:crypto";
 import { MEMORY_GITIGNORE, memoryPaths, type MemoryPaths } from "./paths.ts";
 import { normalize, ruleProblem, sortRules, STORE_VERSION, type Rule } from "./schema.ts";
-import { withLock } from "./lock.ts";
+import { waitBudget, withLock } from "./lock.ts";
 import { persist } from "./persist.ts";
 import { overlayStale, writeLife as writeLifeFile, type Life } from "./lifestate.ts";
 import type { Redaction } from "../secrets/scrub.ts";
@@ -104,7 +104,7 @@ export function mutate<T>(root: string, fn: (rules: Rule[]) => { rules: Rule[]; 
       ...(current.invalid.length ? { invalidKept: current.invalid.map((i) => i.problem) } : {}),
     });
     return { value, rules: clean, rejected, known, redactions };
-  });
+  }, waitBudget(2_000));
 }
 
 // Fields in reading order, so rules.json reads well in a diff; unknown fields keep their place at the end.

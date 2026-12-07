@@ -737,7 +737,7 @@ function breakIfStale(path) {
 }
 var deadline = Infinity;
 var setDeadline = (at2) => void (deadline = at2);
-var waitBudget = (normal) => deadline === Infinity ? normal : Math.max(0, Math.min(300, deadline - Date.now()));
+var waitBudget = (normal, cap = 300) => deadline === Infinity ? normal : Math.max(0, Math.min(cap, deadline - Date.now()));
 function withLock(path, fn, timeoutMs = 2e3) {
   const token = `${process.pid} ${randomBytes2(4).toString("hex")} ${(/* @__PURE__ */ new Date()).toISOString()}
 `;
@@ -953,7 +953,8 @@ function updateCache(root, fn) {
         fn(c);
         persist(root, "curate", file3, c);
       },
-      800
+      waitBudget(800, 0)
+      // a cache: in a hook one try, never a wait
     );
   } catch {
   }
@@ -1052,7 +1053,7 @@ function mutate(root, fn) {
       ...current.invalid.length ? { invalidKept: current.invalid.map((i) => i.problem) } : {}
     });
     return { value, rules: clean3, rejected, known, redactions };
-  });
+  }, waitBudget(2e3));
 }
 var ORDER = ["id", "text", "why", "who", "when", "kind", "scope", "expires", "anchors", "enforce", "status", "ended", "supersedes", "supersededBy", "probation", "backedBy", "source", "session"];
 function ordered(r) {
@@ -3081,7 +3082,7 @@ function updateLog(root, fn) {
       if (share && (Object.keys(team).length || existsSync10(files.shared))) write(files.shared, team);
       return value;
     },
-    800
+    waitBudget(800)
   );
 }
 function recordFailure(root, sig, command, error) {

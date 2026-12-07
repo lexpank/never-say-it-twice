@@ -8,6 +8,7 @@ import { mutate } from "../src/store/store.ts";
 import { fingerprint } from "../src/enforce/violations.ts";
 import { rule, tempProject } from "./helpers/project.ts";
 import { pluginEnv, runHook, RUN_SH } from "./helpers/run.ts";
+import { memoryPaths } from "../src/store/paths.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const blockNpm = () => rule({ id: "r_pnpm", text: "Use pnpm, not npm", kind: "constraint", scope: { commands: ["\\bnpm\\b"] }, enforce: { mode: "block" } });
@@ -100,4 +101,17 @@ test("S20.1 H1: one 1 MB unquoted word cannot be checked: denied while a block r
   assert.ok(Date.now() - t < 3000);
   assert.notEqual(quoted.json?.hookSpecificOutput?.permissionDecision, "deny");
   assert.ok(readFileSync(sessionFile(data, "big"), "utf8").length < 100_000, "the sample kept for failure pairing is bounded");
+});
+
+test("S20.1 H3: a held curate-cache lock and failure-log lock cost the hook no wait (the cache is one try, the budget is shared)", () => {
+  const { root, pre } = setup();
+  writeFileSync(join(root, "CLAUDE.md"), "- Never run the nuke script.\n");
+  const state = memoryPaths(root).state;
+  mkdirSync(state, { recursive: true });
+  for (const n of ["curate.json.lock", "failures.lock"]) writeFileSync(join(state, n), "held by a test\n");
+  const t = Date.now();
+  const r = pre({ tool_input: { command: "npm install" }, tool_use_id: "u1" }, "h3");
+  assert.ok(Date.now() - t < 1000, `took ${Date.now() - t} ms`);
+  assert.equal(r.code, 0);
+  assert.equal(r.json?.hookSpecificOutput?.permissionDecision, "deny");
 });
