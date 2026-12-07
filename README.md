@@ -186,16 +186,20 @@ Values: `true/false`, `auto/ask`, `1/0`, `yes/no`, `on/off`. `NSIT_NODE` points 
 
 A hook is one Node process (about 25 ms bare startup, 55-60 ms with the plugin loaded). A PreToolUse reads the rules once, writes the session file once (call count, Bash sample, pass use, shown rules and the context meter in one locked write), and waits for locks only within a shared 1.2 s budget (at most 300 ms per wait); a deny never depends on a write, and a pass is only given when its use is written. A command is parsed whole (linear) and each pattern runs on one simple command at a time, clipped to 2 KB; a simple command longer than that outside quotes cannot be checked, so while any blocking rule is live it is denied and never gets a pass. A rule is read from at most 2 KB of text and 32 command patterns, and at most 500 rules (newest first) are evaluated per call. Command patterns are at most 200 characters and are compiled with V8's linear-time regex engine (the `l` flag, enabled by the plugin at startup; available from Node 20): lookaheads and backreferences cannot be matched in linear time, so they are refused on write and switched off when stored (`list_rules` says so); a lookbehind and ordinary quantifiers are fine. If a Node build lacks the engine, a stricter syntactic check applies instead (no nested or optional quantifiers inside a repeated group, at most 2 open-ended quantifiers per alternative).
 
-`node scripts/bench.mjs [runs] [fixtures]` measures the launcher and hooks, sequentially and with 8 parallel agents. Ordinary fixture (30 rules, 100-line CLAUDE.md, 2k files), 24 runs, AMD Ryzen 7 3800X (8 cores), Linux 7.0, Node 26.14, p50 / p95 in ms:
+`node scripts/bench.mjs [runs] [fixtures]` measures the launcher and hooks, sequentially and with 8 parallel agents (one shared session, told apart by `agent_id`, so they contend for the same session file). Cases: PreToolUse as a plain Bash call, as a deny by a block rule, and as a call covered by a pass (sequential only: a pass is used up by one call). Fixtures: empty; ordinary (30 rules, 100-line CLAUDE.md, 2k files); large (500 rules, 1k-line CLAUDE.md, 20k files); huge (600 rules, so 100 are left out). Three runs of 24 calls per cell, AMD Ryzen 7 3800X (8 cores), Linux 7.0, Node 26.14, p50 / p95 in ms, the three runs given as run1 | run2 | run3:
 
-| hook | sequential | 8 parallel |
+| ordinary fixture | sequential | 8 parallel |
 |---|---|---|
-| SessionStart | 93 / 123 | 125 / 148 |
-| UserPromptSubmit | 73 / 77 | 90 / 118 |
-| PreToolUse | 83 / 115 | 99 / 127 |
-| PostToolUse | 69 / 83 | 94 / 119 |
+| SessionStart | 83/115 \| 83/108 \| 83/122 | 138/159 \| 122/154 \| 110/140 |
+| UserPromptSubmit | 63/77 \| 63/68 \| 64/75 | 96/115 \| 80/108 \| 93/107 |
+| PreToolUse | 66/105 \| 65/69 \| 66/104 | 96/125 \| 99/144 \| 103/156 |
+| PreToolUse, deny | 70/76 \| 67/120 \| 65/69 | 99/129 \| 98/123 \| 99/149 |
+| PreToolUse, with a pass | 68/76 \| 69/85 \| 67/77 | not run |
+| PostToolUse | 64/84 \| 64/83 \| 66/100 | 93/123 \| 89/107 \| 79/97 |
 
-The target of a warm PreToolUse p95 under 100 ms is reported, not enforced: on this machine it is met on the empty project (77 ms) and on the ordinary fixture only some runs (95-115 ms), because most of it is process startup. The large fixture (500 rules, 1k-line CLAUDE.md, 20k files) is about 135 ms p50 for PreToolUse.
+Other fixtures, PreToolUse sequential p50 / p95: empty 49/65, 46/49, 49/77 (8 parallel p50 about 68); large 112/183, 123/179, 131/199 (8 parallel p50 about 175-190); huge (600 rules) 118/151, 113/145, 111/143 (8 parallel p50 about 175-205). A deny costs about the same as an allow; a pass about 20-30 ms more on the large fixtures. SessionStart on the large fixtures is about 335-365 ms p50 sequentially (it scans 1k CLAUDE.md lines and the files for anchors).
+
+The numbers move by 10-20 ms between runs and p95 over 24 samples is one or two slow processes, so read the p50. The launcher no longer forks on the way to node (one fewer `cat`, `dirname`, `mkdir` and `chmod` per call), and sets `NODE_COMPILE_CACHE` in the plugin data folder, which Node 22.1+ uses; an ordinary PreToolUse is now 65-66 ms p50 against 83 in the earlier measurement, but that was taken on another day and the changes were not measured one by one, so how much each contributes is not known. The earlier target of a warm PreToolUse p95 under 100 ms is reported, not enforced: it is met on the empty project and on the ordinary fixture in only some runs (69-105 ms), because most of it is process startup.
 
 ## Limits
 

@@ -5,7 +5,8 @@
 # Hooks often run without your shell's PATH (nvm, volta and fnm add node only in interactive shells),
 # so this looks in the usual install places too. With no node found, a hook exits 0 quietly; the MCP
 # server reports the problem on stderr.
-here="$(cd "$(dirname "$0")" && pwd)"
+# No forks on the way to node: a hook is a process per tool call, and every fork is milliseconds.
+case "$0" in */*) here="${0%/*}" ;; *) here=. ;; esac
 entry="$here/../dist/nsit.mjs"
 
 # Where to remember which node was found. Without the plugin data folder, a private per-user folder.
@@ -14,9 +15,11 @@ if [ -n "${CLAUDE_PLUGIN_DATA:-}" ]; then
 else
   data="${TMPDIR:-/tmp}/nsit-$(id -u)"
 fi
-mkdir -p "$data" 2>/dev/null && chmod 700 "$data" 2>/dev/null
+[ -d "$data" ] || { mkdir -p "$data" 2>/dev/null && chmod 700 "$data" 2>/dev/null; }
 [ -d "$data" ] && [ -O "$data" ] || data=""   # not ours: don't trust or write a cache there
 cache="${data:+$data/node-path}"
+# Node 22.1+ reuses compiled code of the bundle between runs (older Node ignores this).
+[ -n "$data" ] && export NODE_COMPILE_CACHE="$data/compile-cache"
 
 ok_node() { # ok_node <path>: executable and major version >= 20
   [ -x "$1" ] || return 1
@@ -27,7 +30,7 @@ find_node() {
   if [ -n "${NSIT_NODE:-}" ] && ok_node "$NSIT_NODE"; then echo "$NSIT_NODE"; return 0; fi
   # The cached path is trusted only while the binary is unchanged since it was checked.
   if [ -n "$cache" ] && [ -r "$cache" ]; then
-    c="$(cat "$cache")"
+    read -r c < "$cache"
     if [ -x "$c" ] && ! [ "$c" -nt "$cache" ]; then echo "$c"; return 0; fi
   fi
   for c in \
