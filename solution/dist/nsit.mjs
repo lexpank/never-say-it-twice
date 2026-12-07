@@ -558,9 +558,9 @@ function typePolicy(type, value, ctx, out) {
       return s;
     }
     case "stats": {
-      for (const e of Object.values(v)) for (const a of [...e.violations ?? [], ...e.saves ?? []]) if (known(a.action)) a.action = String(a.action).split(" ")[0] + " (withheld)";
+      for (const e of Object.values(v)) for (const a of [...e.violations ?? [], ...e.evidence ?? []]) if (known(a.action)) a.action = String(a.action).split(" ")[0] + " (withheld)";
       const s = clean3(v);
-      for (const e of Object.values(s)) for (const a of [...e.violations ?? [], ...e.saves ?? []]) a.action = clip(a.action, 200);
+      for (const e of Object.values(s)) for (const a of [...e.violations ?? [], ...e.evidence ?? []]) a.action = clip(a.action, 200);
       return s;
     }
     case "curate": {
@@ -1102,6 +1102,7 @@ function newId() {
 }
 
 // src/state/session.ts
+var ALT_WINDOW = 5;
 var LOCK_WAIT_MS = 800;
 var MAX_AGE_MS = 14 * 24 * 3600 * 1e3;
 function sessionsDir(root) {
@@ -1975,7 +1976,9 @@ var violationCount = (s) => s?.violations?.length ?? 0;
 var file2 = (root) => join8(memoryPaths(root).state, "stats.json");
 function readStats(root) {
   try {
-    return JSON.parse(readFileSync8(file2(root), "utf8"));
+    const st = JSON.parse(readFileSync8(file2(root), "utf8"));
+    for (const x of Object.values(st)) delete x.saves, delete x.savesTotal;
+    return st;
   } catch {
     return {};
   }
@@ -2481,18 +2484,21 @@ function usesRecommended(r, a) {
   const re = progs.map((w) => `(?<![\\w-])${esc2(w)}(?:[^\\w-]|$)`);
   return hits({ ...r, enforce: { mode: "remind", match: { commands: re } } }, a);
 }
-function recordSaves(root, sid, saves, action) {
-  if (!saves.length) return [];
+var LESSON_PROOF = 2;
+function recordEvidence(root, sid, items, action) {
+  if (!items.length) return [];
   const at2 = (/* @__PURE__ */ new Date()).toISOString();
   const lines = [];
   const proven = [];
   updateStats(root, (st) => {
-    for (const { rule, how } of saves) {
+    for (const { rule, kind, of } of items) {
       const x = st[rule.id] ??= { surfaced: 0 };
-      if (how !== "reminded" && !x.saves?.some((v) => v.session === sid && v.how !== "reminded")) lines.push(`\u{1F6E1} rule kept: ${rule.text} (${how === "recommended" ? "used the recommended tool" : how === "deny" ? "turned away by a block" : "reminded, left it alone"})`);
-      x.saves = [...x.saves ?? [], { at: at2, session: sid, how, action }].slice(-10);
-      x.savesTotal = (x.savesTotal ?? 0) + 1;
-      if (rule.probation && x.saves.filter((v) => v.how !== "reminded").length >= 2) proven.push(rule.id);
+      x[kind] = (x[kind] ?? 0) + 1;
+      if (kind === "reminded" || kind === "denied") continue;
+      if (!x.evidence?.some((v) => v.session === sid)) lines.push(`\u{1F6E1} rule kept: ${rule.text} (${kind === "confirmed" ? "you confirmed it" : "took the allowed way after a block or failure"})`);
+      x.evidence = [...x.evidence ?? [], { at: at2, session: sid, kind, action, ...of ? { of } : {} }].slice(-10);
+      const distinct = new Set(x.evidence.filter((v) => v.kind === "alternative").map((v) => v.of)).size;
+      if (rule.probation && (kind === "confirmed" || rule.kind === "lesson" && distinct >= LESSON_PROOF)) proven.push(rule.id);
     }
   });
   if (proven.length) {
@@ -2508,17 +2514,17 @@ function sinceLast(root) {
   const life = readLife(root);
   const from = life.summaryAt ?? "";
   const all = Object.values(readStats(root));
-  const saves = all.reduce((n2, x) => n2 + (x.saves ?? []).filter((v) => v.at > from && v.how !== "reminded").length, 0);
+  const saves = all.reduce((n2, x) => n2 + (x.evidence ?? []).filter((v) => v.at > from).length, 0);
   const breaks = all.reduce((n2, x) => n2 + (x.violations ?? []).filter((v) => v.at > from).length, 0);
   if (!saves && !breaks) return [];
   writeLife2(root, { ...life, summaryAt: (/* @__PURE__ */ new Date()).toISOString() });
   const n = (k, w) => `${k} ${w}${k === 1 ? "" : "s"}`;
-  return [`\u{1F6E1} last session: ${[saves ? n(saves, "save") : "", breaks ? n(breaks, "break") : ""].filter(Boolean).join(", ")} (details: /rules score)`];
+  return [`\u{1F6E1} last session: ${[saves ? `${saves} rule${saves === 1 ? "" : "s"} kept` : "", breaks ? n(breaks, "break") : ""].filter(Boolean).join(", ")} (details: /rules score)`];
 }
 var PROBATION_DAYS = 30;
 function decayProbation(root, now = Date.now()) {
   const stats = readStats(root);
-  const last = (r) => Math.max(0, ...[r.when, stats[r.id]?.lastSurfaced, ...(stats[r.id]?.saves ?? []).map((v) => v.at), ...(stats[r.id]?.violations ?? []).map((v) => v.at)].map((d) => Date.parse(d ?? "")).filter(Number.isFinite));
+  const last = (r) => Math.max(0, ...[r.when, stats[r.id]?.lastSurfaced, ...(stats[r.id]?.evidence ?? []).map((v) => v.at), ...(stats[r.id]?.violations ?? []).map((v) => v.at)].map((d) => Date.parse(d ?? "")).filter(Number.isFinite));
   const old = load(root).rules.filter((r) => r.probation && r.status === "active" && now - last(r) >= PROBATION_DAYS * 864e5).map((r) => r.id);
   if (!old.length) return 0;
   const at2 = new Date(now).toISOString();
@@ -2999,7 +3005,7 @@ function detect(prompt) {
 }
 
 // src/enforce/violations.ts
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 
 // src/learn/failure.ts
 import { createHash as createHash4 } from "node:crypto";
@@ -3308,6 +3314,26 @@ function proposals(root, r, all) {
 }
 var usable = (ps) => ps.filter((p) => p.kind !== "manual");
 
+// src/enforce/intent.ts
+import { createHash as createHash5 } from "node:crypto";
+var PMS2 = /* @__PURE__ */ new Set(["npm", "pnpm", "yarn", "bun"]);
+var ALIAS = { i: "install", add: "install", ci: "install", t: "test", "run-script": "run" };
+function intentKey(command) {
+  const p = parseCommand(command);
+  if (!p) return;
+  const w = p.program.split(" ");
+  const v = p.script ?? (w[1] === "-m" ? w[2] : w[1]);
+  if (!v) return PMS2.has(p.base) ? "install" : p.base;
+  return (ALIAS[v] ?? v).split(/[:_-]/)[0] || v;
+}
+function taskKey(a) {
+  if (a.command !== void 0) {
+    const k = intentKey(a.command);
+    return k && `bash:${k}`;
+  }
+  return a.path ? `file:${createHash5("sha1").update(a.path).digest("hex").slice(0, 12)}` : void 0;
+}
+
 // src/enforce/violations.ts
 var SAVE_TOOLS = /* @__PURE__ */ new Set(["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"]);
 var escalates = (r) => !r.probation && (!r.enforce || r.enforce.mode === "remind" && !r.enforce.lowered);
@@ -3324,7 +3350,7 @@ function actionOf(payload, root) {
 }
 var GRANT_MS = 5 * 6e4;
 var LABEL_MAX = 120;
-var fingerprint = (a) => createHash5("sha1").update(`${a.tool}
+var fingerprint = (a) => createHash6("sha1").update(`${a.tool}
 ${a.command !== void 0 ? a.command.trim().replace(/\s+/g, " ") : a.path}`).digest("hex");
 function prune2(s, t) {
   for (const [k, g] of Object.entries(s.grants)) if (g.expires <= t) delete s.grants[k];
@@ -3368,24 +3394,26 @@ var origin = (r) => r.id.startsWith("md_") ? r.source ? `${r.source.file}:${r.so
 var worksAs = (r) => [...r.text.matchAll(/`([^`]+)`/g)].map((m2) => m2[1]).find((f) => !hits(r, { tool: "Bash", command: f }));
 var blockedBy = (rules, a) => rules.filter((r) => r.enforce?.mode === "block" && !r.probation && isLive(r) && hits(r, a));
 var withoutPass = (s, blocked, fp, t = Date.now()) => blocked.filter((r) => !(s.grants[r.id]?.fp === fp && s.grants[r.id].expires > t));
-var noteDenied = (root, a, fp, miss, t, x) => {
+var noteDenied = (root, a, fp, miss, t, x, agent) => {
+  const key = taskKey(a);
+  if (key) x.alts = [...x.alts ?? [], ...miss.map((r) => ({ id: `d_${createHash6("sha1").update(`${r.id}${t}${x.calls[agent]}`).digest("hex").slice(0, 10)}`, rule: r.id, kind: "deny", agent, call: x.calls[agent] ?? 0, key }))].slice(-20);
   for (const r of miss) x.denials[r.id] = { fp, label: scrubClip((a.command ?? a.path ?? "").trim().replace(/\s+/g, " "), LABEL_MAX * 3, root), at: t };
   x.turn.denied = [.../* @__PURE__ */ new Set([...x.turn.denied ?? [], ...miss.map((r) => r.id)])].slice(-10);
 };
-var denyOp = (root, a, fp, miss, newOffers) => (x) => {
+var denyOp = (root, a, fp, miss, newOffers, agent = "main") => (x) => {
   const t = Date.now();
   prune2(x, t);
-  noteDenied(root, a, fp, miss, t, x);
+  noteDenied(root, a, fp, miss, t, x, agent);
   if (newOffers.length) x.offered = [...x.offered ?? [], ...newOffers].slice(-20);
 };
-var consumeOp = (root, a, fp, blocked, out) => (x) => {
+var consumeOp = (root, a, fp, blocked, out, agent = "main") => (x) => {
   const t = Date.now();
   prune2(x, t);
   const miss = withoutPass(x, blocked, fp, t);
   if (!miss.length) for (const r of blocked) delete x.grants[r.id];
   else {
     out.lost = miss;
-    noteDenied(root, a, fp, miss, t, x);
+    noteDenied(root, a, fp, miss, t, x, agent);
   }
 };
 function blockReason(root, denied, all, stats, offered) {
@@ -3466,7 +3494,7 @@ function recordViolations(root, payload, failed2 = false) {
     const quick = !failed2 && !!early?.ran && !early.shown.length;
     const store = quick ? void 0 : load(root);
     const hit = a && store && !payload.is_interrupt && !store.readOnly ? [...store.rules, ...mdRules(root, store.rules)].filter((r) => isLive(r) && (!failed2 || r.kind === "lesson") && hits(r, a)) : [];
-    const saves = [];
+    const evidence = [];
     let tally = {};
     const broken = updateSession(root, sid, (s) => {
       const p = s.pending[id];
@@ -3475,13 +3503,25 @@ function recordViolations(root, payload, failed2 = false) {
       delete s.tally;
       const ran = quick ? payload.is_interrupt ? [] : p?.ran ?? [] : hit.map((r) => r.id);
       if (!failed2) s.turn.ran = [...s.turn.ran ?? [], ...ran.filter((x) => !p?.passed.includes(x))].slice(-10);
+      const key = a && taskKey(a);
+      if (failed2 && key && !payload.is_interrupt) {
+        const mine2 = hit.filter((r) => r.kind === "lesson" && !p?.passed.includes(r.id));
+        s.alts = [...s.alts ?? [], ...mine2.map((r) => ({ id: `x_${createHash6("sha1").update(`${r.id}${id}`).digest("hex").slice(0, 10)}`, rule: r.id, kind: "failure", agent, call: s.calls[agent] ?? 0, key }))].slice(-20);
+      }
       if (!failed2 && !payload.is_interrupt && a && SAVE_TOOLS.has(a.tool)) {
         const done = new Set(s.turn.saved ?? []);
-        const add = (rid, how) => void (done.has(rid) || (done.add(rid), saves.push({ id: rid, how })));
-        for (const rid of p?.rec ?? []) add(rid, "recommended");
-        for (const rid of s.turn.denied ?? []) if (!ran.includes(rid)) add(rid, "deny");
+        for (const rid of p?.rec ?? []) if (!done.has(rid)) done.add(rid), evidence.push({ id: rid, kind: "reminded" });
         s.turn.denied = [];
         s.turn.saved = [...done].slice(-20);
+      }
+      const now = s.calls[agent] ?? 0;
+      for (const al of s.alts ?? []) if (!al.counted) al.counted = true, evidence.push({ id: al.rule, kind: "denied" });
+      if (s.alts) {
+        const ok2 = (al) => al.agent === agent && now - al.call > 0 && now - al.call <= ALT_WINDOW && !!key && al.key === key && !ran.includes(al.rule);
+        const worked = !failed2 && !payload.is_interrupt && a && SAVE_TOOLS.has(a.tool);
+        for (const al of s.alts.filter(ok2)) if (worked) evidence.push({ id: al.rule, kind: "alternative", of: al.id });
+        s.alts = s.alts.filter((al) => al.agent !== agent || now - al.call <= ALT_WINDOW && !(worked && ok2(al)));
+        if (!s.alts.length) delete s.alts;
       }
       if (!p) return [];
       for (const rid of p.showing) (s.delivered[agent] ??= {})[rid] = s.epoch;
@@ -3496,10 +3536,10 @@ function recordViolations(root, payload, failed2 = false) {
     if (!a) return;
     const action = actionLabel(root, a);
     const lines = broken.length ? countBreaks(root, sid, broken, action) : [];
-    if (saves.length) {
+    if (evidence.length) {
       const store2 = load(root);
       const rules = [...store2.rules, ...mdRules(root, store2.rules)];
-      lines.push(...recordSaves(root, sid, saves.flatMap((x) => rules.filter((r) => r.id === x.id).map((rule) => ({ rule, how: x.how }))), action));
+      lines.push(...recordEvidence(root, sid, evidence.flatMap((x) => rules.filter((r) => r.id === x.id).map((rule) => ({ rule, kind: x.kind, of: x.of }))), action));
     }
     return lines.length ? { systemMessage: lines.join("\n") } : void 0;
   } catch {
@@ -3525,6 +3565,15 @@ function asked(prompt, rules) {
       return !!re && testCapped(re, prompt);
     }) || !!m2.paths?.some((g) => prefix(g) && prompt.includes(prefix(g)));
   }).map((r) => r.id);
+}
+var KEEP_RULE = /^\s*(yes|yep|yeah|right|correct|exactly)\b.*\b(always|keep (that|it|this)|from now on|every time)\b/i;
+var HEDGE = /\b(not|never|but|except|unless|don'?t|only|if)\b|n't\b|\?/i;
+function confirmedRule(prompt, shown) {
+  if (prompt.length >= 80 || !KEEP_RULE.test(prompt) || HEDGE.test(prompt) || !shown.length) return;
+  if (shown.length === 1) return shown[0];
+  const w = words(prompt);
+  const named = shown.filter((r) => [...words(r.text)].some((x) => w.has(x)));
+  return named.length === 1 ? named[0] : void 0;
 }
 var AFFIRM = /^\s*(yes|yep|yeah|y|ok(ay)?|sure|go ahead|do it|proceed|fine|please do|confirmed?)\b/i;
 function askedQuestion(file3, prompt) {
@@ -3606,10 +3655,16 @@ var userPromptSubmit = (payload, root) => {
   }
   let saved = [];
   try {
+    const all = [...store.rules, ...mdRules(root, store.rules)];
+    const sure = store.readOnly ? void 0 : confirmedRule(prompt, all.filter((r) => isLive(r) && last.shown?.includes(r.id)));
+    if (sure) saved.push(...recordEvidence(root, sid, [{ rule: sure, kind: "confirmed" }], "user confirmed"));
+  } catch {
+  }
+  try {
     const kept = (last.reminded ?? []).filter((id) => !last.ran?.includes(id) && !last.broken.includes(id) && !last.saved?.includes(id));
     if (kept.length && !store.readOnly) {
       const rules = [...store.rules, ...mdRules(root, store.rules)];
-      saved = recordSaves(root, sid, rules.filter((r) => kept.includes(r.id) && isLive(r)).map((rule) => ({ rule, how: "reminded" })), "read, then left alone");
+      saved.push(...recordEvidence(root, sid, rules.filter((r) => kept.includes(r.id) && isLive(r)).map((rule) => ({ rule, kind: "reminded" })), "read, then left alone"));
     }
   } catch {
   }
@@ -3710,9 +3765,9 @@ var preToolUse = (payload, root) => {
   if (miss.length) {
     const { reason, newOffers } = reasoned(miss);
     try {
-      write(count2, denyOp(root, action, fp, miss, newOffers));
+      write(count2, denyOp(root, action, fp, miss, newOffers, agent));
     } catch {
-      quiet(count2, denyOp(root, action, fp, miss, newOffers));
+      quiet(count2, denyOp(root, action, fp, miss, newOffers, agent));
     }
     return deny(reason);
   }
@@ -3754,7 +3809,7 @@ var preToolUse = (payload, root) => {
   }
   const gate = {};
   try {
-    write(count2, consumeOp(root, action, fp, blocked, gate), (s) => gate.lost || ops.forEach((o) => o?.(s)));
+    write(count2, consumeOp(root, action, fp, blocked, gate, agent), (s) => gate.lost || ops.forEach((o) => o?.(s)));
   } catch {
     return deny(reasoned(blocked).reason);
   }
@@ -4350,7 +4405,7 @@ var remember = {
     const clash = res.value.updated ? "" : conflictsSection(root, saved.id, saved.text, saved.why, res.rules.filter((r) => r.id !== saved.id));
     if (clash) lines.push(clash);
     lines.push(...dryRun(root, saved));
-    if (saved.probation) lines.push(`On probation: it reminds but will not block until the user confirms it (update_rule id ${saved.id} confirm true) or it proves useful twice.`);
+    if (saved.probation) lines.push(`On probation: it reminds but will not block until the user confirms it (update_rule id ${saved.id} confirm true) or, for a lesson, the way round the failure works twice.`);
     if (absolute && !res.value.updated && !saved.probation) lines.push("\u26D4 blocking from the start (worded as absolute)");
     lines.push("Tell the user in one short line what you remembered.");
     return text2(lines.join("\n"));
@@ -4552,6 +4607,7 @@ var updateRule = {
     if (res.rejected.includes(id)) return text2("Not stored: the new text looked like a secret, so the rule is kept as it was. Store where the secret lives instead.", true);
     if (confirmed) audit(root, { event: "merge-confirmed", id, branch: confirmed });
     if (cleared) unstale(root, id);
+    if (args.confirm === true && cur?.probation) recordEvidence(root, "user", [{ rule: cur, kind: "confirmed" }], "update_rule confirm");
     if (args.enforce !== void 0) resetViolations(root, id);
     const lines = [`updated ${ruleLine(res.rules.find((r) => r.id === id))}`];
     if (missing.length) lines.push(`Not found, so not recorded: ${missing.join(", ")}.`);
@@ -4571,18 +4627,18 @@ function checkable(root, stored) {
 function scorecard(root, stored) {
   const stats = readStats(root);
   const md = mdRules(root, stored);
-  const rows = [...stored.filter((r) => r.status === "active"), ...md].map((r) => ({ r, x: stats[r.id], breaks: violationCount(stats[r.id]), saves: stats[r.id]?.savesTotal ?? 0, shown: stats[r.id]?.surfaced ?? 0 }));
+  const rows = [...stored.filter((r) => r.status === "active"), ...md].map((r) => ({ r, x: stats[r.id], breaks: violationCount(stats[r.id]), kept: (stats[r.id]?.alternative ?? 0) + (stats[r.id]?.confirmed ?? 0), any: ["reminded", "denied", "alternative", "confirmed"].reduce((n, k) => n + (stats[r.id]?.[k] ?? 0), 0), shown: stats[r.id]?.surfaced ?? 0 }));
   if (!rows.length) return "No rules to score yet.";
-  rows.sort((a, b) => b.breaks - a.breaks || a.saves - b.saves || b.shown - a.shown);
-  const lines = rows.map(({ r, x, breaks, saves, shown }) => {
+  rows.sort((a, b) => b.breaks - a.breaks || a.kept - b.kept || b.shown - a.shown);
+  const lines = rows.map(({ r, x, breaks, any, shown }) => {
     const age = Math.floor((Date.now() - Date.parse(r.when)) / 864e5);
-    const hint2 = breaks >= 2 && !r.backedBy && usable(proposals(root, r)).length ? ` \u2192 check it? broken ${breaks}\xD7: propose_check rule_id ${r.id}` : shown >= 10 && !saves && !breaks && matchOf(r) ? ` \u2192 retire? shown ${shown}\xD7, never saved or broken: /forget ${r.id}` : !shown && !breaks && age >= RETIRE_AFTER_DAYS && (r.scope.paths?.length || r.scope.commands?.length) ? ` \u2192 retire? never shown in ${age} days: /forget ${r.id}` : r.probation ? ` \u2192 confirm? learned, not confirmed: update_rule id ${r.id} confirm true` : "";
+    const hint2 = breaks >= 2 && !r.backedBy && usable(proposals(root, r)).length ? ` \u2192 check it? broken ${breaks}\xD7: propose_check rule_id ${r.id}` : shown >= 10 && !any && !breaks && matchOf(r) ? ` \u2192 retire? shown ${shown}\xD7, no sign it helped, never broken: /forget ${r.id}` : !shown && !breaks && age >= RETIRE_AFTER_DAYS && (r.scope.paths?.length || r.scope.commands?.length) ? ` \u2192 retire? never shown in ${age} days: /forget ${r.id}` : r.probation ? ` \u2192 confirm? learned, not confirmed: update_rule id ${r.id} confirm true` : "";
     const from = r.id.startsWith("md_") ? /written in (\S+:\d+)/.exec(r.why ?? "")?.[1] : void 0;
-    return `${r.id}  shown ${shown} \xB7 saves ${saves} \xB7 broken ${breaks} \xB7 ${r.enforce?.mode === "block" ? "block" : "remind"} \xB7 last ${day(x?.lastSurfaced)}  ${r.text}${from ? ` (${from})` : ""}${r.backedBy ? ` \u2714 ${r.backedBy}` : ""}${hint2}`;
+    return `${r.id}  shown ${shown} \xB7 reminded ${x?.reminded ?? 0} \xB7 denied ${x?.denied ?? 0} \xB7 alternative ${x?.alternative ?? 0} \xB7 confirmed ${x?.confirmed ?? 0} \xB7 broken ${breaks} \xB7 ${r.enforce?.mode === "block" ? "block" : "remind"} \xB7 last ${day(x?.lastSurfaced)}  ${r.text}${from ? ` (${from})` : ""}${r.backedBy ? ` \u2714 ${r.backedBy}` : ""}${hint2}`;
   });
   const sum = (f) => rows.reduce((n, v) => n + f(v), 0);
   const blocking = rows.filter((v) => v.r.enforce?.mode === "block").length;
-  lines.push(`Totals: ${sum((v) => v.shown)} shown, ${sum((v) => v.saves)} saves, ${sum((v) => v.breaks)} breaks, ${blocking} blocking`);
+  lines.push(`Totals: ${sum((v) => v.shown)} shown, ${sum((v) => v.x?.reminded ?? 0)} reminded, ${sum((v) => v.x?.denied ?? 0)} denied, ${sum((v) => v.x?.alternative ?? 0)} alternative, ${sum((v) => v.x?.confirmed ?? 0)} confirmed, ${sum((v) => v.breaks)} breaks, ${blocking} blocking`);
   const inj = injectedStats(root);
   if (inj) lines.push(`Context used: this session ~${kchars(inj.latest.chars)} (${inj.latest.events} message${inj.latest.events === 1 ? "" : "s"} added) \xB7 avg ~${kchars(inj.avg)}/session (cap ${kchars(MAX_SESSION_CHARS)})`);
   return lines.join("\n");
@@ -4600,7 +4656,7 @@ var listRules = {
       status: { type: "string", enum: ["active", "all"], description: "active (default) or all, including expired, stale and superseded" },
       path: { type: "string", description: "Only rules that apply to this project-relative path (plus project-wide ones)" },
       query: { type: "string", description: "Only rules containing these words" },
-      view: { type: "string", enum: ["list", "score"], description: "score: a scorecard per rule (shown, saves, breaks), worst first, with what to do about each. Print it as is." }
+      view: { type: "string", enum: ["list", "score"], description: "score: a scorecard per rule (shown, reminded, denied, alternative, confirmed, broken; rule kept means only alternative and confirmed), worst first, with what to do about each. Print it as is." }
     },
     additionalProperties: false
   },

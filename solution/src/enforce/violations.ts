@@ -6,7 +6,7 @@ import { load, mutate } from "../store/store.ts";
 import { relativeTo } from "../store/paths.ts";
 import { createHash } from "node:crypto";
 import { scrubClip } from "../secrets/scrub.ts";
-import { agentKey, readSession, updateSession, type Op, type Pending, type SessionState } from "../state/session.ts";
+import { ALT_WINDOW, agentKey, readSession, updateSession, type Alt, type Op, type Pending, type SessionState } from "../state/session.ts";
 import { countSurfaced, updateStats, violationCount, type Stats } from "../state/stats.ts";
 import { actionLabel } from "../learn/failure.ts";
 import { inClaudeMd } from "../curate/report.ts";
@@ -15,8 +15,8 @@ import { audit } from "../util/log.ts";
 import { mdRules } from "./mdrules.ts";
 import { hits, type Action } from "./match.ts";
 import { proposals, usable } from "./checks.ts";
-import { recordSaves, usesRecommended } from "./saves.ts";
-import type { SaveHow } from "../state/stats.ts";
+import { recordEvidence, usesRecommended, type Kind } from "./saves.ts";
+import { taskKey } from "./intent.ts";
 
 const SAVE_TOOLS = new Set(["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
@@ -100,16 +100,18 @@ export const blockedBy = (rules: Rule[], a: Action): Rule[] => rules.filter((r) 
 /** Which of these rules have no unexpired pass for this very action in the session state. */
 export const withoutPass = (s: SessionState, blocked: Rule[], fp: string, t = Date.now()): Rule[] => blocked.filter((r) => !(s.grants[r.id]?.fp === fp && s.grants[r.id]!.expires > t));
 
-const noteDenied = (root: string, a: Action, fp: string, miss: Rule[], t: number, x: SessionState) => {
+const noteDenied = (root: string, a: Action, fp: string, miss: Rule[], t: number, x: SessionState, agent: string) => {
+  const key = taskKey(a);
+  if (key) x.alts = [...(x.alts ?? []), ...miss.map((r) => ({ id: `d_${createHash("sha1").update(`${r.id}${t}${x.calls[agent]}`).digest("hex").slice(0, 10)}`, rule: r.id, kind: "deny" as const, agent, call: x.calls[agent] ?? 0, key }))].slice(-20);
   for (const r of miss) x.denials[r.id] = { fp, label: scrubClip((a.command ?? a.path ?? "").trim().replace(/\s+/g, " "), LABEL_MAX * 3, root), at: t };
   x.turn.denied = [...new Set([...(x.turn.denied ?? []), ...miss.map((r) => r.id)])].slice(-10);
 };
 
 /** Deny decided from the session snapshot: remember what was denied (for allow_once), the turn's denials and the offers made. No pass is touched. */
-export const denyOp = (root: string, a: Action, fp: string, miss: Rule[], newOffers: string[]): Op => (x) => {
+export const denyOp = (root: string, a: Action, fp: string, miss: Rule[], newOffers: string[], agent = "main"): Op => (x) => {
   const t = Date.now();
   prune(x, t);
-  noteDenied(root, a, fp, miss, t, x);
+  noteDenied(root, a, fp, miss, t, x, agent);
   if (newOffers.length) x.offered = [...(x.offered ?? []), ...newOffers].slice(-20);
 };
 
@@ -117,14 +119,14 @@ export const denyOp = (root: string, a: Action, fp: string, miss: Rule[], newOff
  * Pass decided from the snapshot: use the passes up, in the same locked write as everything else the call records. A pass counts only if,
  * under the lock, every blocking rule still has one; otherwise (another call used it first) the call is denied: out.lost, and nothing else of the call is recorded.
  */
-export const consumeOp = (root: string, a: Action, fp: string, blocked: Rule[], out: { lost?: Rule[] }): Op => (x) => {
+export const consumeOp = (root: string, a: Action, fp: string, blocked: Rule[], out: { lost?: Rule[] }, agent = "main"): Op => (x) => {
   const t = Date.now();
   prune(x, t);
   const miss = withoutPass(x, blocked, fp, t);
   if (!miss.length) for (const r of blocked) delete x.grants[r.id];
   else {
     out.lost = miss;
-    noteDenied(root, a, fp, miss, t, x);
+    noteDenied(root, a, fp, miss, t, x, agent);
   }
 };
 
@@ -227,7 +229,7 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
     const quick = !failed && !!early?.ran && !early.shown.length;
     const store = quick ? undefined : load(root);
     const hit = a && store && !payload.is_interrupt && !store.readOnly ? [...store.rules, ...mdRules(root, store.rules)].filter((r) => isLive(r) && (!failed || r.kind === "lesson") && hits(r, a)) : [];
-    const saves: { id: string; how: SaveHow }[] = [];
+    const evidence: { id: string; kind: Kind; of?: string }[] = [];
     let tally: Record<string, number> = {};
     const broken = updateSession(root, sid, (s) => {
       const p = s.pending[id];
@@ -236,13 +238,27 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
       delete s.tally;
       const ran = quick ? (payload.is_interrupt ? [] : p?.ran ?? []) : hit.map((r) => r.id);
       if (!failed) s.turn.ran = [...(s.turn.ran ?? []), ...ran.filter((x) => !p?.passed.includes(x))].slice(-10); // a pass was the user's say-so: no blame
+      const key = a && taskKey(a);
+      if (failed && key && !payload.is_interrupt) {
+        // a lesson's command failed: a later success at the same task, not hitting the lesson, is the way round it
+        const mine = hit.filter((r) => r.kind === "lesson" && !p?.passed.includes(r.id));
+        s.alts = [...(s.alts ?? []), ...mine.map((r) => ({ id: `x_${createHash("sha1").update(`${r.id}${id}`).digest("hex").slice(0, 10)}`, rule: r.id, kind: "failure" as const, agent, call: s.calls[agent] ?? 0, key }))].slice(-20);
+      }
       if (!failed && !payload.is_interrupt && a && SAVE_TOOLS.has(a.tool)) {
         const done = new Set(s.turn.saved ?? []);
-        const add = (rid: string, how: SaveHow) => void (done.has(rid) || (done.add(rid), saves.push({ id: rid, how })));
-        for (const rid of p?.rec ?? []) add(rid, "recommended");
-        for (const rid of s.turn.denied ?? []) if (!ran.includes(rid)) add(rid, "deny");
+        for (const rid of p?.rec ?? []) if (!done.has(rid)) (done.add(rid), evidence.push({ id: rid, kind: "reminded" })); // used the recommended program unprompted: no proof it was the rule
         s.turn.denied = [];
         s.turn.saved = [...done].slice(-20);
+      }
+      // denies are counted once (here: PreToolUse writes one session record); an alternative must follow within ALT_WINDOW calls of the same agent
+      const now = s.calls[agent] ?? 0;
+      for (const al of s.alts ?? []) if (!al.counted) (al.counted = true), evidence.push({ id: al.rule, kind: "denied" });
+      if (s.alts) {
+        const ok = (al: Alt) => al.agent === agent && now - al.call > 0 && now - al.call <= ALT_WINDOW && !!key && al.key === key && !ran.includes(al.rule);
+        const worked = !failed && !payload.is_interrupt && a && SAVE_TOOLS.has(a.tool);
+        for (const al of s.alts.filter(ok)) if (worked) evidence.push({ id: al.rule, kind: "alternative", of: al.id });
+        s.alts = s.alts.filter((al) => al.agent !== agent || (now - al.call <= ALT_WINDOW && !(worked && ok(al)))); // answered or out of window
+        if (!s.alts.length) delete s.alts;
       }
       if (!p) return [];
       for (const rid of p.showing) (s.delivered[agent] ??= {})[rid] = s.epoch;
@@ -258,10 +274,10 @@ export function recordViolations(root: string, payload: HookPayload, failed = fa
     if (!a) return;
     const action = actionLabel(root, a);
     const lines = broken.length ? countBreaks(root, sid, broken, action) : [];
-    if (saves.length) {
+    if (evidence.length) {
       const store = load(root);
       const rules = [...store.rules, ...mdRules(root, store.rules)];
-      lines.push(...recordSaves(root, sid, saves.flatMap((x) => rules.filter((r) => r.id === x.id).map((rule) => ({ rule, how: x.how }))), action));
+      lines.push(...recordEvidence(root, sid, evidence.flatMap((x) => rules.filter((r) => r.id === x.id).map((rule) => ({ rule, kind: x.kind, of: x.of }))), action));
     }
     return lines.length ? { systemMessage: lines.join("\n") } : undefined;
   } catch {

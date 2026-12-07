@@ -17,58 +17,59 @@ import { session } from "./helpers/session.ts";
 
 const call = (name: string, args: Record<string, unknown>, root: string) => ({ text: runTool(TOOLS.find((t) => t.name === name)!, args, root).content[0]!.text });
 const claudeMd = (root: string, ...lines: string[]) => writeFileSync(join(root, "CLAUDE.md"), lines.map((l) => `- ${l}\n`).join(""));
-const saves = (root: string, id: string) => readStats(root)[id]?.saves ?? [];
-const only = (root: string) => Object.entries(readStats(root)).filter(([, x]) => x.saves?.length);
+const evidence = (root: string, id: string) => readStats(root)[id]?.evidence ?? [];
+const reminded = (root: string) => Object.entries(readStats(root)).filter(([, x]) => x.reminded);
 
-test("S13 T1 saves: the recommended form counts once per turn; the 🛡 line only the first time per session", () => {
+test("S13 T1 evidence: the recommended form counts once per turn, as reminded only (no proof, no 🛡 line)", () => {
   const { root, turn, cmd } = session();
   claudeMd(root, "Use pnpm, never npm");
   turn();
-  const a = cmd("pnpm install");
-  assert.match(a.post!.json.systemMessage, /^🛡 rule kept: Use pnpm, never npm \(used the recommended tool\)$/);
+  assert.equal(cmd("pnpm install").post!.json, null);
   assert.equal(cmd("pnpm test").post!.json, null, "once per turn");
-  assert.equal(only(root).length, 1);
-  assert.equal(only(root)[0]![1].savesTotal, 1);
+  assert.equal(reminded(root).length, 1);
+  assert.equal(reminded(root)[0]![1].reminded, 1);
   turn();
-  assert.equal(cmd("pnpm test").post!.json, null, "counted, but no second line this session");
-  assert.equal(only(root)[0]![1].savesTotal, 2);
-  assert.equal(only(root)[0]![1].saves![0]!.how, "recommended");
+  cmd("pnpm test");
+  assert.equal(reminded(root)[0]![1].reminded, 2);
+  assert.equal(reminded(root)[0]![1].alternative, undefined);
 });
 
-test("S13 T1 saves: not for the wrong program, a broken rule, or a rule the context has not seen", () => {
+test("S13 T1 evidence: not for the wrong program, a broken rule, or a rule the context has not seen", () => {
   const { root, turn, cmd } = session();
   claudeMd(root, "Use pnpm, never npm");
   turn();
   assert.equal(cmd("yarn install").post!.json, null);
   assert.equal(cmd("echo pnpm").post!.json, null);
-  assert.equal(only(root).length, 0);
+  assert.equal(reminded(root).length, 0);
   // a stored rule is not seen until shown: a subagent never saw it
   const s = session();
   mutate(s.root, (rules) => ({ rules: [...rules, rule({ id: "r_p", text: "Use pnpm, not npm", scope: { commands: ["\\bnpm\\b"] } })], value: 0 }));
   s.turn();
   assert.equal(s.cmd("pnpm install", { agent_id: "sub1" }).post!.json, null);
-  assert.equal(only(s.root).length, 0);
+  assert.equal(reminded(s.root).length, 0);
   assert.equal(s.cmd("pnpm install").post!.json, null, "not shown yet either (pnpm is not its trigger)");
 });
 
-test("S13 T1 saves: turned away by a deny, when the next call avoids the rule", () => {
+test("S13 T1 evidence: a deny, then the same task done another way: one verified alternative, linked to the deny", () => {
   const { root, turn, cmd } = session();
   mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_p", text: "Use pnpm, not npm", scope: { commands: ["\\bnpm\\b"] }, enforce: { mode: "block" } })], value: 0 }));
   turn();
   const d = cmd("npm install");
   assert.equal(d.pre.json.hookSpecificOutput.permissionDecision, "deny");
-  assert.equal(saves(root, "r_p").length, 0);
+  assert.equal(evidence(root, "r_p").length, 0);
   const ok = cmd("pnpm install");
-  assert.match(ok.post!.json.systemMessage, /🛡 rule kept: Use pnpm, not npm \(turned away by a block\)/);
-  assert.deepEqual(saves(root, "r_p").map((x) => x.how), ["deny"]);
+  assert.match(ok.post!.json.systemMessage, /🛡 rule kept: Use pnpm, not npm \(took the allowed way/);
+  assert.deepEqual(evidence(root, "r_p").map((x) => x.kind), ["alternative"]);
+  assert.match(evidence(root, "r_p")[0]!.of!, /^d_/);
+  assert.equal(readStats(root).r_p!.denied, 1);
   // denied again: no save
   turn();
   cmd("npm i");
   cmd("npm i");
-  assert.equal(saves(root, "r_p").length, 1);
+  assert.equal(evidence(root, "r_p").length, 1);
 });
 
-test("S13 T1 saves: reminded on a Read and no edit hit the rule: counted at the next prompt", () => {
+test("S13 T1 evidence: reminded on a Read and no edit hit the rule: counted at the next prompt", () => {
   const { root, run, turn, act } = session();
   mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_g", text: "Never edit src/gen/", kind: "constraint", scope: { paths: ["src/gen/**"] } })], value: 0 }));
   mkdirSync(join(root, "src/gen"), { recursive: true });
@@ -77,21 +78,22 @@ test("S13 T1 saves: reminded on a Read and no edit hit the rule: counted at the 
   assert.match(r.pre.json.hookSpecificOutput.additionalContext, /Never edit src\/gen/);
   const next = run("user-prompt-submit", { prompt: "thanks, next" });
   assert.equal(next.json?.systemMessage, undefined, "a plain reminder is stats only: no 🛡 line");
-  assert.equal(saves(root, "r_g")[0]!.how, "reminded");
+  assert.equal(readStats(root).r_g!.reminded, 1);
   // an edit that hits the rule cancels it
   act("Read", { file_path: join(root, "src/gen/a.ts") });
   act("Edit", { file_path: join(root, "src/gen/a.ts"), old_string: "a", new_string: "b" });
   run("user-prompt-submit", { prompt: "ok" });
-  assert.equal(saves(root, "r_g").length, 1);
+  assert.equal(readStats(root).r_g!.reminded, 1);
 });
 
-test("S13 T1 session start: one line on what the rules did since last time", () => {
+test("S13 T1 session start: one line on what the rules did since last time (breaks, and alternatives or confirmations)", () => {
   const { root, run, turn, cmd } = session();
   claudeMd(root, "Use pnpm, never npm");
   turn();
-  cmd("pnpm install");
+  cmd("npm i");
+  cmd("npm i"); // a break, so there is something to tell
   const first = run("session-start", { source: "startup" });
-  assert.match(first.json.systemMessage, /🛡 last session: 1 save \(details: \/rules score\)$/);
+  assert.match(first.json.systemMessage, /🛡 last session: 1 break \(details: \/rules score\)$/);
   assert.equal(run("session-start", { source: "startup" }).json?.systemMessage, undefined, "told once");
 });
 
@@ -104,16 +106,16 @@ test("S13 T2 scorecard: worst first, hints, an md rule row, totals", () => {
   }));
   updateStats(root, (st) => {
     st.r_a = { surfaced: 12 };
-    st.r_b = { surfaced: 4, savesTotal: 2, violations: [{ at: "2026-12-01T00:00:00Z", session: "s", action: "x" }, { at: "2026-12-01T00:00:00Z", session: "s", action: "x" }] };
+    st.r_b = { surfaced: 4, alternative: 2, reminded: 1, violations: [{ at: "2026-12-01T00:00:00Z", session: "s", action: "x" }, { at: "2026-12-01T00:00:00Z", session: "s", action: "x" }] };
   });
   turn();
-  cmd("pnpm install"); // a save for the md rule
+  cmd("pnpm install"); // reminded, for the md rule
   const out = call("list_rules", { view: "score" }, root).text.split("\n");
-  assert.match(out[0]!, /^r_b {2}shown 4 · saves 2 · broken 2 · block · last not yet {2}Use make build$/);
-  assert.match(out.find((l) => l.startsWith("r_a"))!, /shown 12 · saves 0 · broken 0 · remind .*→ retire\? shown 12×, never saved or broken: \/forget r_a$/);
-  assert.match(out.find((l) => l.startsWith("md_"))!, /saves 1 · broken 0 .* Use pnpm, never npm \(CLAUDE\.md:1\)$/);
+  assert.match(out[0]!, /^r_b {2}shown 4 · reminded 1 · denied 0 · alternative 2 · confirmed 0 · broken 2 · block · last not yet {2}Use make build$/);
+  assert.match(out.find((l) => l.startsWith("r_a"))!, /shown 12 · reminded 0 · denied 0 · alternative 0 · confirmed 0 · broken 0 · remind .*→ retire\? shown 12×, no sign it helped, never broken: \/forget r_a$/);
+  assert.match(out.find((l) => l.startsWith("md_"))!, /reminded 1 · denied 0 · alternative 0 · confirmed 0 · broken 0 .* Use pnpm, never npm \(CLAUDE\.md:1\)$/);
   assert.match(out.find((l) => l.startsWith("r_old"))!, /→ retire\? never shown in \d+ days: \/forget r_old$/);
-  assert.match(out.at(-1)!, /^Totals: 16 shown, 3 saves, 2 breaks, 1 blocking$/);
+  assert.match(out.at(-1)!, /^Totals: 16 shown, 2 reminded, 0 denied, 2 alternative, 0 confirmed, 2 breaks, 1 blocking$/);
   assert.equal(call("list_rules", { view: "score" }, tempProject()).text, "No rules to score yet.");
 });
 
@@ -179,7 +181,7 @@ test("S13 T4 RULES.md: grouped, ordered, no counters, Ended capped, written on e
   const endedLines = lines.slice(lines.indexOf("## Ended") + 1);
   assert.equal(endedLines.length, 10);
   assert.equal(endedLines[0], "- ~~Old 11~~ — retired 2026-11-12 (retired with update_rule)");
-  assert.doesNotMatch(md, /shown|saves|broken/);
+  assert.doesNotMatch(md, /shown|reminded|alternative|broken/);
   // forget removes the line
   call("forget", { id: "r_a" }, root);
   assert.doesNotMatch(readFileSync(join(root, ".claude/memory/RULES.md"), "utf8"), /Keep it short/);
@@ -211,7 +213,7 @@ test("S13 T5 dry run: what the new rule would and would not match; the recommend
   delete process.env.CLAUDE_PLUGIN_DATA;
 });
 
-test("S13 T6 probation: learned rules start on it, never block, and leave it by confirm, a user re-remember or 2 saves", () => {
+test("S13 T6 probation: learned rules start on it, never block, and leave it by confirm, a user re-remember or the lesson test", () => {
   const { root, turn, cmd } = session();
   const learned = call("remember", { text: "Use pnpm, not npm", source: "claude", commands: ["\\bnpm\\b"] }, root).text;
   const id = /\[(r_\w+)\]/.exec(learned)![1]!;
@@ -239,19 +241,6 @@ test("S13 T6 probation: learned rules start on it, never block, and leave it by 
   assert.match(again, /already remembered/);
   call("remember", { text: "never run rm -rf dist" }, root);
   assert.equal(load(root).rules.find((r) => r.who === "failure")!.probation, undefined);
-});
-
-test("S13 T6 probation: two saves confirm a learned rule", () => {
-  const { root, turn, cmd } = session();
-  mutate(root, (rules) => ({ rules: [...rules, rule({ id: "r_l", text: "Use pnpm, not npm", who: "claude", probation: true, scope: { commands: ["\\bnpm\\b"] } })], value: 0 }));
-  turn();
-  cmd("npm --version"); // a hit (not forbidden-form specific): shows the rule, so it is seen
-  turn();
-  cmd("pnpm i");
-  assert.equal(load(root).rules[0]!.probation, true, "one save is not enough");
-  turn();
-  cmd("pnpm i");
-  assert.equal(load(root).rules[0]!.probation, undefined);
 });
 
 test("S13 T6 probation: a learned rule that never came up for 30 days is retired; user rules and busy ones stay", () => {

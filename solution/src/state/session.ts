@@ -35,6 +35,10 @@ export type FailedCommand = {
   at: string;
   resolved?: boolean;
 };
+/** A deny, or a failed lesson command, waiting for the alternative that would count as evidence (ids are never stored in stats beyond `of`). */
+export type Alt = { id: string; rule: string; kind: "deny" | "failure"; agent: string; /** the agent's tool-call count at the deny */ call: number; /** see taskKey */ key: string; /** already added to the rule's denied count */ counted?: true };
+/** The alternative must come within this many tool calls of the deny or failure. */
+export const ALT_WINDOW = 5;
 export type SessionState = {
   /** Which project the session belongs to (a hash of its folder): the plugin's data folder is shared by all projects. */
   project?: string;
@@ -69,6 +73,8 @@ export type SessionState = {
   bash: string[];
   /** Rules for which a block already offered propose_check this session (once is enough). */
   offered?: string[];
+  /** Denies and lesson failures awaiting a verified alternative (the last 20) */
+  alts?: Alt[];
   turn: Turn;
 };
 

@@ -102,9 +102,9 @@ export const preToolUse: Handler = (payload, root) => {
     const { reason, newOffers } = reasoned(miss);
     // A lost denial record would make a later allow_once refuse: try once more with what is left of the budget.
     try {
-      write(count, denyOp(root, action, fp, miss, newOffers));
+      write(count, denyOp(root, action, fp, miss, newOffers, agent));
     } catch {
-      quiet(count, denyOp(root, action, fp, miss, newOffers));
+      quiet(count, denyOp(root, action, fp, miss, newOffers, agent));
     }
     return deny(reason);
   }
@@ -146,7 +146,7 @@ export const preToolUse: Handler = (payload, root) => {
   // The pass is used up in the same locked write as the rest, and counts only if that write succeeds.
   const gate: { lost?: Rule[] } = {};
   try {
-    write(count, consumeOp(root, action, fp, blocked, gate), (s) => gate.lost || ops.forEach((o) => o?.(s)));
+    write(count, consumeOp(root, action, fp, blocked, gate, agent), (s) => gate.lost || ops.forEach((o) => o?.(s)));
   } catch {
     return deny(reasoned(blocked).reason); // no pass: the deny stands
   }

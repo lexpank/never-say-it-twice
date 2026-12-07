@@ -34,7 +34,7 @@ test("L5 probation: a rule on probation with enforce block does not block; once 
   assert.equal(cmd("npm i").pre.json.hookSpecificOutput.permissionDecision, "deny");
 });
 
-test("L4 probation: reminded saves go to stats only: no 🛡 line, no way out of probation", () => {
+test("L4 probation: reminded goes to stats only: no 🛡 line, no way out of probation", () => {
   const { root, run, turn, act } = session();
   add(root, rule({ id: "r_g", text: "Never edit src/gen/", kind: "constraint", who: "claude", probation: true, scope: { paths: ["src/gen/**"] } }));
   mkdirSync(join(root, "src/gen"), { recursive: true });
@@ -45,7 +45,7 @@ test("L4 probation: reminded saves go to stats only: no 🛡 line, no way out of
     assert.equal(next.json?.systemMessage, undefined, "no 🛡 for a plain Read");
     run("session-start", { source: "clear" }); // so the next Read is reminded again
   }
-  assert.equal(readStats(root).r_g!.savesTotal, 3, "still recorded");
+  assert.equal(readStats(root).r_g!.reminded, 3, "still recorded");
   assert.equal(load(root).rules[0]!.probation, true);
 });
 
@@ -212,7 +212,7 @@ test("M1: CLAUDE.md rules show in the scorecard, list_rules and the briefing bef
   const root = tempProject();
   claudeMd(root, "Use pnpm, never npm");
   const id = mdRules(root, [])[0]!.id;
-  assert.match(call("list_rules", { view: "score" }, root).text, new RegExp(`${id}  shown 0 · saves 0 · broken 0 .*Use pnpm, never npm`));
+  assert.match(call("list_rules", { view: "score" }, root).text, new RegExp(`${id}  shown 0 · reminded 0 · denied 0 · alternative 0 · confirmed 0 · broken 0 .*Use pnpm, never npm`));
   assert.match(call("list_rules", {}, root).text, new RegExp(`\\[${id}\\] Use pnpm, never npm`));
   const r = runHook("session-start", { session_id: "m1", cwd: root, hook_event_name: "SessionStart", source: "startup" }, root);
   assert.match(r.json.hookSpecificOutput.additionalContext, /watches 1 rule from CLAUDE\.md/);

@@ -8,10 +8,12 @@ import { ensureMemoryDir } from "../store/store.ts";
 import { persist } from "../store/persist.ts";
 
 export type Violation = { at: string; session: string; action: string };
-export type SaveHow = "recommended" | "deny" | "reminded";
-/** A time the rule demonstrably steered Claude. */
-export type Save = { at: string; session: string; how: SaveHow; action: string };
-export type RuleStats = { surfaced: number; lastSurfaced?: string; violations?: Violation[]; /** the last 10 saves */ saves?: Save[]; savesTotal?: number; /** the session that saved the rule */ session?: string };
+/** Proof a rule steered Claude: a verified alternative after a deny or failure (of: its id), or the user's confirmation. */
+export type Evidence = { at: string; session: string; kind: "alternative" | "confirmed"; action: string; of?: string };
+/** What propose_check generated for the rule (hash of that text) and the last result of verifying the check (key: mtimes it was verified at). */
+export type CheckProof = { file: string; hash: string; key?: string; proven?: boolean; reason?: string };
+/** reminded: shown, then Claude took the right way unprompted; denied: a block happened; alternative/confirmed: evidence (see Evidence). */
+export type RuleStats = { surfaced: number; lastSurfaced?: string; violations?: Violation[]; reminded?: number; denied?: number; alternative?: number; confirmed?: number; /** the last 10 */ evidence?: Evidence[]; check?: CheckProof; /** the session that saved the rule */ session?: string };
 export type Stats = Record<string, RuleStats>;
 
 export const violationCount = (s?: RuleStats): number => (s?.violations?.length ?? 0);
@@ -20,7 +22,10 @@ const file = (root: string) => join(memoryPaths(root).state, "stats.json");
 
 export function readStats(root: string): Stats {
   try {
-    return JSON.parse(readFileSync(file(root), "utf8")) as Stats;
+    const st = JSON.parse(readFileSync(file(root), "utf8")) as Stats;
+    // before S22 a single "saves" count mixed weak and strong evidence: it is dropped, never read as alternative/confirmed
+    for (const x of Object.values<Record<string, unknown>>(st as never)) (delete x.saves, delete x.savesTotal);
+    return st;
   } catch {
     return {};
   }

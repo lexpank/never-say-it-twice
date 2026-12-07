@@ -13,7 +13,7 @@ import { mdRules } from "../enforce/mdrules.ts";
 import { matchOf } from "../enforce/match.ts";
 import { safeRegex, testCapped } from "../enforce/saferegex.ts";
 import { countBreaks } from "../enforce/violations.ts";
-import { recordSaves } from "../enforce/saves.ts";
+import { recordEvidence } from "../enforce/saves.ts";
 
 const CORRECTION = /^\s*(no,|stop using\b|don'?t use\b|i (told|said|asked) you|i said|we don'?t|why did you|you (used|ran)|not \w+[,!]? (use|run))|\b(i told you|we said)\b/i;
 
@@ -35,6 +35,19 @@ export function asked(prompt: string, rules: Rule[]): string[] {
       return !!m.commands?.some((c) => { const re = safeRegex(c); return !!re && testCapped(re, prompt); }) || !!m.paths?.some((g) => prefix(g) && prompt.includes(prefix(g)));
     })
     .map((r) => r.id);
+}
+
+// A reply that keeps the rule itself ("yes, always do that"), not one that allows the action ("yes, go ahead"). Small and conservative: it needs both parts and no hedge.
+const KEEP_RULE = /^\s*(yes|yep|yeah|right|correct|exactly)\b.*\b(always|keep (that|it|this)|from now on|every time)\b/i;
+const HEDGE = /\b(not|never|but|except|unless|don'?t|only|if)\b|n't\b|\?/i;
+
+/** The one rule the user's reply confirms: shown by the last turn's tool calls, and the only one the reply refers to (or the only one shown). None when unsure. */
+export function confirmedRule(prompt: string, shown: Rule[]): Rule | undefined {
+  if (prompt.length >= 80 || !KEEP_RULE.test(prompt) || HEDGE.test(prompt) || !shown.length) return;
+  if (shown.length === 1) return shown[0];
+  const w = words(prompt);
+  const named = shown.filter((r) => [...words(r.text)].some((x) => w.has(x)));
+  return named.length === 1 ? named[0] : undefined; // several shown and no clear reference: counts for none
 }
 
 const AFFIRM = /^\s*(yes|yep|yeah|y|ok(ay)?|sure|go ahead|do it|proceed|fine|please do|confirmed?)\b/i;
@@ -128,12 +141,19 @@ export const userPromptSubmit: Handler = (payload, root) => {
     /* not counted */
   }
   let saved: string[] = [];
+  try {
+    const all = [...store.rules, ...mdRules(root, store.rules)];
+    const sure = store.readOnly ? undefined : confirmedRule(prompt, all.filter((r) => isLive(r) && last.shown?.includes(r.id)));
+    if (sure) saved.push(...recordEvidence(root, sid, [{ rule: sure, kind: "confirmed" }], "user confirmed"));
+  } catch {
+    /* not counted */
+  }
   // Reminded on a Read, and no edit hit the rule by turn end: the reminder was enough.
   try {
     const kept = (last.reminded ?? []).filter((id) => !last.ran?.includes(id) && !last.broken.includes(id) && !last.saved?.includes(id));
     if (kept.length && !store.readOnly) {
       const rules = [...store.rules, ...mdRules(root, store.rules)];
-      saved = recordSaves(root, sid, rules.filter((r) => kept.includes(r.id) && isLive(r)).map((rule) => ({ rule, how: "reminded" as const })), "read, then left alone");
+      saved.push(...recordEvidence(root, sid, rules.filter((r) => kept.includes(r.id) && isLive(r)).map((rule) => ({ rule, kind: "reminded" as const })), "read, then left alone"));
     }
   } catch {
     /* not counted */

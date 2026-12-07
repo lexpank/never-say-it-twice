@@ -94,9 +94,9 @@ function typePolicy(type: PersistType, value: unknown, ctx: ScrubContext, out: R
     }
     case "stats": {
       // an action is a command family or "Tool path"; one holding a .env value is withheld
-      for (const e of Object.values<any>(v)) for (const a of [...(e.violations ?? []), ...(e.saves ?? [])]) if (known(a.action)) a.action = String(a.action).split(" ")[0] + " (withheld)";
+      for (const e of Object.values<any>(v)) for (const a of [...(e.violations ?? []), ...(e.evidence ?? [])]) if (known(a.action)) a.action = String(a.action).split(" ")[0] + " (withheld)";
       const s = clean(v);
-      for (const e of Object.values<any>(s)) for (const a of [...(e.violations ?? []), ...(e.saves ?? [])]) a.action = clip(a.action, 200);
+      for (const e of Object.values<any>(s)) for (const a of [...(e.violations ?? []), ...(e.evidence ?? [])]) a.action = clip(a.action, 200);
       return s;
     }
     case "curate": {

@@ -22,6 +22,7 @@ import { dryRun } from "../enforce/dryrun.ts";
 import { mdRules } from "../enforce/mdrules.ts";
 import { isLive } from "../recall/select.ts";
 import { injectedStats, MAX_SESSION_CHARS } from "../state/session.ts";
+import { recordEvidence } from "../enforce/saves.ts";
 import { readStats, updateStats, violationCount } from "../state/stats.ts";
 import { conflictsSection, curate as curateReport, RETIRE_AFTER_DAYS } from "../curate/report.ts";
 
@@ -328,7 +329,7 @@ const remember: Tool = {
     const clash = res.value.updated ? "" : conflictsSection(root, saved.id, saved.text, saved.why, res.rules.filter((r) => r.id !== saved.id));
     if (clash) lines.push(clash);
     lines.push(...dryRun(root, saved));
-    if (saved.probation) lines.push(`On probation: it reminds but will not block until the user confirms it (update_rule id ${saved.id} confirm true) or it proves useful twice.`);
+    if (saved.probation) lines.push(`On probation: it reminds but will not block until the user confirms it (update_rule id ${saved.id} confirm true) or, for a lesson, the way round the failure works twice.`);
     if (absolute && !res.value.updated && !saved.probation) lines.push("⛔ blocking from the start (worded as absolute)");
     lines.push("Tell the user in one short line what you remembered.");
     return text(lines.join("\n"));
@@ -545,6 +546,7 @@ const updateRule: Tool = {
     if (res.rejected.includes(id)) return text("Not stored: the new text looked like a secret, so the rule is kept as it was. Store where the secret lives instead.", true);
     if (confirmed) audit(root, { event: "merge-confirmed", id, branch: confirmed });
     if (cleared) unstale(root, id);
+    if (args.confirm === true && cur?.probation) recordEvidence(root, "user", [{ rule: cur, kind: "confirmed" }], "update_rule confirm"); // the user's say-so (approval-gated), counted as such
     if (args.enforce !== undefined) resetViolations(root, id);
     const lines = [`updated ${ruleLine(res.rules.find((r) => r.id === id)!)}`];
     if (missing.length) lines.push(`Not found, so not recorded: ${missing.join(", ")}.`);
@@ -571,23 +573,23 @@ function checkable(root: string, stored: Rule[]): string[] {
 export function scorecard(root: string, stored: Rule[]): string {
   const stats = readStats(root);
   const md = mdRules(root, stored); // CLAUDE.md rules are watched from the start, so they score from the start
-  const rows = [...stored.filter((r) => r.status === "active"), ...md].map((r) => ({ r, x: stats[r.id], breaks: violationCount(stats[r.id]), saves: stats[r.id]?.savesTotal ?? 0, shown: stats[r.id]?.surfaced ?? 0 }));
+  const rows = [...stored.filter((r) => r.status === "active"), ...md].map((r) => ({ r, x: stats[r.id], breaks: violationCount(stats[r.id]), kept: (stats[r.id]?.alternative ?? 0) + (stats[r.id]?.confirmed ?? 0), any: ["reminded", "denied", "alternative", "confirmed"].reduce((n, k) => n + ((stats[r.id] as Record<string, number> | undefined)?.[k] ?? 0), 0), shown: stats[r.id]?.surfaced ?? 0 }));
   if (!rows.length) return "No rules to score yet.";
-  rows.sort((a, b) => b.breaks - a.breaks || a.saves - b.saves || b.shown - a.shown);
-  const lines = rows.map(({ r, x, breaks, saves, shown }) => {
+  rows.sort((a, b) => b.breaks - a.breaks || a.kept - b.kept || b.shown - a.shown);
+  const lines = rows.map(({ r, x, breaks, any, shown }) => {
     const age = Math.floor((Date.now() - Date.parse(r.when)) / 86_400_000);
     const hint =
       breaks >= 2 && !r.backedBy && usable(proposals(root, r)).length ? ` → check it? broken ${breaks}×: propose_check rule_id ${r.id}`
-      : shown >= 10 && !saves && !breaks && matchOf(r) ? ` → retire? shown ${shown}×, never saved or broken: /forget ${r.id}`
+      : shown >= 10 && !any && !breaks && matchOf(r) ? ` → retire? shown ${shown}×, no sign it helped, never broken: /forget ${r.id}`
       : !shown && !breaks && age >= RETIRE_AFTER_DAYS && (r.scope.paths?.length || r.scope.commands?.length) ? ` → retire? never shown in ${age} days: /forget ${r.id}`
       : r.probation ? ` → confirm? learned, not confirmed: update_rule id ${r.id} confirm true`
       : "";
     const from = r.id.startsWith("md_") ? /written in (\S+:\d+)/.exec(r.why ?? "")?.[1] : undefined;
-    return `${r.id}  shown ${shown} · saves ${saves} · broken ${breaks} · ${r.enforce?.mode === "block" ? "block" : "remind"} · last ${day(x?.lastSurfaced)}  ${r.text}${from ? ` (${from})` : ""}${r.backedBy ? ` ✔ ${r.backedBy}` : ""}${hint}`;
+    return `${r.id}  shown ${shown} · reminded ${x?.reminded ?? 0} · denied ${x?.denied ?? 0} · alternative ${x?.alternative ?? 0} · confirmed ${x?.confirmed ?? 0} · broken ${breaks} · ${r.enforce?.mode === "block" ? "block" : "remind"} · last ${day(x?.lastSurfaced)}  ${r.text}${from ? ` (${from})` : ""}${r.backedBy ? ` ✔ ${r.backedBy}` : ""}${hint}`;
   });
   const sum = (f: (v: (typeof rows)[number]) => number) => rows.reduce((n, v) => n + f(v), 0);
   const blocking = rows.filter((v) => v.r.enforce?.mode === "block").length;
-  lines.push(`Totals: ${sum((v) => v.shown)} shown, ${sum((v) => v.saves)} saves, ${sum((v) => v.breaks)} breaks, ${blocking} blocking`);
+  lines.push(`Totals: ${sum((v) => v.shown)} shown, ${sum((v) => v.x?.reminded ?? 0)} reminded, ${sum((v) => v.x?.denied ?? 0)} denied, ${sum((v) => v.x?.alternative ?? 0)} alternative, ${sum((v) => v.x?.confirmed ?? 0)} confirmed, ${sum((v) => v.breaks)} breaks, ${blocking} blocking`);
   const inj = injectedStats(root);
   if (inj) lines.push(`Context used: this session ~${kchars(inj.latest.chars)} (${inj.latest.events} message${inj.latest.events === 1 ? "" : "s"} added) · avg ~${kchars(inj.avg)}/session (cap ${kchars(MAX_SESSION_CHARS)})`);
   return lines.join("\n");
@@ -608,7 +610,7 @@ const listRules: Tool = {
       status: { type: "string", enum: ["active", "all"], description: "active (default) or all, including expired, stale and superseded" },
       path: { type: "string", description: "Only rules that apply to this project-relative path (plus project-wide ones)" },
       query: { type: "string", description: "Only rules containing these words" },
-      view: { type: "string", enum: ["list", "score"], description: "score: a scorecard per rule (shown, saves, breaks), worst first, with what to do about each. Print it as is." },
+      view: { type: "string", enum: ["list", "score"], description: "score: a scorecard per rule (shown, reminded, denied, alternative, confirmed, broken; rule kept means only alternative and confirmed), worst first, with what to do about each. Print it as is." },
     },
     additionalProperties: false,
   },
