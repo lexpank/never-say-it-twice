@@ -279,7 +279,7 @@ export function sweep(root: string, opts: SweepOpts = {}): { changes: Change[]; 
   if (!rules.length) return { changes: retired, checked: 0, notes: migrated };
   const g = newG(root, opts.budgetMs);
   const life = readLife(root);
-  const before = JSON.stringify(life);
+  const delta = new Map<string, { why: string; at: string } | undefined>(); // the stale flags this sweep sets or clears
   const c: Ctx = { root, g, git: hasGit(g), now: new Date(), life, moves: opts.moves ?? [], notes: [], sets: new Map(), squash: {} };
   const clean = (t: string) => scrub(t, contextFor(root)).text;
   const at = c.now.toISOString();
@@ -301,8 +301,7 @@ export function sweep(root: string, opts: SweepOpts = {}): { changes: Change[]; 
       continue;
     }
     if (JSON.stringify(fresh.get(r.id)?.anchors) !== evaluated.get(r.id)!.anchors) continue;
-    if (v.status === "stale") life.stale[r.id] = { why, at };
-    else delete life.stale[r.id];
+    delta.set(r.id, v.status === "stale" ? { why, at } : undefined);
     changes.push({ id: r.id, text: r.text, from: r.status, to: v.status, why });
   }
   if (expired.size) {
@@ -320,18 +319,20 @@ export function sweep(root: string, opts: SweepOpts = {}): { changes: Change[]; 
     }).value;
     for (const id of done) {
       const r = rules.find((x) => x.id === id)!;
-      delete life.stale[id];
+      delta.set(id, undefined);
       changes.push({ id, text: r.text, from: r.status, to: "expired", why: expired.get(id)!.why });
     }
   }
   if (!opts.only) life.squash = c.squash; // only what was used now: old tips drop out
   else Object.assign(life.squash, c.squash);
-  if (JSON.stringify(life) !== before) {
-    try {
-      writeLife(root, life);
-    } catch {
-      /* the state is a nicety: the next sweep works it out again */
-    }
+  try {
+    // Written onto the file as it is now: a flag someone else changed meanwhile (update_rule status active) stays.
+    const cur = readLife(root);
+    const out: Life = { ...cur, tips: life.tips, bases: life.bases, squash: life.squash, stale: { ...cur.stale } };
+    for (const [id, v] of delta) v ? (out.stale[id] = v) : delete out.stale[id];
+    if (JSON.stringify(out) !== JSON.stringify(cur)) writeLife(root, out);
+  } catch {
+    /* the state is a nicety: the next sweep works it out again */
   }
   if (changes.length) audit(root, { event: "lifecycle", changes: changes.map((x) => ({ id: x.id, to: x.to, why: x.why })) });
   return { changes, checked: rules.length, notes: [...migrated, ...c.notes] };

@@ -2514,7 +2514,7 @@ function sweep(root, opts = {}) {
   if (!rules.length) return { changes: retired, checked: 0, notes: migrated };
   const g = newG(root, opts.budgetMs);
   const life = readLife(root);
-  const before = JSON.stringify(life);
+  const delta = /* @__PURE__ */ new Map();
   const c = { root, g, git: hasGit(g), now: /* @__PURE__ */ new Date(), life, moves: opts.moves ?? [], notes: [], sets: /* @__PURE__ */ new Map(), squash: {} };
   const clean3 = (t) => scrub(t, contextFor(root)).text;
   const at2 = c.now.toISOString();
@@ -2535,8 +2535,7 @@ function sweep(root, opts = {}) {
       continue;
     }
     if (JSON.stringify(fresh.get(r.id)?.anchors) !== evaluated.get(r.id).anchors) continue;
-    if (v.status === "stale") life.stale[r.id] = { why, at: at2 };
-    else delete life.stale[r.id];
+    delta.set(r.id, v.status === "stale" ? { why, at: at2 } : void 0);
     changes.push({ id: r.id, text: r.text, from: r.status, to: v.status, why });
   }
   if (expired.size) {
@@ -2553,17 +2552,18 @@ function sweep(root, opts = {}) {
     }).value;
     for (const id of done) {
       const r = rules.find((x) => x.id === id);
-      delete life.stale[id];
+      delta.set(id, void 0);
       changes.push({ id, text: r.text, from: r.status, to: "expired", why: expired.get(id).why });
     }
   }
   if (!opts.only) life.squash = c.squash;
   else Object.assign(life.squash, c.squash);
-  if (JSON.stringify(life) !== before) {
-    try {
-      writeLife2(root, life);
-    } catch {
-    }
+  try {
+    const cur = readLife(root);
+    const out = { ...cur, tips: life.tips, bases: life.bases, squash: life.squash, stale: { ...cur.stale } };
+    for (const [id, v] of delta) v ? out.stale[id] = v : delete out.stale[id];
+    if (JSON.stringify(out) !== JSON.stringify(cur)) writeLife2(root, out);
+  } catch {
   }
   if (changes.length) audit(root, { event: "lifecycle", changes: changes.map((x) => ({ id: x.id, to: x.to, why: x.why })) });
   return { changes, checked: rules.length, notes: [...migrated, ...c.notes] };

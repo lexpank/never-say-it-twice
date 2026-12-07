@@ -93,3 +93,16 @@ test("X7: files listed but not checked out (sparse checkout) do not expire the r
   sweep(d);
   assert.deepEqual(["r_sp", "r_ok"].map((i) => get(d, i).status), ["active", "expired"]);
 });
+
+test("X6: a stale flag cleared while the sweep runs stays cleared; the sweep's own flags are still written", () => {
+  const d = tempRepo();
+  write(d, "src/b.ts"), git(d, "add", "."), git(d, "commit", "-q", "-m", "b");
+  put(d, rule({ id: "r_s", anchors: ["src/b.ts", "src/a"] }));
+  rmSync(join(d, "src/b.ts"));
+  sweep(d);
+  assert.ok(readLife(d).stale["r_s"]);
+  put(d, rule({ id: "r_n", anchors: ["src/b.ts"] }));
+  sweep(d, { beforeCommit: () => void call(d, { id: "r_s", status: "active" }) });
+  assert.equal(readLife(d).stale["r_s"], undefined);
+  assert.ok(readLife(d).stale["r_n"]);
+});
