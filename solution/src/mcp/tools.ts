@@ -14,6 +14,7 @@ import { anchorMissing, deriveAnchors, existingAnchors, fixedPrefix } from "../l
 import { branchTips, defaultBranch, hasGit, newG } from "../lifecycle/git.ts";
 import { staleBlock, sweep } from "../lifecycle/sweep.ts";
 import { matchOf } from "../enforce/match.ts";
+import { notEnforceable, renderTable } from "../enforce/actions.ts";
 import { proposals, usable } from "../enforce/checks.ts";
 import { dryRun } from "../enforce/dryrun.ts";
 import { mdRules } from "../enforce/mdrules.ts";
@@ -145,6 +146,8 @@ function parseEnforce(v: unknown, root: string): Partial<Enforce> | undefined {
   if (e.mode !== undefined && e.mode !== "remind" && e.mode !== "block") throw new InputError("enforce.mode must be remind or block");
   const m = (e.match ?? {}) as Record<string, unknown>;
   const tools = strList(m.tools, "enforce.match.tools");
+  const bad = notEnforceable(tools);
+  if (bad.length) throw new InputError(`enforce.match.tools: ${bad.join(", ")} cannot be enforced. A rule can only block these:\n${renderTable()}`);
   const paths = cleanPaths(strList(m.paths, "enforce.match.paths"), root);
   const commands = checkRegexes(strList(m.commands, "enforce.match.commands"));
   const match = tools || paths || commands ? { ...(tools ? { tools } : {}), ...(paths ? { paths } : {}), ...(commands ? { commands } : {}) } : undefined;
@@ -155,7 +158,7 @@ function parseEnforce(v: unknown, root: string): Partial<Enforce> | undefined {
 function needMatch(r: Rule): void {
   const m = matchOf(r);
   if (r.enforce?.mode === "block" && !(m?.commands?.length || m?.paths?.length || m?.tools?.some((t) => t !== "Bash")))
-    throw new InputError("nothing to block: this rule names no forbidden action. Give enforce.match with the forbidden form (tools other than Bash, paths, or commands regexes), or put paths in its scope; commands in the scope count only when the text says not to run them (\"not X\", \"never X\").");
+    throw new InputError("nothing to block: this rule names no forbidden action. Give enforce.match with the forbidden form (paths, or commands regexes), or word the rule as a clear negative (\"never edit docs/generated/\", \"not X\"). A scope only says where the rule is shown.");
 }
 
 /** A changed enforce starts the count again, so a lowered rule is not blocked again by old violations. */
@@ -593,7 +596,7 @@ const listRules: Tool = {
     const stats = readStats(root);
     const lines = rules.map((r) => {
       const n = violationCount(stats[r.id]);
-      const meta = [r.probation ? "🌱 learned, unconfirmed" : "", r.enforce?.mode === "block" ? "⛔ block" : "", n ? `⚠ broken ${n}×` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
+      const meta = [r.probation ? "🌱 learned, unconfirmed" : "", r.enforce?.mode === "block" ? "⛔ block" : "", notEnforceable(r.enforce?.match?.tools).length ? `not enforceable: ${notEnforceable(r.enforce?.match?.tools).join(", ")}` : "", n ? `⚠ broken ${n}×` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
       return `- [${r.id}] ${r.text}${r.why ? ` (why: ${r.why})` : ""} — ${meta.join(" · ")}`;
     });
     return text(lines.join("\n"));

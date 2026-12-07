@@ -193,6 +193,17 @@ Values: `true/false`, `auto/ask`, `1/0`, `yes/no`, `on/off`. `NSIT_NODE` points 
 
 ### What counts as a break
 
+A rule can only enforce these actions (one table in `src/enforce/actions.ts`; remember and update_rule refuse any other tool, and Glob and Grep only remind):
+
+<!-- enforce-table -->
+| Action | Tools | Matched by | What counts |
+|---|---|---|---|
+| run | `Bash` | commands | a command whose start matches a regex |
+| write | `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `Bash` | paths | an edit, or a Bash rm/mv/cp/redirect/sed -i onto a matching path |
+| commit | `Bash` | paths (tools: []) | git add / git commit of a matching path |
+| read | `Read` | paths | reading a matching file |
+<!-- /enforce-table -->
+
 - A break is counted only after the rule was shown to Claude, and at most once per rule per turn.
 - Not counted: an action the prompt itself asks for; "yes" to a question Claude asked; the undo after a user correction.
 - The 2nd break blocks the rule; an absolutely worded rule ("never ever") blocks at once.

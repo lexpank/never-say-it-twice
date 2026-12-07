@@ -3,12 +3,12 @@
 import type { Rule } from "../store/schema.ts";
 import { normPath, tokenMatchesAny } from "../recall/glob.ts";
 import { relativeTo } from "../store/paths.ts";
+import { EDIT_TOOLS, isEnforceable } from "./actions.ts";
 
 /** root: the project folder, to turn absolute paths in a command into project paths. */
 export type Action = { tool: string; path?: string; command?: string; root?: string };
 type Match = NonNullable<NonNullable<Rule["enforce"]>["match"]>;
 
-const EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 export const FORBID = /\b(?:not|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
 
 /** A forbid clause runs to the next , ; dash, ": ", "(" or sentence end: a "." inside a name (deploy.sh) or a backtick span does not end it. */
@@ -40,7 +40,11 @@ export function forbiddenCommands(text: string, commands: string[]): string[] {
 /** The forbidden action of a rule, or nothing when the rule is not enforceable (preferences, "always do X", an unclear forbidden form). */
 export function matchOf(r: Rule): Match | undefined {
   const e = r.enforce?.match;
-  if (e) return e.paths && !e.tools ? { ...e, tools: EDIT_TOOLS } : e;
+  if (e) {
+    if (e.tools?.length && !e.tools.some(isEnforceable)) return undefined; // a hand-edited Grep rule enforces nothing
+    const tools = e.tools?.filter(isEnforceable) ?? (e.paths ? EDIT_TOOLS : undefined);
+    return { ...e, ...(tools ? { tools } : {}) };
+  }
   const s = r.scope;
   if (r.kind === "constraint" && s.paths?.length) return { tools: EDIT_TOOLS, paths: s.paths };
   const commands = r.kind === "lesson" ? s.commands : s.commands && forbiddenCommands(r.text, s.commands);

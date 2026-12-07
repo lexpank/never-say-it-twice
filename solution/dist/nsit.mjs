@@ -1422,8 +1422,20 @@ function pathsIn(text3) {
 import { existsSync as existsSync7, readFileSync as readFileSync9 } from "node:fs";
 import { join as join7 } from "node:path";
 
+// src/enforce/actions.ts
+var ENFORCEABLE = [
+  { action: "run", tools: ["Bash"], matcher: "commands", how: "a command whose start matches a regex" },
+  { action: "write", tools: ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"], matcher: "paths", how: "an edit, or a Bash rm/mv/cp/redirect/sed -i onto a matching path" },
+  { action: "commit", tools: ["Bash"], matcher: "paths (tools: [])", how: "git add / git commit of a matching path" },
+  { action: "read", tools: ["Read"], matcher: "paths", how: "reading a matching file" }
+];
+var ENFORCE_TOOLS = [...new Set(ENFORCEABLE.flatMap((a) => a.tools))];
+var EDIT_TOOLS = ENFORCEABLE[1].tools.filter((t) => t !== "Bash");
+var isEnforceable = (tool2) => ENFORCE_TOOLS.some((t) => t.toLowerCase() === tool2.toLowerCase());
+var notEnforceable = (tools) => (tools ?? []).filter((t) => !isEnforceable(t));
+var renderTable = () => ["| Action | Tools | Matched by | What counts |", "|---|---|---|---|", ...ENFORCEABLE.map((a) => `| ${a.action} | ${a.tools.map((t) => `\`${t}\``).join(", ")} | ${a.matcher} | ${a.how} |`)].join("\n");
+
 // src/enforce/match.ts
-var EDIT_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 var FORBID = /\b(?:not|never|avoid|instead of|stop using|don'?t|do not)\b/gi;
 var CLAUSE = /^(?:`[^`]*`|(?! [-–—] |[—–]|: |\()[^.;,\n`]|\.(?=\S))*/;
 var regex = (p) => {
@@ -1446,7 +1458,11 @@ function forbiddenCommands(text3, commands) {
 }
 function matchOf(r) {
   const e = r.enforce?.match;
-  if (e) return e.paths && !e.tools ? { ...e, tools: EDIT_TOOLS } : e;
+  if (e) {
+    if (e.tools?.length && !e.tools.some(isEnforceable)) return void 0;
+    const tools = e.tools?.filter(isEnforceable) ?? (e.paths ? EDIT_TOOLS : void 0);
+    return { ...e, ...tools ? { tools } : {} };
+  }
   const s = r.scope;
   if (r.kind === "constraint" && s.paths?.length) return { tools: EDIT_TOOLS, paths: s.paths };
   const commands = r.kind === "lesson" ? s.commands : s.commands && forbiddenCommands(r.text, s.commands);
@@ -3220,7 +3236,7 @@ var userPromptSubmit = (payload, root) => {
 };
 
 // src/hooks/pre-tool.ts
-var FILE_TOOLS = /* @__PURE__ */ new Set(["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"]);
+var FILE_TOOLS = new Set(ENFORCE_TOOLS.filter((t) => t !== "Bash"));
 var preToolUse = (payload, root) => {
   const name = payload.tool_name;
   if (isOwnTool(name)) {
@@ -3690,6 +3706,9 @@ function parseEnforce(v, root) {
   if (e.mode !== void 0 && e.mode !== "remind" && e.mode !== "block") throw new InputError("enforce.mode must be remind or block");
   const m2 = e.match ?? {};
   const tools = strList(m2.tools, "enforce.match.tools");
+  const bad = notEnforceable(tools);
+  if (bad.length) throw new InputError(`enforce.match.tools: ${bad.join(", ")} cannot be enforced. A rule can only block these:
+${renderTable()}`);
   const paths = cleanPaths(strList(m2.paths, "enforce.match.paths"), root);
   const commands = checkRegexes(strList(m2.commands, "enforce.match.commands"));
   const match = tools || paths || commands ? { ...tools ? { tools } : {}, ...paths ? { paths } : {}, ...commands ? { commands } : {} } : void 0;
@@ -3698,7 +3717,7 @@ function parseEnforce(v, root) {
 function needMatch(r) {
   const m2 = matchOf(r);
   if (r.enforce?.mode === "block" && !(m2?.commands?.length || m2?.paths?.length || m2?.tools?.some((t) => t !== "Bash")))
-    throw new InputError('nothing to block: this rule names no forbidden action. Give enforce.match with the forbidden form (tools other than Bash, paths, or commands regexes), or put paths in its scope; commands in the scope count only when the text says not to run them ("not X", "never X").');
+    throw new InputError('nothing to block: this rule names no forbidden action. Give enforce.match with the forbidden form (paths, or commands regexes), or word the rule as a clear negative ("never edit docs/generated/", "not X"). A scope only says where the rule is shown.');
 }
 function resetViolations(root, id) {
   try {
@@ -4096,7 +4115,7 @@ var listRules = {
     const stats = readStats(root);
     const lines = rules.map((r) => {
       const n = violationCount(stats[r.id]);
-      const meta = [r.probation ? "\u{1F331} learned, unconfirmed" : "", r.enforce?.mode === "block" ? "\u26D4 block" : "", n ? `\u26A0 broken ${n}\xD7` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
+      const meta = [r.probation ? "\u{1F331} learned, unconfirmed" : "", r.enforce?.mode === "block" ? "\u26D4 block" : "", notEnforceable(r.enforce?.match?.tools).length ? `not enforceable: ${notEnforceable(r.enforce?.match?.tools).join(", ")}` : "", n ? `\u26A0 broken ${n}\xD7` : "", `${r.who}, ${r.when.slice(0, 10)}`, describeScope(r), describeExpiry(r), all && r.status !== "active" ? r.status : "", r.ended?.why ?? ""].filter(Boolean);
       return `- [${r.id}] ${r.text}${r.why ? ` (why: ${r.why})` : ""} \u2014 ${meta.join(" \xB7 ")}`;
     });
     return text2(lines.join("\n"));

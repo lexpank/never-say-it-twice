@@ -9,6 +9,7 @@ import { agentKey, countCall, capNote, overBudget, updateSession } from "../stat
 import { relativeTo } from "../store/paths.ts";
 import type { Action } from "../enforce/match.ts";
 import { matchOf } from "../enforce/match.ts";
+import { ENFORCE_TOOLS } from "../enforce/actions.ts";
 import { mdRules } from "../enforce/mdrules.ts";
 import { cleanCommand } from "../learn/failure.ts";
 import { pathRuleIds } from "../enforce/saves.ts";
@@ -16,7 +17,7 @@ import { denyReason, notePending, stickyRules } from "../enforce/violations.ts";
 
 export { relativeTo };
 
-const FILE_TOOLS = new Set(["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"]);
+const FILE_TOOLS = new Set(ENFORCE_TOOLS.filter((t) => t !== "Bash")); // what can be denied comes from the table; Glob and Grep only recall
 
 export const preToolUse: Handler = (payload, root) => {
   const name = payload.tool_name;
