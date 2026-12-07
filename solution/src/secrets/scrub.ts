@@ -383,7 +383,11 @@ export function scrubDeep<T>(value: T, ctx: ScrubContext, out: Redaction[] = [],
   if (Array.isArray(value)) return value.map((v) => scrubDeep(v, ctx, out, strict, key)) as T;
   if (value && typeof value === "object") {
     const res: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) res[k] = scrubDeep(v, ctx, out, strict, k);
+    for (const [k, v] of Object.entries(value)) {
+      const kr = scrub(k, ctx);
+      if (kr.text !== k) out.push(...kr.redactions); // a key that would change is dropped with its value
+      else res[k] = scrubDeep(v, ctx, out, strict, k);
+    }
     return res as T;
   }
   return value;

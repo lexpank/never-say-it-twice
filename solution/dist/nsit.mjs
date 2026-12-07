@@ -437,7 +437,11 @@ function scrubDeep(value, ctx, out = [], strict = false, key) {
   if (Array.isArray(value)) return value.map((v) => scrubDeep(v, ctx, out, strict, key));
   if (value && typeof value === "object") {
     const res = {};
-    for (const [k, v] of Object.entries(value)) res[k] = scrubDeep(v, ctx, out, strict, k);
+    for (const [k, v] of Object.entries(value)) {
+      const kr = scrub(k, ctx);
+      if (kr.text !== k) out.push(...kr.redactions);
+      else res[k] = scrubDeep(v, ctx, out, strict, k);
+    }
     return res;
   }
   return value;

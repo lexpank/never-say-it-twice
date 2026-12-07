@@ -199,3 +199,9 @@ test("N1-N3, P3: composite .env values, parser, escaped boundaries, process env 
   assert.ok(vals.includes("Rd5m8z"));
   assert.ok(!vals.includes("/usr/lib/git-core/askpass-helper"));
 });
+
+test("N4: an object key that would be redacted is dropped with its value", () => {
+  const key = fakeSecrets()[2]!.value;
+  const out = scrubDeep({ ok: "fine", [key]: "v", nested: { [key]: 1, keep: 2 } }, { envValues: [] });
+  assert.deepEqual(out, { ok: "fine", nested: { keep: 2 } });
+});
