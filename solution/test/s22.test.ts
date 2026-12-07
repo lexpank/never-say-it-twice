@@ -126,7 +126,7 @@ test("S22 T3 old stats (a single saves count) are read without crashing and are 
 });
 
 // ---- backed_by counts only when proven ----
-import { chmodSync, existsSync, readFileSync, utimesSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, utimesSync } from "node:fs";
 import { git, tempRepo } from "./helpers/repo.ts";
 import { runHook } from "./helpers/run.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -310,8 +310,25 @@ test("S22.1 L4 a call issued in parallel with the deny (before it) is not its al
   s.turn();
   s.pre("Bash", { command: "pnpm install" }, { tool_use_id: "toolu_par" }); // issued first, finishes after the deny
   s.cmd("npm install");
+  s.cmd("echo other"); // the agent's call count moves on before the slow call finishes
   s.post("Bash", { command: "pnpm install" }, { tool_use_id: "toolu_par" });
   assert.equal(alt(s.root, "r_p").length, 0);
   s.cmd("pnpm install"); // issued after the deny
   assert.equal(alt(s.root, "r_p").length, 1);
+});
+
+test("S22.1 L5 the task key of an unknown program or word is a hash, not the raw word", async () => {
+  const { intentKey } = await import("../src/enforce/intent.ts");
+  const odd = "deploy-" + "Zq9xT2vLmP8k".toLowerCase(); // a script name of the user's own
+  assert.equal(intentKey("npm install"), "install");
+  assert.equal(intentKey("mysecrettool --x"), intentKey("mysecrettool --y"));
+  for (const c of ["mysecrettool --x", `npm run ${odd}`, "othertool zq9xt2vlmp8k"]) assert.doesNotMatch(intentKey(c)!, /mysecrettool|zq9xt2|^deploy-/);
+  const s = session();
+  add(s.root, block("r_p"));
+  s.turn();
+  s.cmd("mysecrettool zq9xt2vlmp8k");
+  s.cmd("npm install");
+  const sessions = join(s.data, "sessions");
+  const all = readdirSync(sessions).map((f) => readFileSync(join(sessions, f), "utf8")).join("");
+  assert.doesNotMatch(all, /"key":"bash:(mysecrettool|zq9xt2)/);
 });

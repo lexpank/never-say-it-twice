@@ -3478,14 +3478,15 @@ function recordFailure(root, sig, command, error) {
 // src/enforce/intent.ts
 import { createHash as createHash6 } from "node:crypto";
 var PMS2 = /* @__PURE__ */ new Set(["npm", "pnpm", "yarn", "bun"]);
+var KNOWN2 = new Set("install test build push pull commit add run lint format start dev deploy publish clean check fetch clone checkout merge rebase status diff migrate typecheck tsc serve watch up down make cargo go git docker pytest".split(" "));
 var ALIAS = { i: "install", add: "install", ci: "install", t: "test", "run-script": "run" };
 function intentKey(command) {
   const p = parseCommand(command);
   if (!p) return;
   const w = p.program.split(" ");
   const v = p.script ?? (w[1] === "-m" ? w[2] : w[1]);
-  if (!v) return PMS2.has(p.base) ? "install" : p.base;
-  return (ALIAS[v] ?? v).split(/[:_-]/)[0] || v;
+  const k = !v ? PMS2.has(p.base) ? "install" : p.base : (ALIAS[v] ?? v).split(/[:_-]/)[0] || v;
+  return KNOWN2.has(k) ? k : `h${createHash6("sha1").update(k).digest("hex").slice(0, 8)}`;
 }
 function taskKey(a) {
   if (a.command !== void 0) {
