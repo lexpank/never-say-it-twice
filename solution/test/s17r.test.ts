@@ -77,8 +77,8 @@ test("S17.1 R2 approval text: whitespace squashed, a too-long command is refused
 });
 
 test("S17.1 R4 allow_once names the other rules that still block the same action", () => {
-  const { pre, run } = setup([{ id: "r_inst", text: "No installs", scope: { commands: ["npm install"] }, enforce: { mode: "block" } }]);
+  const { pre, run } = setup([{ id: "r_instaaaa", text: "No installs", scope: { commands: ["npm install"] }, enforce: { mode: "block" } }]);
   assert.equal(pre("Bash", { command: "npm install a" }).permissionDecision, "deny");
   const o = run("pre-tool-use", { tool_name: `${OWN}allow_once`, tool_input: { rule_id: "r_pnpm", reason: "r" } }).json?.hookSpecificOutput;
-  assert.match(o.permissionDecisionReason, /also blocked by r_inst: a separate approval is needed/);
+  assert.match(o.permissionDecisionReason, /also blocked by r_instaaaa: a separate approval is needed/);
 });
