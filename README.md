@@ -6,7 +6,7 @@ A Claude Code plugin that gives a project a memory. It keeps what you agree in p
 
 | Job | What the plugin does | What you see |
 |---|---|---|
-| Remember what was agreed, and why | Decision phrases in your prompt nudge Claude to call `remember`; rules are saved with who/when/why in `.claude/memory/rules.json` and a short briefing opens each session. | `📌 remembered: use pnpm, not npm (user, 2026-12-06)` after a save; the briefing at session start. |
+| Remember what was agreed, and why | Decision phrases in your prompt nudge Claude to call `remember`; rules are saved with who/when/why in `.claude/memory/rules.json` and a short briefing opens each session. | ``📌 remembered: Use pnpm, not npm · commands `npm` `` after a save; the briefing at session start. |
 | Know when a rule stops applying | Rules can end on a date, when a branch is merged (squash and rebase merges included), or when a file is gone. Rules with `anchors` (e.g. `package.json#scripts.test:unit`) go stale when the anchor disappears. A sweep runs at session start and after tool calls. | `⌛ expired: <rule> (branch merged)`; `⚠ 2 rules may be stale: …`. Stale and expired rules are no longer briefed. |
 | Apply a rule only where it belongs | Each rule has a scope: `paths` globs, `tools`, `commands` regexes, `topics`. A PreToolUse hook surfaces it when Claude touches a matching file or runs a matching command, and the prompt hook when you mention its topic. Unscoped rules go in the briefing. | The rule text appears as context only at that moment; elsewhere nothing. |
 | Learn from what went wrong | When a Bash command fails and a similar one then works, the hook hands Claude the pair. Claude judges it and saves a `lesson` (`who: failure`) naming the command that works. | A lesson rule such as "`npm test` fails here; use `npm run test:unit`", shown before that command runs next time. |
@@ -166,7 +166,7 @@ Bash samples and failed commands are **redacted** (the command is scrubbed befor
 
 ## Network
 
-None. The plugin makes no network calls and has no runtime dependencies. git runs locally only, without a shell and with a short timeout: `rev-parse`, `symbolic-ref`, `for-each-ref`, `merge-base`, `diff`, `log`, `reflog`, `ls-files`.
+None. The plugin makes no network calls and has no runtime dependencies. git runs locally only, without a shell and with a short timeout: `rev-parse`, `symbolic-ref`, `for-each-ref`, `merge-base`, `diff`, `log`, `reflog`, `ls-files`, and for checking a backed rule `config`, `check-ignore` and `commit-tree` (into a temporary object folder). The only other processes are the checks described in "Back a rule with a check": the generated pre-push hook and a `node -e` run of the install script, in the project folder, each with a 1 s timeout.
 
 ## Settings
 
@@ -247,7 +247,7 @@ A rule can only enforce these actions (one table in `src/enforce/actions.ts`; re
 cd solution && npm install && npm run check
 ```
 
-`check` runs `tsc --noEmit`, the esbuild bundle, the Node test runner and a `dist/` freshness check. After changing `src/`, run `npm run build` and commit `dist/nsit.mjs`; the hooks run that file, not the sources.
+`check` runs `tsc --noEmit`, the esbuild bundle, the Node test runner, a `dist/` freshness check and an end-to-end run of the real hooks and MCP server (`scripts/e2e.mjs`). After changing `src/`, run `npm run build` and commit `dist/nsit.mjs`; the hooks run that file, not the sources.
 
 Layout of `solution/src/`: `cli.ts` (entry), `config.ts` (settings), `hooks/` (one file per event), `mcp/` (server, tools), `store/` (schema, rules.json, paths, lock, lifecycle overlay), `state/` (session, stats), `capture/` (phrase detection), `recall/` (scope matching, selection, formatting), `lifecycle/` (git, anchors, sweep), `learn/` (failed-command lessons), `curate/` (`CLAUDE.md` comparison, `/tidy` report), `enforce/` (match, violations, saves, checks, dry run, block), `secrets/` (scrubber), `util/` (audit log). Also `commands/`, `hooks/hooks.json`, `.mcp.json`, `scripts/run.sh`.
 
@@ -255,3 +255,7 @@ Layout of `solution/src/`: `cli.ts` (entry), `config.ts` (settings), `hooks/` (o
 
 - **A failing command becomes an instruction.** A Bash command that fails and is followed by a similar one that works is paired, scrubbed and offered to Claude, which saves a `lesson` rule scoped to that command and naming the working form. A blocked lesson tells Claude what works instead.
 - **Retire instructions that never matter.** `/tidy` lists active path- or command-scoped rules that have never been surfaced or broken for 60 days, as candidates to retire. Retiring is `update_rule status: retired`, with your approval.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
