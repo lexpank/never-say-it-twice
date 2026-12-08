@@ -1,9 +1,11 @@
 // How rules read when they are shown to Claude or the user.
 import type { Rule } from "../store/schema.ts";
+import { WORDS_TAIL, WRAPPER_PREFIX } from "../enforce/saferegex.ts";
 
 /** A command regex as a person would write it: `\\bnpm\\b` -> npm. */
 export const readable = (p: string) =>
-  p.replace(/\\b/g, "").replace(/\\s[+*?]?/g, " ").replace(/\\[dwSDW][+*?]?/g, "…").replace(/\\(.)/g, "$1");
+  p.split(WRAPPER_PREFIX).join("").split(WORDS_TAIL).join(" …").replace(/\(\?:\\s\|\$\)$/, "")
+    .replace(/\\b/g, "").replace(/\\s[+*?]?/g, " ").replace(/\\[dwSDW][+*?]?/g, "…").replace(/\\(.)/g, "$1");
 
 export function describeScope(r: Rule): string {
   const s = r.scope;

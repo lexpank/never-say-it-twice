@@ -73,8 +73,89 @@ function sortRules(rules) {
   return [...rules].sort((a, b) => a.when < b.when ? -1 : a.when > b.when ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
+// src/enforce/saferegex.ts
+import { setFlagsFromString } from "node:v8";
+setFlagsFromString("--enable-experimental-regexp-engine");
+var LINEAR = (() => {
+  try {
+    new RegExp("a", "l");
+    return true;
+  } catch {
+    return false;
+  }
+})();
+var MAX_PATTERN = 200;
+var MAX_OPEN_ENDED = 2;
+var WORDS_TAIL = String.raw`(?:\s+\S+)*`;
+var WRAPPER_PREFIX = `(?:^|&&|\\|\\||[;|\\n])\\s*(?:(?:sudo|time|env|[A-Za-z_]\\w*=(?:'[^']*'|"[^"]*"|\\S*))\\s+)*(?:\\S*\\/)?`;
+function patternProblem(pattern) {
+  const p = pattern.split(WORDS_TAIL).join("").split(WRAPPER_PREFIX).join("");
+  if (p.length > MAX_PATTERN) return `longer than ${MAX_PATTERN} characters`;
+  try {
+    new RegExp(pattern, LINEAR ? "l" : "");
+  } catch (e) {
+    return /linear time/.test(e.message) ? "uses a lookahead or a backreference, which cannot be matched in linear time (a lookbehind or plain (?:\\s|$) forms are fine)" : `not a valid regular expression: ${e.message}`;
+  }
+  return LINEAR ? void 0 : heuristicProblem(p);
+}
+function heuristicProblem(p) {
+  const stack = [{ q: false, alt: false, start: 0 }];
+  let open = 0, worst = 0, last = "";
+  const quant = (at2) => {
+    const c = p[at2];
+    if (c === "*" || c === "+") return 1;
+    if (c === "?") return -1;
+    const m2 = c === "{" ? /^\{(\d+)(,(\d*))?\}/.exec(p.slice(at2)) : null;
+    return m2 ? m2[2] && !m2[3] ? 1 : -1 : 0;
+  };
+  for (let i = 0; i < p.length; i++) {
+    const c = p[i];
+    if (c === "\\") {
+      if (/[1-9k]/.test(p[i + 1] ?? "")) return "uses a backreference";
+      last = "a";
+      i++;
+    } else if (c === "[") {
+      for (i++; i < p.length && p[i] !== "]"; i++) if (p[i] === "\\") i++;
+      last = "a";
+    } else if (c === "(") {
+      stack.push({ q: false, alt: false, start: i });
+      last = "(";
+    } else if (c === "|") {
+      stack.at(-1).alt = true;
+      if (stack.length === 1) worst = Math.max(worst, open), open = 0;
+      last = "";
+    } else if (c === ")") {
+      const g = stack.pop();
+      if (!g || !stack.length) return "unbalanced parentheses";
+      const k = quant(i + 1);
+      if (k > 0 && (g.q || g.alt)) return "a repeated group that holds a quantifier, an optional part or alternatives (nested quantifiers)";
+      if (k > 0) open++;
+      stack.at(-1).q ||= g.q || k !== 0;
+      stack.at(-1).alt ||= g.alt;
+      last = ")";
+    } else if ((c === "*" || c === "+" || c === "?" || c === "{" && quant(i) !== 0) && last !== "(" && last !== "q") {
+      if (last !== ")" && c !== "?") open++;
+      if (last !== ")") stack.at(-1).q = true;
+      if (c === "{") i = p.indexOf("}", i);
+      last = "q";
+    } else last = c === "?" || c === "*" || c === "+" ? last : c;
+  }
+  if (stack.length > 1) return "unbalanced parentheses";
+  return Math.max(worst, open) > MAX_OPEN_ENDED ? `more than ${MAX_OPEN_ENDED} open-ended quantifiers (* + {n,})` : void 0;
+}
+var cache = /* @__PURE__ */ new Map();
+function safeRegex(pattern) {
+  if (!cache.has(pattern)) cache.set(pattern, patternProblem(pattern) ? void 0 : new RegExp(pattern, LINEAR ? "l" : ""));
+  return cache.get(pattern);
+}
+var MAX_SUBJECT = 2048;
+function testCapped(re, subject) {
+  if (subject.length <= MAX_SUBJECT) return re.test(subject);
+  return subject.split(/[;&|\n]+/).some((part) => re.test(part.slice(0, MAX_SUBJECT)));
+}
+
 // src/recall/format.ts
-var readable = (p) => p.replace(/\\b/g, "").replace(/\\s[+*?]?/g, " ").replace(/\\[dwSDW][+*?]?/g, "\u2026").replace(/\\(.)/g, "$1");
+var readable = (p) => p.split(WRAPPER_PREFIX).join("").split(WORDS_TAIL).join(" \u2026").replace(/\(\?:\\s\|\$\)$/, "").replace(/\\b/g, "").replace(/\\s[+*?]?/g, " ").replace(/\\[dwSDW][+*?]?/g, "\u2026").replace(/\\(.)/g, "$1");
 function describeScope(r) {
   const s = r.scope;
   const parts = [];
@@ -360,7 +441,7 @@ function readEnv(projectRoot2, env) {
   }
   return found2;
 }
-var cache = /* @__PURE__ */ new Map();
+var cache2 = /* @__PURE__ */ new Map();
 var contextFor = (projectRoot2) => once(`scrub:${projectRoot2}`, () => buildContext(projectRoot2));
 function buildContext(projectRoot2) {
   const files = projectRoot2 ? envFiles(projectRoot2) : [];
@@ -372,11 +453,11 @@ function buildContext(projectRoot2) {
     }
   }).join("|");
   const key = projectRoot2 ?? "";
-  const hit = cache.get(key);
+  const hit = cache2.get(key);
   if (hit && hit.stamp === stamp) return hit.ctx;
   const found2 = readEnv(projectRoot2, process.env);
   const ctx = { envValues: [...found2.keys()].sort((a, b) => b.length - a.length), envNames: Object.fromEntries(found2) };
-  cache.set(key, { stamp, ctx });
+  cache2.set(key, { stamp, ctx });
   return ctx;
 }
 var escapeRe = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1391,13 +1472,13 @@ function compare(a, b) {
 }
 
 // src/recall/glob.ts
-var cache2 = /* @__PURE__ */ new Map();
+var cache3 = /* @__PURE__ */ new Map();
 function normPath(p) {
   return p.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "").replace(/\/{2,}/g, "/");
 }
 function globToRegExp(glob) {
   const raw = glob.trim();
-  const hit = cache2.get(raw);
+  const hit = cache3.get(raw);
   if (hit) return hit;
   let g = normPath(raw);
   const anchored = /^\.?\//.test(raw) || g.replace(/\/+$/, "").includes("/");
@@ -1434,7 +1515,7 @@ function globToRegExp(glob) {
     }
   }
   const out = new RegExp(`${head}${body}${tail}$`);
-  cache2.set(raw, out);
+  cache3.set(raw, out);
   return out;
 }
 function matchesGlob(path, glob) {
@@ -1487,87 +1568,6 @@ var EDIT_TOOLS = ENFORCEABLE[1].tools.filter((t) => t !== "Bash");
 var isEnforceable = (tool2) => ENFORCE_TOOLS.some((t) => t.toLowerCase() === tool2.toLowerCase());
 var notEnforceable = (tools) => (tools ?? []).filter((t) => !isEnforceable(t));
 var renderTable = () => ["| Action | Tools | Matched by | What counts |", "|---|---|---|---|", ...ENFORCEABLE.map((a) => `| ${a.action} | ${a.tools.map((t) => `\`${t}\``).join(", ")} | ${a.matcher} | ${a.how} |`)].join("\n");
-
-// src/enforce/saferegex.ts
-import { setFlagsFromString } from "node:v8";
-setFlagsFromString("--enable-experimental-regexp-engine");
-var LINEAR = (() => {
-  try {
-    new RegExp("a", "l");
-    return true;
-  } catch {
-    return false;
-  }
-})();
-var MAX_PATTERN = 200;
-var MAX_OPEN_ENDED = 2;
-var WORDS_TAIL = String.raw`(?:\s+\S+)*`;
-var WRAPPER_PREFIX = `(?:^|&&|\\|\\||[;|\\n])\\s*(?:(?:sudo|time|env|[A-Za-z_]\\w*=(?:'[^']*'|"[^"]*"|\\S*))\\s+)*(?:\\S*\\/)?`;
-function patternProblem(pattern) {
-  const p = pattern.split(WORDS_TAIL).join("").split(WRAPPER_PREFIX).join("");
-  if (p.length > MAX_PATTERN) return `longer than ${MAX_PATTERN} characters`;
-  try {
-    new RegExp(pattern, LINEAR ? "l" : "");
-  } catch (e) {
-    return /linear time/.test(e.message) ? "uses a lookahead or a backreference, which cannot be matched in linear time (a lookbehind or plain (?:\\s|$) forms are fine)" : `not a valid regular expression: ${e.message}`;
-  }
-  return LINEAR ? void 0 : heuristicProblem(p);
-}
-function heuristicProblem(p) {
-  const stack = [{ q: false, alt: false, start: 0 }];
-  let open = 0, worst = 0, last = "";
-  const quant = (at2) => {
-    const c = p[at2];
-    if (c === "*" || c === "+") return 1;
-    if (c === "?") return -1;
-    const m2 = c === "{" ? /^\{(\d+)(,(\d*))?\}/.exec(p.slice(at2)) : null;
-    return m2 ? m2[2] && !m2[3] ? 1 : -1 : 0;
-  };
-  for (let i = 0; i < p.length; i++) {
-    const c = p[i];
-    if (c === "\\") {
-      if (/[1-9k]/.test(p[i + 1] ?? "")) return "uses a backreference";
-      last = "a";
-      i++;
-    } else if (c === "[") {
-      for (i++; i < p.length && p[i] !== "]"; i++) if (p[i] === "\\") i++;
-      last = "a";
-    } else if (c === "(") {
-      stack.push({ q: false, alt: false, start: i });
-      last = "(";
-    } else if (c === "|") {
-      stack.at(-1).alt = true;
-      if (stack.length === 1) worst = Math.max(worst, open), open = 0;
-      last = "";
-    } else if (c === ")") {
-      const g = stack.pop();
-      if (!g || !stack.length) return "unbalanced parentheses";
-      const k = quant(i + 1);
-      if (k > 0 && (g.q || g.alt)) return "a repeated group that holds a quantifier, an optional part or alternatives (nested quantifiers)";
-      if (k > 0) open++;
-      stack.at(-1).q ||= g.q || k !== 0;
-      stack.at(-1).alt ||= g.alt;
-      last = ")";
-    } else if ((c === "*" || c === "+" || c === "?" || c === "{" && quant(i) !== 0) && last !== "(" && last !== "q") {
-      if (last !== ")" && c !== "?") open++;
-      if (last !== ")") stack.at(-1).q = true;
-      if (c === "{") i = p.indexOf("}", i);
-      last = "q";
-    } else last = c === "?" || c === "*" || c === "+" ? last : c;
-  }
-  if (stack.length > 1) return "unbalanced parentheses";
-  return Math.max(worst, open) > MAX_OPEN_ENDED ? `more than ${MAX_OPEN_ENDED} open-ended quantifiers (* + {n,})` : void 0;
-}
-var cache3 = /* @__PURE__ */ new Map();
-function safeRegex(pattern) {
-  if (!cache3.has(pattern)) cache3.set(pattern, patternProblem(pattern) ? void 0 : new RegExp(pattern, LINEAR ? "l" : ""));
-  return cache3.get(pattern);
-}
-var MAX_SUBJECT = 2048;
-function testCapped(re, subject) {
-  if (subject.length <= MAX_SUBJECT) return re.test(subject);
-  return subject.split(/[;&|\n]+/).some((part) => re.test(part.slice(0, MAX_SUBJECT)));
-}
 
 // src/enforce/match.ts
 var FORBID = /\b(?:not(?!\s+(?:every|all|always|only|just|necessarily|each)\b)|never|avoid|instead of|stop using|don'?t|do not)\b/gi;

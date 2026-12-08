@@ -118,3 +118,10 @@ test("readable shows a command pattern as words (\\s is a space, not an s)", asy
   assert.equal(readable("node\\s+-e\\s+\\S+"), "node -e …");
   assert.equal(readable("a\\.b"), "a.b");
 });
+
+test("readable hides the plugin's own wrapper prefix and word tail", async () => {
+  const { readable } = await import("../src/recall/format.ts");
+  const { WRAPPER_PREFIX, WORDS_TAIL } = await import("../src/enforce/saferegex.ts");
+  assert.equal(readable(`${WRAPPER_PREFIX}npm\\s+test(?:\\s|$)`), "npm test");
+  assert.equal(readable(`${WRAPPER_PREFIX}git\\s+push${WORDS_TAIL}`), "git push …");
+});
