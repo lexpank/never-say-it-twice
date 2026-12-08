@@ -36,6 +36,14 @@ const commandOf = (p: HookPayload) => {
   return typeof c === "string" ? c.replace(STATUS_ECHO, "") : undefined;
 };
 
+/** `cd <project root> && ls && ./tool`: the lesson is about `./tool`, not the steps before it (a cd into a subfolder stays: it can be the fix). */
+const LEAD = /^\s*(?:(?:cd|pushd)\s+(?:"\.\/?"|'\.\/?'|\.\/?)(?=[\s;&])|(?:ls|file|cat|which|pwd|head)(?:\s+[^;&|]*)?)\s*(?:&&|;)\s*/;
+const core = (command: string) => {
+  let c = command;
+  for (let m = LEAD.exec(c); m && m[0].length < c.length; m = LEAD.exec(c)) c = c.slice(m[0].length);
+  return c;
+};
+
 /** The status that echo printed as the last line of the output. */
 const echoedCode = (p: HookPayload, text: string) => {
   const c = (p.tool_input as Record<string, unknown> | undefined)?.command;
@@ -67,7 +75,7 @@ export const bashFailed: Handler = (payload, root) => {
 function failed(payload: HookPayload, root: string, event: string, errorText: string, code: number | undefined): HookOutput | void {
   const command = commandOf(payload);
   if (!command || payload.is_interrupt || code === 130 || code === 143) return;
-  const cleaned = cleanCommand(root, command);
+  const cleaned = core(cleanCommand(root, command));
   const parsed = parseCommand(cleaned, cleanText(root, errorText));
   if (!parsed || isLookup(parsed, cleaned)) return;
 
@@ -123,7 +131,7 @@ function succeeded(payload: HookPayload, root: string): HookOutput | void {
   if (!command) return;
   const sid = payload.session_id ?? "unknown";
   const agent = agentKey(payload.agent_id);
-  const cleaned = cleanCommand(root, command);
+  const cleaned = core(cleanCommand(root, command));
   const worked = parseCommand(cleaned);
   const st = readSession(root, sid);
   // A working command that goes through tail/grep proves nothing (the exit code is theirs); a lookup is no way round.

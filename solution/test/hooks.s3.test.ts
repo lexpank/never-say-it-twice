@@ -328,3 +328,12 @@ test("demo sweep: `cmd; echo \"exit: $?\"` hides the failure from Claude Code; t
   assert.doesNotMatch(out, /\$\?/);
   void data;
 });
+
+test("demo sweep: the lesson names the tool, not the cd/ls steps before it", () => {
+  const { p, fail, ok, ctx } = session();
+  fail(`cd "${p}" && ls tools && file tools/build-assets && ./tools/build-assets`, "gen: no target configured (pass --target=web)");
+  const out = ctx(ok(`cd "${p}" && ./tools/build-assets --target=web; echo "exit=$?"`, { stdout: "generated\nexit=0", stderr: "", interrupted: false }))!;
+  assert.match(out, /earlier `\.\/tools\/build-assets` failed/);
+  assert.match(out, /`\.\/tools\/build-assets --target=web` worked/);
+  assert.doesNotMatch(out, /cd "|ls tools/);
+});

@@ -1338,13 +1338,13 @@ var PM_TOPIC = /\b(install\w*|package manag\w*|dependenc\w*|deps|workspace|monor
 var PUBLISH = /\b(registry|publish\w*)\b/i;
 function prep(text3, why = "") {
   const w = words2(text3);
-  const core = new Set(w);
+  const core2 = new Set(w);
   const alt = /* @__PURE__ */ new Map();
   const all = why ? `${text3}; ${why}` : text3;
   GROUPS.forEach((g, gi) => {
     for (const [name, re] of g.members) {
       for (const hit of all.matchAll(re)) {
-        for (const x of words2(hit[0])) core.delete(x);
+        for (const x of words2(hit[0])) core2.delete(x);
         const clause = all.slice(0, hit.index).split(/[,;:()]|\.\s|\bbut\b/i).pop();
         let side = "pref";
         if (g.tool && !PICK.test(all)) side = void 0;
@@ -1358,12 +1358,12 @@ function prep(text3, why = "") {
     }
   });
   for (const e of alt.values()) for (const n of e.neg) e.pref.delete(n);
-  return { w, core, pol: NEG_LINE.test(text3) ? "neg" : POS_LINE.test(text3) ? "pos" : "", nums: (text3.match(/\d+/g) ?? []).join(","), pm: PM_TOPIC.test(all) && !PUBLISH.test(all), alt };
+  return { w, core: core2, pol: NEG_LINE.test(text3) ? "neg" : POS_LINE.test(text3) ? "pos" : "", nums: (text3.match(/\d+/g) ?? []).join(","), pm: PM_TOPIC.test(all) && !PUBLISH.test(all), alt };
 }
 var count = (a, b) => [...a].filter((x) => b.has(x)).length;
 var same2 = (a, b) => a.size === b.size && count(a, b) === a.size;
 function compare(a, b) {
-  const core = count(a.core, b.core);
+  const core2 = count(a.core, b.core);
   let agree = false;
   let differ = false;
   for (const [gi, x] of a.alt) {
@@ -1377,9 +1377,9 @@ function compare(a, b) {
     if (count(x.pref, y.neg) + count(y.pref, x.neg) > 0) return "conflict";
     const g = GROUPS[gi];
     const other = x.pref.size && y.pref.size && !count(x.pref, y.pref);
-    if (other && (g.subject || g.pm && a.pm && b.pm || core > 0 || !a.core.size || !b.core.size)) return "conflict";
+    if (other && (g.subject || g.pm && a.pm && b.pm || core2 > 0 || !a.core.size || !b.core.size)) return "conflict";
   }
-  if (!agree && a.pol && b.pol && a.pol !== b.pol && (core >= 3 || core >= 2 && same2(a.core, b.core))) return "conflict";
+  if (!agree && a.pol && b.pol && a.pol !== b.pol && (core2 >= 3 || core2 >= 2 && same2(a.core, b.core))) return "conflict";
   if (!differ && a.pol === b.pol && a.nums === b.nums) {
     const shared = count(a.w, b.w);
     const small = a.core.size <= b.core.size ? a.core : b.core;
@@ -4069,6 +4069,12 @@ var commandOf = (p) => {
   const c = p.tool_input?.command;
   return typeof c === "string" ? c.replace(STATUS_ECHO, "") : void 0;
 };
+var LEAD = /^\s*(?:(?:cd|pushd)\s+(?:"\.\/?"|'\.\/?'|\.\/?)(?=[\s;&])|(?:ls|file|cat|which|pwd|head)(?:\s+[^;&|]*)?)\s*(?:&&|;)\s*/;
+var core = (command) => {
+  let c = command;
+  for (let m2 = LEAD.exec(c); m2 && m2[0].length < c.length; m2 = LEAD.exec(c)) c = c.slice(m2[0].length);
+  return c;
+};
 var echoedCode = (p, text3) => {
   const c = p.tool_input?.command;
   if (typeof c !== "string" || !STATUS_ECHO.test(c)) return void 0;
@@ -4093,7 +4099,7 @@ var bashFailed = (payload, root) => {
 function failed(payload, root, event, errorText, code) {
   const command = commandOf(payload);
   if (!command || payload.is_interrupt || code === 130 || code === 143) return;
-  const cleaned = cleanCommand(root, command);
+  const cleaned = core(cleanCommand(root, command));
   const parsed2 = parseCommand(cleaned, cleanText(root, errorText));
   if (!parsed2 || isLookup(parsed2, cleaned)) return;
   const error = keyLine(cleanText(root, errorText));
@@ -4141,7 +4147,7 @@ function succeeded(payload, root) {
   if (!command) return;
   const sid = payload.session_id ?? "unknown";
   const agent = agentKey(payload.agent_id);
-  const cleaned = cleanCommand(root, command);
+  const cleaned = core(cleanCommand(root, command));
   const worked = parseCommand(cleaned);
   const st = readSession(root, sid);
   if (!worked || isLookup(worked, cleaned)) return;
