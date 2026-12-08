@@ -125,3 +125,10 @@ test("readable hides the plugin's own wrapper prefix and word tail", async () =>
   assert.equal(readable(`${WRAPPER_PREFIX}npm\\s+test(?:\\s|$)`), "npm test");
   assert.equal(readable(`${WRAPPER_PREFIX}git\\s+push${WORDS_TAIL}`), "git push …");
 });
+
+test("describeScope shows command patterns as a person writes them, not the wrapper regex", async () => {
+  const { describeScope } = await import("../src/recall/format.ts");
+  const { WRAPPER_PREFIX } = await import("../src/enforce/saferegex.ts");
+  const r = rule({ text: "Run make unit", scope: { commands: [`${WRAPPER_PREFIX}make\\s+test(?:\\s|$)`, "\\bnpm\\b"] } });
+  assert.equal(describeScope(r), "commands `make test`, `npm`");
+});

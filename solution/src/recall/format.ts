@@ -12,7 +12,7 @@ export function describeScope(r: Rule): string {
   const parts: string[] = [];
   if (s.paths?.length) parts.push(s.paths.join(", "));
   if (s.tools?.length) parts.push(`tools ${s.tools.join(", ")}`);
-  if (s.commands?.length) parts.push(`commands /${s.commands.join("/, /")}/`);
+  if (s.commands?.length) parts.push(`commands ${s.commands.map((c) => `\`${readable(c)}\``).join(", ")}`);
   return parts.length ? parts.join("; ") : "whole project";
 }
 
