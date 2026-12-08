@@ -4076,8 +4076,10 @@ var echoedCode = (p, text3) => {
 var bashDone = (payload, root) => {
   const resp = payload.tool_response;
   if (resp && typeof resp === "object" && resp.interrupted === true) return;
-  const text3 = bashText(resp);
-  let code = exitCodeOf(text3) || echoedCode(payload, text3);
+  let text3 = bashText(resp);
+  const echoed = echoedCode(payload, text3);
+  if (echoed !== void 0) text3 = text3.trimEnd().split("\n").slice(0, -1).join("\n");
+  let code = exitCodeOf(text3) || echoed;
   const cmd2 = commandOf(payload);
   if (!code && cmd2 && isHowTo(text3) && parseCommand(cleanCommand(root, cmd2))?.filtered) code = 1;
   return code ? failed(payload, root, "PostToolUse", text3, code) : succeeded(payload, root);

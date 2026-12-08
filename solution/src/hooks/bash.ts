@@ -48,8 +48,10 @@ const echoedCode = (p: HookPayload, text: string) => {
 export const bashDone: Handler = (payload, root) => {
   const resp = payload.tool_response;
   if (resp && typeof resp === "object" && (resp as Record<string, unknown>).interrupted === true) return;
-  const text = bashText(resp);
-  let code = exitCodeOf(text) || echoedCode(payload, text);
+  let text = bashText(resp);
+  const echoed = echoedCode(payload, text);
+  if (echoed !== undefined) text = text.trimEnd().split("\n").slice(0, -1).join("\n"); // the error, not "exit: 1"
+  let code = exitCodeOf(text) || echoed;
   // A pipe into tail/grep hides the exit status: a "how to run it" error in the output counts as the failure.
   const cmd = commandOf(payload);
   if (!code && cmd && isHowTo(text) && parseCommand(cleanCommand(root, cmd))?.filtered) code = 1;

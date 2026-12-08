@@ -323,7 +323,7 @@ test("demo sweep: `cmd; echo \"exit: $?\"` hides the failure from Claude Code; t
   const wrapped = (c: string, out: string) => ok(`${c}; echo "exit: $?"`, { stdout: out, stderr: "", interrupted: false });
   assert.equal(wrapped("npm test", `${NO_TEST}\nexit: 1`).stdout, "", "first failure: quiet");
   const out = ctx(wrapped("npm run test:unit", "pass 3\nexit: 0"))!;
-  assert.match(out, /earlier `npm test` failed/, "recorded without the echo suffix");
+  assert.match(out, /earlier `npm test` failed \("Error: no test specified/, "recorded without the echo suffix, with the real error");
   assert.match(out, /`npm run test:unit` worked/);
   assert.doesNotMatch(out, /\$\?/);
   void data;
