@@ -133,3 +133,11 @@ test("key line and signature", () => {
 test("derived topics skip the generic words of a failure", () => {
   assert.deepEqual(deriveTopics("Run `npm run test:unit`; `npm test` failed with an error"), ["unit"]);
 });
+
+test("demo sweep: in a compound command, cd is never the failing program, and names match as whole words", () => {
+  const c = `cd "." && ls -a && cat package.json; grep -rn "x" . | head`;
+  const p = parseCommand(c, 'abcdef "error": "gen: no target configured (pass --target=web)" tools/x')!;
+  assert.notEqual(p.base, "cd");
+  assert.ok(isLookup(p, c), "a grep/ls/cat listing is a lookup, not a failure");
+  assert.equal(parseCommand(`cd web && npm test`, "npm test failed")!.base, "npm");
+});

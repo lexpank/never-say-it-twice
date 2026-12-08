@@ -3357,6 +3357,7 @@ function parseCommand(command, error = "") {
       else if ((w === "pnpm" || w === "yarn") && (t[1] === "exec" || t[1] === "dlx")) lead.push(...t.splice(0, 2));
       else break;
     }
+    if (/^(?:cd|pushd|popd)$/.test(t[0])) return [];
     const base = basename3(t[0]);
     const words3 = [base];
     if (t[1] === "-m" && t[2]) words3.push("-m", t[2]);
@@ -3367,7 +3368,8 @@ function parseCommand(command, error = "") {
     const last = stages.length > 1 ? basename3(stages.at(-1)[0] ?? "") : "";
     return [{ lead, words: words3, base, filtered: FILTERS.has(last) }];
   });
-  const x = found2.length === 1 ? found2[0] : found2.find((f) => error.toLowerCase().includes(f.words.join(" ").toLowerCase()));
+  const named = (f) => new RegExp(`(?:^|[^\\w-])${f.words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+")}(?![\\w-])`, "i").test(error);
+  const x = found2.length === 1 ? found2[0] : found2.find(named);
   const pick = x ?? found2.at(-1);
   if (!pick) return void 0;
   const program = pick.words.join(" ");

@@ -78,6 +78,7 @@ export function parseCommand(command: string, error = ""): Parsed | undefined {
       else if ((w === "pnpm" || w === "yarn") && (t[1] === "exec" || t[1] === "dlx")) lead.push(...t.splice(0, 2));
       else break;
     }
+    if (/^(?:cd|pushd|popd)$/.test(t[0]!)) return []; // moving around is not the command that failed
     const base = basename(t[0]!);
     const words = [base];
     // A bare word after the program is its subcommand (npm test, cargo test, make build); a path or flag is not.
@@ -89,7 +90,8 @@ export function parseCommand(command: string, error = ""): Parsed | undefined {
     const last = stages.length > 1 ? basename(stages.at(-1)![0] ?? "") : "";
     return [{ lead, words, base, filtered: FILTERS.has(last) }];
   });
-  const x = found.length === 1 ? found[0] : found.find((f) => error.toLowerCase().includes(f.words.join(" ").toLowerCase()));
+  const named = (f: { words: string[] }) => new RegExp(`(?:^|[^\\w-])${f.words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+")}(?![\\w-])`, "i").test(error);
+  const x = found.length === 1 ? found[0] : found.find(named);
   const pick = x ?? found.at(-1);
   if (!pick) return undefined;
   const program = pick.words.join(" ");
