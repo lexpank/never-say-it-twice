@@ -3400,7 +3400,7 @@ function distance(a, b) {
 }
 var isTypo = (failed2, worked) => failed2 !== worked && distance(failed2, worked) <= 2 && !(FAMILY.has(failed2) && FAMILY.has(worked));
 var isTransient = (error) => /ETIMEDOUT|ECONNRESET|EAI_AGAIN|socket hang up|\b5\d\d\s|rate limit|429/i.test(error);
-var isHowTo = (text3) => /command not found|not recognized as|Missing script|No module named|no test specified|not set\b|is undefined|unbound variable|unknown (?:command|option|flag)|unrecognized (?:command|option|arguments?)|No rule to make target|No targets specified|no makefile|ENOENT/i.test(text3);
+var isHowTo = (text3) => /command not found|not recognized as|Missing script|No module named|no test specified|not set\b|is undefined|unbound variable|unknown (?:command|option|flag)|unrecognized (?:command|option|arguments?)|No rule to make target|No targets specified|no makefile|ENOENT|\busage:|missing (?:required )?(?:argument|option|parameter|flag|--\w)|requires? an? (?:argument|value)|(?:pass|use|try) --\w/i.test(text3);
 
 // src/learn/failure.ts
 var BEST = /\S*Error\b|error[:\[]|npm ERR!|fatal:/;
@@ -4062,15 +4062,22 @@ var exitCodeOf = (text3) => {
   const m2 = /^\s*(?:error:\s*)?exit code:?\s*(\d+)/i.exec(text3);
   return m2 ? Number(m2[1]) : void 0;
 };
+var STATUS_ECHO = /\s*;\s*echo\s+["']?[^"';|&]*\$\?["']?\s*$/;
 var commandOf = (p) => {
   const c = p.tool_input?.command;
-  return typeof c === "string" ? c : void 0;
+  return typeof c === "string" ? c.replace(STATUS_ECHO, "") : void 0;
+};
+var echoedCode = (p, text3) => {
+  const c = p.tool_input?.command;
+  if (typeof c !== "string" || !STATUS_ECHO.test(c)) return void 0;
+  const m2 = /(\d+)\s*$/.exec(text3.trimEnd().split("\n").pop() ?? "");
+  return m2 ? Number(m2[1]) : void 0;
 };
 var bashDone = (payload, root) => {
   const resp = payload.tool_response;
   if (resp && typeof resp === "object" && resp.interrupted === true) return;
   const text3 = bashText(resp);
-  let code = exitCodeOf(text3);
+  let code = exitCodeOf(text3) || echoedCode(payload, text3);
   const cmd2 = commandOf(payload);
   if (!code && cmd2 && isHowTo(text3) && parseCommand(cleanCommand(root, cmd2))?.filtered) code = 1;
   return code ? failed(payload, root, "PostToolUse", text3, code) : succeeded(payload, root);

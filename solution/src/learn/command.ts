@@ -139,4 +139,4 @@ export const isTransient = (error: string) => /ETIMEDOUT|ECONNRESET|EAI_AGAIN|so
 
 /** Errors that say how the command is to be run (not found, missing script, unset variable...): what a lesson is for. */
 export const isHowTo = (text: string) =>
-  /command not found|not recognized as|Missing script|No module named|no test specified|not set\b|is undefined|unbound variable|unknown (?:command|option|flag)|unrecognized (?:command|option|arguments?)|No rule to make target|No targets specified|no makefile|ENOENT/i.test(text);
+  /command not found|not recognized as|Missing script|No module named|no test specified|not set\b|is undefined|unbound variable|unknown (?:command|option|flag)|unrecognized (?:command|option|arguments?)|No rule to make target|No targets specified|no makefile|ENOENT|\busage:|missing (?:required )?(?:argument|option|parameter|flag|--\w)|requires? an? (?:argument|value)|(?:pass|use|try) --\w/i.test(text);

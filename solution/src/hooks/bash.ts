@@ -28,9 +28,20 @@ const exitCodeOf = (text: string) => {
   return m ? Number(m[1]) : undefined;
 };
 
+/** `cmd; echo "exit: $?"`: Claude often adds this, which makes every run "succeed". */
+const STATUS_ECHO = /\s*;\s*echo\s+["']?[^"';|&]*\$\?["']?\s*$/;
+
 const commandOf = (p: HookPayload) => {
   const c = (p.tool_input as Record<string, unknown> | undefined)?.command;
-  return typeof c === "string" ? c : undefined;
+  return typeof c === "string" ? c.replace(STATUS_ECHO, "") : undefined;
+};
+
+/** The status that echo printed as the last line of the output. */
+const echoedCode = (p: HookPayload, text: string) => {
+  const c = (p.tool_input as Record<string, unknown> | undefined)?.command;
+  if (typeof c !== "string" || !STATUS_ECHO.test(c)) return undefined;
+  const m = /(\d+)\s*$/.exec(text.trimEnd().split("\n").pop() ?? "");
+  return m ? Number(m[1]) : undefined;
 };
 
 /** PostToolUse on Bash: Claude Code sends this for success only; the "Exit code" text is a fallback. */
@@ -38,7 +49,7 @@ export const bashDone: Handler = (payload, root) => {
   const resp = payload.tool_response;
   if (resp && typeof resp === "object" && (resp as Record<string, unknown>).interrupted === true) return;
   const text = bashText(resp);
-  let code = exitCodeOf(text);
+  let code = exitCodeOf(text) || echoedCode(payload, text);
   // A pipe into tail/grep hides the exit status: a "how to run it" error in the output counts as the failure.
   const cmd = commandOf(payload);
   if (!code && cmd && isHowTo(text) && parseCommand(cleanCommand(root, cmd))?.filtered) code = 1;

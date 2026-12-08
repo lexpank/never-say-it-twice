@@ -309,3 +309,22 @@ test("S9 T8 the same failure in 3 sessions with no working form gets the save-a-
   assert.match(third, /failed 3 times.*save it with remember/s);
   assert.equal(failIn("a3"), undefined, "once per session");
 });
+
+test("demo sweep: a usage error is a how-to error, so one failure plus the fix asks for a lesson", () => {
+  const { fail, ok, ctx } = session();
+  fail("tools/build-assets", "gen: no target configured (pass --target=web or --target=api)");
+  const out = ctx(ok("tools/build-assets --target=web"))!;
+  assert.match(out, /earlier `tools\/build-assets` failed/);
+  assert.match(out, /`tools\/build-assets --target=web` worked/);
+});
+
+test("demo sweep: `cmd; echo \"exit: $?\"` hides the failure from Claude Code; the echoed status still counts", () => {
+  const { ok, ctx, data } = session();
+  const wrapped = (c: string, out: string) => ok(`${c}; echo "exit: $?"`, { stdout: out, stderr: "", interrupted: false });
+  assert.equal(wrapped("npm test", `${NO_TEST}\nexit: 1`).stdout, "", "first failure: quiet");
+  const out = ctx(wrapped("npm run test:unit", "pass 3\nexit: 0"))!;
+  assert.match(out, /earlier `npm test` failed/, "recorded without the echo suffix");
+  assert.match(out, /`npm run test:unit` worked/);
+  assert.doesNotMatch(out, /\$\?/);
+  void data;
+});
