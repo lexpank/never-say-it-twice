@@ -74,7 +74,7 @@ function sortRules(rules) {
 }
 
 // src/recall/format.ts
-var readable = (p) => p.replace(/\\b/g, "").replace(/\\(.)/g, "$1");
+var readable = (p) => p.replace(/\\b/g, "").replace(/\\s[+*?]?/g, " ").replace(/\\[dwSDW][+*?]?/g, "\u2026").replace(/\\(.)/g, "$1");
 function describeScope(r) {
   const s = r.scope;
   const parts = [];

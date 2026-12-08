@@ -2,7 +2,8 @@
 import type { Rule } from "../store/schema.ts";
 
 /** A command regex as a person would write it: `\\bnpm\\b` -> npm. */
-export const readable = (p: string) => p.replace(/\\b/g, "").replace(/\\(.)/g, "$1");
+export const readable = (p: string) =>
+  p.replace(/\\b/g, "").replace(/\\s[+*?]?/g, " ").replace(/\\[dwSDW][+*?]?/g, "…").replace(/\\(.)/g, "$1");
 
 export function describeScope(r: Rule): string {
   const s = r.scope;

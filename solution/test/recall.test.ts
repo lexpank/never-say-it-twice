@@ -109,3 +109,12 @@ test("exclusions, expiry, status, limit and ranking", () => {
   );
   assert.deepEqual(ids(select(many, { prompt: "deploy" })), ["r_5", "r_4", "r_3"], "newest first (kind no longer ranks)");
 });
+
+test("readable shows a command pattern as words (\\s is a space, not an s)", async () => {
+  const { readable } = await import("../src/recall/format.ts");
+  assert.equal(readable("\\bnpm\\s+(install|i|ci)\\b"), "npm (install|i|ci)");
+  assert.equal(readable("git push\\s+--force"), "git push --force");
+  assert.equal(readable("\\bnpx\\b"), "npx");
+  assert.equal(readable("node\\s+-e\\s+\\S+"), "node -e …");
+  assert.equal(readable("a\\.b"), "a.b");
+});
